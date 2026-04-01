@@ -30,116 +30,56 @@ test('hello world', () => {
 });
 ```
 
-# Editing Files
+## Issue Tracking and Commit Messages
 
-**NEVER edit a file you haven't read with `hashline read` in this conversation.**
-For all code edits, use the hashline CLI via Bash instead of the built-in Edit tool.
-For creating new files, use the Write tool. For deleting files, use `rm`.
+**Every piece of work MUST have a bead.** No code without a tracking issue. See [AGENTS.md](AGENTS.md) for full beads (`bd`) workflow.
 
-## Reading
+### Commit message format
 
-```bash
-hashline read src/main.rs
-```
-
-Returns:
+Every commit message MUST reference a bead ID. A `commit-msg` git hook enforces this — commits without a bead reference are rejected.
 
 ```
-1:a3|use std::io;
-2:05|
-3:7f|fn main() {
-4:01|    println!("hello");
-5:0e|}
+bd-NNN: Short description of the change
+
+Optional longer explanation.
+
+Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>
 ```
 
-Each line has a `LINE:HASH` anchor. Use these anchors — not line numbers alone — in edits.
+### Workflow
 
-**Partial read** (after editing, verify just the changed region):
+1. **Before writing code:** Create or claim a bead (`bd create` or `bd update <id> --claim`)
+2. **While working:** Reference the bead ID in all commits
+3. **When done:** Close the bead (`bd close <id>`)
+4. **Discovered new work?** Create a linked bead before context-switching
 
-```bash
-hashline read --start-line 10 --lines 20 src/main.rs
-```
+### Enforcement
 
-## Editing
+- `commit-msg` hook rejects commits without `bd-NNN` in the message
+- Merge commits are exempt
 
-Always use a heredoc. Batch all changes to a file into one `edits` array — edits are atomic (all succeed or none apply):
+## Lab Journal
 
-```bash
-hashline apply << 'EOFINNER'
-{
-  "path": "src/main.rs",
-  "edits": [
-    {"set_line": {"anchor": "4:01", "new_text": "    println!(\\"goodbye\\");"}},
-    {"insert_after": {"anchor": "5:0e", "text": "fn helper() {\\n    todo!()\\n}"}}
-  ]
-}
-EOFINNER
-```
+Every session that changes code, specs, or design decisions **must** have a journal entry. The journal follows Howard M. Kanare's *Writing the Laboratory Notebook* principles: permanent, replicable, self-contained records.
 
-Alternatively, write the JSON to a temp file and use `--input` (avoids heredoc shell guard issues with dangerous-looking content):
+**Starting a new entry:**
+1. Copy `lab-journal/TEMPLATE.md` to `lab-journal/journal-YYYY-MM-DD.md` (append `b`, `c`, … for multiple sessions on the same day).
+2. Fill in the date and session goals before you start work.
+3. Add sections as the session progresses — don't backfill.
 
-```bash
-hashline apply --input /tmp/edits.json
-```
+**Ending an entry:**
+Fill in the footer block at the bottom:
+- **Signed / Date** — always
+- **Participants & Tools** — model name (from the Co-Authored-By tag in the commit), Python version, key libraries
+- **Commit / Witness** — the git commit hash(es) produced in this session + bead IDs
+- **Related Specs / Beads** — active spec versions and bead IDs
+- **Next journal entry** — next file name (or `journal-YYYY-MM-DD.md (use TEMPLATE.md)`)
 
-Use `--emit-updated` to get fresh `LINE:HASH` anchors for the changed region without a separate re-read:
+**After each entry is committed:**
+Update `lab-journal/index.md` — add one row to the TOC table with the date, filename, key topics, and milestone/bead.
 
-```bash
-hashline apply --emit-updated << 'EOFINNER'
-...
-EOFINNER
-```
-
-### Operations
-
-**`set_line`** — replace one line:
-
-```json
-{"set_line": {"anchor": "4:01", "new_text": "    println!(\"goodbye\")"}}
-```
-
-**`replace_lines`** — replace a range (use `"new_text": ""` to delete):
-
-```json
-{"replace_lines": {"start_anchor": "3:7f", "end_anchor": "5:0e", "new_text": "fn main() {}"}}
-```
-
-**`insert_after`** — insert lines after an anchor (use `"text": ""` to insert a blank line):
-
-```json
-{"insert_after": {"anchor": "1:a3", "text": "use std::fs;"}}
-```
-
-**`replace`** — exact substring replacement, no anchor needed (use when anchor ops are awkward, e.g. replacing a unique multi-line block). Runs after all anchor edits. Errors if text is not found or matches multiple locations:
-
-```json
-{"replace": {"old_text": "old string", "new_text": "new string"}}
-```
-
-Use `\n` in strings for multi-line content.
-
-## Exit Codes
-
-- **0** — success
-- **1** — hash mismatch (file changed since last read); stderr has updated anchors — copy them and retry
-- **2** — other error (bad JSON, file not found, etc.); do not retry without fixing the input
-
-## Error Recovery
-
-On hash mismatch, stderr shows the current file state with `>>>` marking changed lines:
-
-```
-1 line has changed since last read. Use the updated LINE:HASH references shown below (>>> marks changed lines).
-    3:7f|fn main() {
->>> 4:c9|    println!("changed");
-    5:0e|}
-```
-
-Copy the updated anchor (`4:c9`) into your edit and retry. Do not re-read the whole file — just update the anchor.
-
-## Rules
-
-- Re-read a file with `hashline read` before editing it again (hashes change after every apply), or use `--emit-updated` to get fresh anchors in the apply output
-- Batch all edits to one file into a single `hashline apply` call
-- Prefer anchor ops (`set_line`, `replace_lines`, `insert_after`) over `replace` — they are safer and more precise
-- Never guess a hash — always read first
+**Format rules (Kanare):**
+- Record immediately — no reconstructing from memory hours later.
+- Each entry must stand alone: enough detail that another person (or future you) could reproduce the session.
+- Failures and rollbacks are as important as successes — record both.
+- Link to specs, beads, and commit hashes; don't describe what git already records.
