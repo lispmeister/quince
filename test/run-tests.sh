@@ -221,8 +221,8 @@ test_setup_identities() {
   log "Test: Setup identities for ALICE and BOB"
 
   # Generate identities
-  HOME="$ALICE_HOME" "$BARE" "$QUINCE" identity > /dev/null 2>&1
-  HOME="$BOB_HOME" "$BARE" "$QUINCE" identity > /dev/null 2>&1
+  HOME="$ALICE_HOME" "$NODE" "$QUINCE" identity > /dev/null 2>&1
+  HOME="$BOB_HOME" "$NODE" "$QUINCE" identity > /dev/null 2>&1
 
   ALICE_PUBKEY=$(get_pubkey "$ALICE_HOME")
   BOB_PUBKEY=$(get_pubkey "$BOB_HOME")
@@ -241,7 +241,7 @@ test_add_peer_saves_config() {
   log "Test: add-peer persists peer to config.json"
 
   # Add a peer for ALICE
-  HOME="$ALICE_HOME" "$BARE" "$QUINCE" add-peer bob "$BOB_PUBKEY" > /dev/null 2>&1
+  HOME="$ALICE_HOME" "$NODE" "$QUINCE" add-peer bob "$BOB_PUBKEY" > /dev/null 2>&1
 
   local config_file="$ALICE_HOME/.quince/config.json"
 
@@ -264,7 +264,7 @@ test_add_peer_saves_config() {
   fi
 
   # Remove the peer and verify it's gone
-  HOME="$ALICE_HOME" "$BARE" "$QUINCE" remove-peer bob > /dev/null 2>&1
+  HOME="$ALICE_HOME" "$NODE" "$QUINCE" remove-peer bob > /dev/null 2>&1
   config_content=$(cat "$config_file")
 
   if echo "$config_content" | grep -q '"bob"'; then
@@ -274,7 +274,7 @@ test_add_peer_saves_config() {
   fi
 
   # Re-add for subsequent tests
-  HOME="$ALICE_HOME" "$BARE" "$QUINCE" add-peer bob "$BOB_PUBKEY" > /dev/null 2>&1
+  HOME="$ALICE_HOME" "$NODE" "$QUINCE" add-peer bob "$BOB_PUBKEY" > /dev/null 2>&1
   return 0
 }
 
@@ -283,12 +283,12 @@ test_setup_whitelists() {
   log "Test: Configure mutual whitelists for ALICE and BOB"
 
   # ALICE already has bob from test_add_peer_saves_config; add alice for BOB
-  HOME="$BOB_HOME" "$BARE" "$QUINCE" add-peer alice "$ALICE_PUBKEY" > /dev/null 2>&1
+  HOME="$BOB_HOME" "$NODE" "$QUINCE" add-peer alice "$ALICE_PUBKEY" > /dev/null 2>&1
 
   # Verify both have each other
   local alice_peers bob_peers
-  alice_peers=$(HOME="$ALICE_HOME" "$BARE" "$QUINCE" peers 2>/dev/null)
-  bob_peers=$(HOME="$BOB_HOME" "$BARE" "$QUINCE" peers 2>/dev/null)
+  alice_peers=$(HOME="$ALICE_HOME" "$NODE" "$QUINCE" peers 2>/dev/null)
+  bob_peers=$(HOME="$BOB_HOME" "$NODE" "$QUINCE" peers 2>/dev/null)
 
   if echo "$alice_peers" | grep -q "bob" && echo "$bob_peers" | grep -q "alice"; then
     pass "Mutual whitelists configured - ALICE <-> BOB"
@@ -386,7 +386,7 @@ test_bad_permissions_refuses_start() {
   # Try to start the daemon — should exit immediately with an error
   local output
   output=$(HOME="$ALICE_HOME" SMTP_PORT="$ALICE_PORT" POP3_PORT="$ALICE_POP3_PORT" \
-    "$BARE" "$QUINCE" start 2>&1 || true)
+    "$NODE" "$QUINCE" start 2>&1 || true)
 
   # Restore correct permissions for any later tests
   chmod 600 "$ALICE_HOME/.quince/id"
