@@ -10,6 +10,7 @@ import type { Transport, PeerCapabilities } from '../transport/index.js'
 import type { FileTransferManager } from '../transfer/index.js'
 import type { FileTransfer } from '../transfer/types.js'
 import type { RuleAction, RuleConditions, GateRule } from '../gate-rules.js'
+import type { SseManager } from './sse.js'
 
 export interface StoredIntroductionView {
   pubkey: string
@@ -54,6 +55,7 @@ export interface HttpContext {
   updateGateRule: (id: string, action: RuleAction, conditions: RuleConditions) => GateRule | null
   removeGateRule: (id: string) => boolean
   reorderGateRules: (ids: string[]) => GateRule[]
+  sseManager?: SseManager
 }
 
 // --- Inbox handlers ---

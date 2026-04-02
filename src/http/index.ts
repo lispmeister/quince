@@ -1,4 +1,5 @@
 export { HttpServer, type HttpServerConfig } from './server.js'
+export { SseManager } from './sse.js'
 export type { HttpContext } from './handlers.js'
 export { guessContentType } from './handlers.js'
 export type { HttpRequest, HttpResponse } from './parser.js'

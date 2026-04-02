@@ -51,6 +51,8 @@ import {
 import type { PeerIntroduction, PeerStatus } from './transport/index.js'
 import { guessContentType } from './http/handlers.js'
 import { lookupUsername } from './directory.js'
+import { EventBus } from './events/index.js'
+import { SseManager } from './http/sse.js'
 
 let config = loadConfig()
 const identity = loadIdentity()
@@ -496,6 +498,8 @@ async function startDaemon(): Promise<void> {
   const transport = new Transport(identity, { whitelist })
   const queue = new MessageQueue()
   const transferManager = new FileTransferManager()
+  const eventBus = new EventBus()
+  const sseManager = new SseManager(eventBus)
 
   let isShuttingDown = false
 
@@ -621,6 +625,14 @@ async function startDaemon(): Promise<void> {
       // No file refs — deliver immediately
       const entry = storeMessage(msg.id, mime, senderPubkey, valid)
       console.log(`Stored: ${entry.file}${valid ? '' : ' (UNVERIFIED)'}`)
+      eventBus.publish('message.received', {
+        id: entry.id,
+        from: entry.from,
+        subject: entry.subject ?? null,
+        senderPubkey,
+        signatureValid: valid,
+        messageType: entry.messageType ?? null
+      })
 
       console.log(mime)
       console.log('------------------------')
@@ -633,6 +645,7 @@ async function startDaemon(): Promise<void> {
     const alias = getPeerAlias(config, pubkey)
     const display = alias ?? pubkey.slice(0, 16) + '...'
     console.log(`Peer connected: ${display}`)
+    eventBus.publish('peer.connected', { pubkey, alias: alias ?? null })
 
     // Retry queued messages for this peer
     const pending = queue.getByRecipient(pubkey)
@@ -646,6 +659,7 @@ async function startDaemon(): Promise<void> {
     const alias = getPeerAlias(config, pubkey)
     const display = alias ?? pubkey.slice(0, 16) + '...'
     console.log(`Peer disconnected: ${display}`)
+    eventBus.publish('peer.disconnected', { pubkey, alias: alias ?? null })
   })
 
   transport.on('peer-rejected', (pubkey: string) => {
@@ -706,6 +720,11 @@ async function startDaemon(): Promise<void> {
         status: 'pending'
       })
     }
+    eventBus.publish('introduction.received', {
+      pubkey: intro.introduced.pubkey.toLowerCase(),
+      alias: intro.introduced.alias ?? null,
+      introducerPubkey: senderPubkey
+    })
   })
 
   // File transfer events
@@ -714,6 +733,12 @@ async function startDaemon(): Promise<void> {
   transport.on('file-request', async (request: PeerFileRequest, senderPubkey: string) => {
     const alias = getPeerAlias(config, senderPubkey) ?? senderPubkey.slice(0, 16)
     console.log(`Received FILE_REQUEST from ${alias} for ${request.files.length} file(s)`)
+    eventBus.publish('transfer.started', {
+      messageId: request.messageId,
+      peer: senderPubkey,
+      direction: 'send',
+      files: request.files.map(f => f.name)
+    })
 
     try {
       const offer = await transferManager.handleFileRequest(request.messageId, senderPubkey, request.files)
@@ -753,6 +778,19 @@ async function startDaemon(): Promise<void> {
     const storedMime = transformFileRefs(pending.mime, pending.senderPubkey, event.files)
     const entry = storeMessage(pending.messageId, storedMime, pending.senderPubkey, pending.signatureValid)
     console.log(`Stored: ${entry.file}${pending.signatureValid ? '' : ' (UNVERIFIED)'}`)
+    eventBus.publish('message.received', {
+      id: entry.id,
+      from: entry.from,
+      subject: entry.subject ?? null,
+      senderPubkey: pending.senderPubkey,
+      signatureValid: pending.signatureValid,
+      messageType: entry.messageType ?? null
+    })
+    eventBus.publish('transfer.complete', {
+      messageId: event.messageId,
+      peer: pending.senderPubkey,
+      files: event.files.map(f => f.localName ?? f.name)
+    })
 
     transferManager.removePendingMessage(event.messageId)
     transport.sendFileComplete(pending.senderPubkey, { type: 'FILE_COMPLETE', messageId: event.messageId })
@@ -814,6 +852,9 @@ async function startDaemon(): Promise<void> {
         mime: encoded
       })
       console.log(`Queued for retry`)
+      eventBus.publish('message.queued', { id, to, recipientPubkey: recipient.pubkey })
+    } else {
+      eventBus.publish('message.sent', { id, to, recipientPubkey: recipient.pubkey, messageId: mimeMessageId })
     }
 
     return { id, queued: !success, messageId: mimeMessageId }
@@ -998,7 +1039,8 @@ async function startDaemon(): Promise<void> {
   const httpServer = new HttpServer({
     port: HTTP_PORT,
     host: BIND_ADDR,
-    context: httpContext
+    context: httpContext,
+    sseManager
   })
 
   try {

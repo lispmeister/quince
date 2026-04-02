@@ -2,6 +2,7 @@ import net from 'net'
 import { parseRequestHead, formatResponse, errorResponse } from './parser.js'
 import { Router } from './router.js'
 import type { HttpContext } from './handlers.js'
+import type { SseManager } from './sse.js'
 import {
   handleListInbox,
   handleGetMessage,
@@ -36,6 +37,7 @@ export interface HttpServerConfig {
   port: number
   host?: string
   context: HttpContext
+  sseManager?: SseManager
 }
 
 export class HttpServer {
@@ -109,6 +111,7 @@ export class HttpServer {
 
   stop(): Promise<void> {
     return new Promise((resolve) => {
+      this.config.sseManager?.closeAll()
       if (this.server) {
         this.server.close(() => {
           this.server = null
@@ -150,6 +153,13 @@ export class HttpServer {
 
       // Extract body
       req.body = buffer.slice(bodyStart, bodyStart + contentLength)
+
+      // SSE streaming route — hand socket to SseManager, do not end it
+      if (req.method === 'GET' && req.path === '/api/events' && this.config.sseManager) {
+        socket.removeAllListeners('data')
+        this.config.sseManager.handleConnection(socket, req)
+        return
+      }
 
       // Route and handle
       const match = this.router.match(req.method, req.path)

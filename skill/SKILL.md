@@ -36,6 +36,24 @@ Address formats:
 
 Optional fields: contentType, messageType, inReplyTo
 
+## Real-Time Event Stream
+
+Subscribe to daemon events as they happen (no polling needed):
+
+  curl -N http://localhost:2580/api/events
+
+Filter to specific event types:
+
+  curl -N 'http://localhost:2580/api/events?types=message.received,peer.connected'
+
+Reconnect from last known position (no missed events):
+
+  curl -N -H 'Last-Event-Id: 42' http://localhost:2580/api/events
+
+Event types: message.received, message.sent, message.queued,
+peer.connected, peer.disconnected, transfer.started,
+transfer.complete, introduction.received, gate.received
+
 ## Reading Inbox
 
   curl http://localhost:2580/api/inbox
