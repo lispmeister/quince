@@ -40,3 +40,7 @@ my-claude-rules.md
 # pear-mail local config (contains room keys)
 .quince/
 *.tar.gz
+
+# Dolt database files (added by bd init)
+.dolt/
+*.db
