@@ -1,0 +1,1120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quince Blood Plan 001 — Native Holepunch networking and SMTP mail</title>
+<meta name="description" content="A native Blood implementation of the Holepunch networking protocols for Quince SMTP mail. Architecture, component decisions, effort estimates and interoperability milestones.">
+<style>
+/* Self-contained document. All typefaces use local system fonts. */
+:root {
+  --ink: #132f29;
+  --text: #2e403c;
+  --green: #165f50;
+  --faint: #edf3ee;
+  --paper: #fbfbf7;
+  --rule: #d7dfd9;
+  --muted: #52665f;
+  --gold: #f0b63b;
+  --serif: Georgia, 'Times New Roman', serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--paper); color: var(--text); font: 16px/1.65 var(--sans); -webkit-font-smoothing: antialiased }
+html { scroll-padding-top: 92px }
+a { color: var(--green); text-underline-offset: .18em; text-decoration-color: #8eb6a8 }
+a:hover { color: #864700; text-decoration-color: currentColor }
+:focus-visible { outline: 3px solid #aa6705; outline-offset: 3px }
+strong, h1, h2, h3 { color: var(--ink) }
+p { margin: 0 0 1em; max-width: 80ch }
+ul { padding-left: 1.3em }
+li { margin-block: 5px }
+li::marker { color: var(--green) }
+.sr, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.skip:focus { position: fixed; top: 10px; left: 10px; z-index: 8; padding: 10px; background: white }
+.wrap { width: min(1190px, 91%); margin-inline: auto }
+.mast { background: var(--paper); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 5 }
+.bar, .brand, .actions, .source, button, .meta { display: flex; align-items: center }
+.bar { height: 73px }
+.brand { font: bold 27px var(--serif); color: var(--ink); text-decoration: none; gap: 8px; letter-spacing: -.05em }
+.series { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 22px; padding-left: 22px; border-left: 1px solid #c5d0ca }
+.actions { margin-left: auto; gap: 24px }
+.actions svg { height: 16px; width: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
+.actions a, button { gap: 7px; text-decoration: none; font: 600 13px var(--sans) }
+button { padding: 10px 15px; background: var(--ink); border: none; color: white; border-radius: 6px; cursor: pointer }
+button:hover { background: var(--green) }
+button[hidden], .compact { display: none }
+#progress { position: absolute; bottom: -1px; width: 100%; height: 3px; background: var(--gold); transform-origin: left; transform: scaleX(0) }
+.layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: clamp(36px,5vw,80px); align-items: start; padding-top: 47px }
+.index { position: sticky; top: 121px; max-height: calc(100vh - 140px); overflow: auto; padding: 4px 2px 6px }
+.index a, .compact a { display: flex; text-decoration: none; font-size: 14px; align-items: baseline; color: var(--muted); gap: 13px; padding-block: 8px }
+.index a:hover, .compact a:hover, .index [aria-current] { color: var(--ink) }
+.index a[aria-current] { font-weight: 650 }
+.index a span, .compact a span { font: 12px var(--mono); color: #66776f }
+.index a:not(.index-title) { border-left: 2px solid var(--rule); padding-left: 15px }
+.index a[aria-current]:not(.index-title) { border-color: var(--green); background: linear-gradient(90deg, #e6efe7, transparent) }
+.index [aria-current] span { color: var(--green) }
+.index .index-title, .compact summary, h1 span, footer span { text-transform: uppercase; font: 600 11px/1.5 var(--mono); letter-spacing: .13em; color: var(--green) }
+.index .index-title { padding: 0 0 14px }
+main { min-width: 0 }
+.hero { position: relative; border-bottom: 1px solid var(--rule); margin-bottom: 28px }
+h1 { margin: 0; padding: 0 0 20px; font: 500 clamp(43px,4.35vw,64px)/1.05 var(--serif); width: 67%; letter-spacing: -.045em; text-wrap: balance }
+h1 span { display: block; margin-bottom: 17px; font-size: 12px; letter-spacing: .12em }
+h1 span::before { content: ''; display: inline-block; vertical-align: .2em; width: 23px; height: 3px; background: var(--gold); margin-right: 10px }
+.cover { position: absolute; width: 35%; right: 0; top: 0; pointer-events: none }
+.meta { flex-wrap: wrap; gap: 7px 0; font-size: 13px; color: var(--muted); padding: 6px 0 22px }
+.meta > :first-child { color: var(--green); font-weight: 650 }
+.meta > * + *::before { content: '/'; color: #99a8a0; margin: 0 12px }
+.intro { font-size: 17px }
+.intro p:first-child { font-size: 1.13em; line-height: 1.58 }
+section { margin-top: 50px; border-top: 1px solid var(--rule); padding-top: 31px }
+#architecture { margin-top: 33px; border: 0; padding-top: 0 }
+h2 { display: flex; align-items: baseline; gap: 16px; margin: 0 0 19px; font: 500 clamp(29px,2.7vw,39px)/1.16 var(--serif); letter-spacing: -.033em; text-wrap: balance }
+h2 span { color: var(--green); font: 600 15px var(--mono); letter-spacing: .02em; border-bottom: 3px solid var(--gold); padding-bottom: 4px }
+h3 { font: 650 20px/1.34 var(--sans); letter-spacing: -.02em; margin: 0 0 14px }
+.phase { margin-top: 41px }
+.phase h3 { display: flex; gap: 12px; align-items: baseline }
+.phase h3 span { font: 600 15px var(--mono); padding: 5px 8px; border-radius: 4px; background: var(--ink); color: #ffda7e }
+.phase-nav { display: flex; flex-wrap: wrap; gap: 7px 18px; font-size: 14px }
+.phase-nav b { font: 600 12px var(--mono); padding-right: 2px }
+code, pre { font-family: var(--mono); font-size: .91em }
+code { padding: .12em .26em; border-radius: 3px; background: #eaf0eb; color: #124e42; overflow-wrap: anywhere }
+.stack { margin: 25px 0; border-radius: 9px; border: 1px solid #b5c8be; overflow: hidden; background: white }
+.layer { display: grid; grid-template-columns: 26% 1fr; gap: 12px; padding: 21px 24px; align-items: center }
+.layer h3 { font-weight: 650; color: inherit; margin: 0; font-size: 17px }
+.app { background: #184a40; color: #fff }
+.app h3 { font: bold 24px var(--serif); color: #ffda7e }
+.services { display: flex; flex-wrap: wrap; gap: 7px 20px; font-size: 14px; line-height: 1.4 }
+.net { background: #edf4ee; color: #144239 }
+.net dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; font-size: 14px }
+.net dt { font-weight: 650 }
+.net dd { margin: 0; color: var(--muted); line-height: 1.35; font-size: 13px }
+.std { border-block: 1px solid var(--rule) }
+.std .services { font-family: var(--mono) }
+.os { display: block; text-align: center; padding: 12px; background: #f5f3e9 }
+.os h3 { font-size: 14px; font-weight: 600 }
+.sheet { margin: 21px 0; background: white; border-radius: 7px; border: 1px solid var(--rule); overflow: hidden }
+table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums }
+th, td { padding: 10px 16px; text-align: left; overflow-wrap: anywhere }
+thead { background: #e3ece6; color: var(--ink); font-size: 13px }
+tbody tr:nth-child(even) { background: #f7f9f6 }
+tbody tr:hover { background: #fff7df }
+tr + tr, tfoot { border-top: 1px solid #e3e9e5 }
+tfoot { background: #e9f2ec }
+.estimate th:first-child { width: 45% }
+.estimate th:last-child { width: 21% }
+.estimate td:last-child, .totals td:nth-child(n+2) { font-family: var(--mono); font-size: .95em; white-space: nowrap }
+.estimate :is(td,th):last-child, .totals :is(td,th):nth-child(n+2) { text-align: right }
+.forks { font-size: 14px }
+.forks table { font-size: inherit; table-layout: fixed }
+.forks th:last-child { width: 17% }
+.components td:last-child { width: 40% }
+.milestones th[scope="row"] { color: var(--green); font-family: var(--mono); font-weight: 600 }
+.decision { display: inline-flex; gap: 8px; align-items: center; font-weight: 550; font-size: .92em; color: var(--green) }
+.decision::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0 }
+.remove { color: #8a493b }
+.omit, .implement { color: #875407 }
+.trees { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 22px 0 }
+.trees > div { background: #edf1ec; border: 1px solid var(--rule); padding: 20px; border-radius: 7px; min-width: 0 }
+.trees > div + div { background: #e3f0e9; border-color: #add0c4 }
+.trees p { font-size: 14px; line-height: 1.5; min-height: 3em }
+.trees pre { margin: 0; line-height: 1.5; font-size: clamp(12px,1.1vw,15px); color: var(--ink); white-space: pre-wrap }
+pre code { font-size: inherit; background: none; padding: 0 }
+.security { background: #fff3d4; color: #594319; padding: 19px 24px; border-left: 4px solid var(--gold); margin-block: 26px; font-size: 15px }
+.security h3 { margin-bottom: 5px; font-size: 16px; color: #634211 }
+.security p { margin: 0 }
+.big { color: var(--green); font-size: 19px; margin: 0 }
+.big strong { font: 500 46px var(--serif); letter-spacing: -.04em; margin-right: 5px; color: var(--green) }
+#recommendation p:last-child { border-left: 3px solid var(--gold); padding-left: 18px; font-size: 18px }
+footer { display: flex; align-items: center; justify-content: space-between; margin: 50px 0; padding-top: 24px; border-top: 1px solid var(--rule); font-size: 13px }
+@media (max-width: 1120px) {
+  .layout { grid-template-columns: 193px minmax(0,1fr); gap: 30px }
+  .index a { gap: 9px; font-size: 13px }
+  .index a:not(.index-title) { padding-left: 9px }
+  .trees > div { padding: 14px }
+  th, td { padding: 9px 12px }
+}
+@media (max-width: 910px) {
+  .index { display: none }
+  .layout { display: block; padding-top: 0 }
+  .bar { height: 62px }
+  .compact { display: block; border-bottom: 1px solid var(--rule); margin-bottom: 30px }
+  .compact summary { padding: 13px 0; cursor: pointer }
+  .compact nav { display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; padding-bottom: 14px }
+  h1 { font-size: 5.7vw }
+  .cover { width: min(34%,240px) }
+  .layer { grid-template-columns: 25% 1fr }
+  html { scroll-padding-top: 75px }
+}
+@media (max-width: 680px) {
+  .series { display: none }
+  .brand { font-size: 23px; gap: 4px }
+  .brand svg { width: 28px }
+  .actions { gap: 12px }
+  .actions a, button { font-size: 12px; gap: 4px }
+  button { padding: 9px 10px }
+  .compact nav { display: block }
+  .hero { display: flex; flex-direction: column; margin-bottom: 20px }
+  h1 { width: 100%; font-size: clamp(36px,9vw,48px); padding: 0 }
+  h1 span { font-size: 11px; margin-bottom: 12px }
+  .cover { position: static; width: min(61%,225px); margin: 13px auto 4px }
+  .meta { font-size: 12px; padding-bottom: 17px; row-gap: 1px }
+  .meta span:last-child { flex-basis: 100% }
+  .meta span:last-child::before { display: none }
+  .intro, body { font-size: 15px }
+  section { margin-top: 32px; padding-top: 25px }
+  h2 { gap: 11px; font-size: 28px }
+  h2 span { font-size: 13px }
+  .layer { display: block; padding: 16px }
+  .layer:not(.os) h3 { margin-bottom: 12px }
+  .services { gap: 6px 13px; font-size: 13px }
+  .net dl { font-size: 13px; gap: 12px }
+  .net dd { font-size: 12px }
+  table, .forks table { font-size: 13px; table-layout: fixed }
+  thead { font-size: 12px }
+  td, th { padding: 9px 7px; hyphens: auto }
+  .sheet td a, code { hyphens: none }
+  .foundations th:nth-child(2) { width: 34% }
+  .foundations th:last-child { width: 29% }
+  .decision { font-size: 12px; gap: 4px }
+  .decision::before { display: none }
+  .estimate th:first-child { width: 40% }
+  .estimate th:last-child, .totals th:nth-child(n+2) { width: 25% }
+  .forks th:last-child { width: 22% }
+  .forks table { font-size: 12px }
+  .milestones thead th:first-child { width: 27% }
+  .matrix th:nth-child(-n+2) { width: 26% }
+  .trees { display: block }
+  .trees > div { margin-block: 14px; padding: 16px }
+  .trees p { min-height: 0 }
+  .trees pre { font-size: min(3.5vw,14px) }
+  .security { padding: 15px }
+  .phase { margin-top: 30px }
+  .phase h3 { font-size: 18px }
+  .big strong { font-size: 38px }
+}
+@media (max-width: 370px) {
+  .source svg { display: none }
+  .actions { gap: 8px }
+  td, th { padding: 8px 5px }
+  .brand { font-size: 20px }
+}
+@page { size: A4; margin: 15mm 16mm 16mm;
+  @bottom-left { content: "QUINCE   /   BLOOD PLAN 001"; font: 8pt monospace; color: #52665f }
+  @bottom-right { content: counter(page) "   /   " counter(pages); font: 8pt monospace; color: #52665f }
+}
+@media print {
+  html, body { background: white; font: 10pt/1.4 var(--sans); print-color-adjust: exact; -webkit-print-color-adjust: exact }
+  .index, .compact, .mast, .phase-nav, footer, .skip { display: none }
+  .layout { display: block; width: 100%; margin: 0; padding: 0 }
+  .hero { display: block; margin-bottom: 15pt }
+  h1 { font-size: 32pt; width: 67%; padding-bottom: 10pt }
+  .cover { position: absolute; width: 31%; margin: 0 }
+  .meta { font-size: 9pt; padding: 4pt 0 10pt }
+  .intro { font-size: 10.5pt }
+  section, #architecture, .phase { margin-top: 16pt; padding-top: 0; border: none }
+  #decisions, #foundations, #implementation, #p2, #effort, #interoperability { break-before: page; margin-top: 0 }
+  h2 { font-size: 20pt; margin-bottom: 10pt }
+  h3, .phase h3 { font-size: 13pt; margin-bottom: 6pt }
+  h2, h3, thead { break-after: avoid }
+  .sheet { margin-block: 8pt; overflow: visible }
+  .sheet table, .forks table { font-size: 9pt; line-height: 1.27 }
+  thead { font-size: 8.5pt }
+  th, td { padding: 4.5pt 7pt }
+  #foundations th, #foundations td { padding-block: 1.65pt; line-height: 1.18 }
+  #foundations p, #compatibility p { max-width: none; font-size: 9.4pt; line-height: 1.28; margin-bottom: 5pt }
+  #foundations h2, #compatibility h2 { margin-bottom: 6pt }
+  #compatibility { margin-top: 9pt }
+  .decision { font-size: 9pt }
+  .forks td, .forks th { padding-block: 4pt }
+  .security { padding: 5pt 10pt; font-size: 9.5pt; margin: 7pt 0 }
+  #foundations .security p { margin-bottom: 0 }
+  .security h3 { margin-bottom: 2pt; font-size: 10pt }
+  .trees { gap: 8pt; margin: 5pt 0 }
+  .trees > div { padding: 7pt }
+  .trees p { min-height: 0 }
+  .trees pre { font-size: 8.6pt; line-height: 1.13 }
+  .big strong { font-size: 23pt }
+  .big, #recommendation p:last-child { font-size: 11pt }
+  .stack { margin-block: 10pt }
+  .layer { padding: 8pt 11pt; grid-template-columns: 29% 1fr }
+  .layer h3 { font-size: 11pt }
+  .app h3 { font-size: 16pt }
+  .net dl { gap: 5pt 12pt; font-size: 9.5pt }
+  .net dd, .services { font-size: 9pt }
+  .services { gap: 3pt 11pt }
+  .os h3 { font-size: 10pt }
+  tr, .stack, .security, .trees { break-inside: avoid }
+  .sheet a { text-decoration: none }
+}
+
+</style>
+</head>
+<body id="top">
+<a class="skip" href="#plan">Skip to plan</a>
+<header class="mast">
+ <div class="wrap bar">
+  <a class="brand" href="#top"><svg width="35" height="38" viewBox="0 0 42 46" fill="none" aria-hidden="true">
+  <g stroke="#143e34" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M21 13C6 10 1 27 9 38c4 6 8 3 12 4 9 4 17-5 17-15 0-9-6-16-17-14Z" fill="#f2bc3c"/>
+    <path d="M23 17C22 10 17 6 14 4M19 17q4 2 8-2"/>
+    <path d="M21 12Q24 1 36 3q-3 10-15 9Z" fill="#286854"/>
+    <path d="M11 27q1-6 5-7" stroke="#fff9dc" stroke-width="2.7"/>
+  </g></svg>Quince</a>
+  <span class="series">Engineering plans</span>
+  <div class="actions">
+   <a class="source" href="QUINCE-BLOOD-PLAN-001.md">Markdown <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></a>
+   <button id="print" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5z"/></svg>Print / PDF</button>
+  </div>
+ </div>
+ <div id="progress"></div>
+</header>
+<div class="wrap layout">
+ <nav class="index" aria-label="Plan contents">
+  <a class="index-title" href="#top">Contents</a>
+  <a href="#architecture"><span>01</span> Architecture</a>
+<a href="#decisions"><span>02</span> Component decisions</a>
+<a href="#foundations"><span>03</span> Blood foundations</a>
+<a href="#compatibility"><span>04</span> Protocol compatibility</a>
+<a href="#implementation"><span>05</span> Implementation plan</a>
+<a href="#effort"><span>06</span> Effort estimates</a>
+<a href="#repositories"><span>07</span> Repository strategy</a>
+<a href="#interoperability"><span>08</span> Interoperability</a>
+<a href="#recommendation"><span>09</span> Recommendation</a>
+ </nav>
+ <details class="compact"><summary>Contents</summary><nav aria-label="Mobile plan contents"><a href="#architecture"><span>01</span> Architecture</a>
+<a href="#decisions"><span>02</span> Component decisions</a>
+<a href="#foundations"><span>03</span> Blood foundations</a>
+<a href="#compatibility"><span>04</span> Protocol compatibility</a>
+<a href="#implementation"><span>05</span> Implementation plan</a>
+<a href="#effort"><span>06</span> Effort estimates</a>
+<a href="#repositories"><span>07</span> Repository strategy</a>
+<a href="#interoperability"><span>08</span> Interoperability</a>
+<a href="#recommendation"><span>09</span> Recommendation</a></nav></details>
+ <main id="plan">
+  <div class="hero">
+   <h1><span>Quince Blood Plan 001</span> Native Holepunch networking and SMTP mail</h1>
+   <svg class="cover" viewBox="0 0 360 282" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <pattern id="grid" width="22" height="12.7" patternUnits="userSpaceOnUse">
+      <g fill="#b5beb5"><circle cx="2" cy="2" r=".75"/><circle cx="13" cy="8.35" r=".75"/></g>
+    </pattern>
+    <g id="peer" stroke="#15493f" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M-14 0 0 8 14 0v7L0 15l-14-8Z" fill="#204b44"/>
+      <path d="M-14 0 0-8 14 0 0 8Z" fill="#e1efe6"/>
+      <path d="M0 8v7" stroke="#fcf9f1"/>
+      <path d="m-4 0 4-2.4L4 0 0 2.4Z" fill="#174b41" stroke="none"/>
+    </g>
+    <g id="plate" stroke="#153c37" stroke-width="2.15" stroke-linejoin="round">
+      <path d="m-103 0 90-52q10-6 20 0l96 55v11q0 4-5 7L13 70q-10 6-20 0l-91-53q-5-3-5-6Z" fill="#194e45"/>
+      <path d="M-98-5-13-54q10-6 20 0L98-1q10 6 0 12L13 60q-10 6-20 0L-98 7q-10-6 0-12Z" fill="currentColor"/>
+      <path d="m-88 17 20 11" stroke="#f8f6e8" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="m74 30 3-1.7m4-2.3 3-1.7m4-2.3 3-1.7" stroke="#ffcd5c" stroke-width="2.6" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="2" y="6" width="356" height="266" fill="url(#grid)"/>
+  <g stroke="#175146" stroke-width="1.7" stroke-linejoin="round">
+    <path d="M36 116 96 81V51l46-26 57 33m27 116 54 32 48-28M124 170l-64 37-29-17"/>
+    <path d="m235 86 55-32 40 23v60l-43 25M97 202l-25 14 54 32 33-19m44 15 24 14 51-29" stroke-dasharray="4 5"/>
+  </g>
+  <use href="#peer" x="143" y="21"/><use href="#peer" x="289" y="49"/>
+  <use href="#peer" x="329" y="174"/><use href="#peer" x="35" y="112"/><use href="#peer" x="61" y="204"/>
+  <g stroke="#18483f" stroke-width="1.7" fill="#f3bd46">
+    <circle cx="330" cy="77" r="4.3"/><circle cx="31" cy="190" r="4.3"/>
+    <circle cx="126" cy="248" r="4.3"/><circle cx="227" cy="258" r="4.3"/><circle cx="96" cy="54" r="4.3"/>
+  </g>
+  <path d="M74 177 171 121 288 186 190 242Z" fill="#10352c" opacity=".09"/>
+  <use href="#plate" x="180" y="157" color="#bddac9"/>
+  <use href="#plate" x="180" y="129" color="#fffdf5"/>
+  <use href="#plate" x="180" y="101" color="#f4be49"/>
+  <g transform="matrix(.866 .5 -.866 .5 177 57)" stroke="#173b36" stroke-width="2.5" stroke-linejoin="round">
+    <rect width="98" height="81" rx="6" fill="#fffcf2"/>
+    <path d="M2 79 46 28q3-4 6 0l44 51" fill="#f9f6e8"/>
+    <path d="m2 2 43 50q4 5 8 0L96 2" fill="#fffdf5"/>
+  </g>
+</svg>
+
+   <div class="meta"><span>Architectural proposal</span><time datetime="2026-12-23">23 December 2026</time><span>Quince 0.1.2 and Blood 0.0.19</span></div>
+  </div>
+  <div class="intro"><p>The central technical objective is <strong>a native Blood implementation of the Holepunch networking protocols</strong>. Quince will use that implementation to send SMTP mail over encrypted peer-to-peer connections, authorize peers by public key, sign message hashes and manage its own local storage.</p>
+<p>The existing Holepunch repositories serve as reference implementations and interoperability test targets. The released application will run without a JavaScript runtime, Node.js dependencies, C library bindings for the protocols or distributed storage infrastructure.</p>
+</div>
+  <section id="architecture" aria-labelledby="heading-0"><h2 id="heading-0"><span>01</span> Revised architecture</h2>
+<p>The project produces two independently useful components.</p>
+<ul>
+<li><strong>Quince</strong> — A secure SMTP mail transfer agent written in Blood.</li>
+<li><strong>Blood P2P networking libraries</strong> — A reusable, Holepunch-compatible networking stack written in Blood.</li>
+</ul>
+<figure class="stack" aria-label="Quince architecture from application to operating system">
+  <div class="layer app"><h3>Quince</h3><div class="services"><span>SMTP</span><span>POP3</span><span>HTTP</span><span>SSE</span><span>CLI</span><span>Inbox</span><span>Outbox</span><span>Queue</span><span>Whitelist</span><span>MIME</span><span>Identity</span><span>Message signatures</span></div></div>
+  <div class="layer net"><h3>Blood P2P libraries</h3>
+    <dl><div><dt>HyperDHT</dt><dd>Peer discovery</dd></div><div><dt>DHT-RPC</dt><dd>Distributed routing</dd></div><div><dt>Hole punching</dt><dd>NAT traversal</dd></div><div><dt>Blind Relay</dt><dd>Relay fallback</dd></div><div><dt>SecretStream</dt><dd>Encrypted streams</dd></div><div><dt>Noise</dt><dd>Authenticated handshake</dd></div><div><dt>UDX</dt><dd>Reliable UDP transport</dd></div><div><dt>Compact Encoding</dt><dd>Wire serialization</dd></div></dl>
+  </div>
+  <div class="layer std"><h3>Blood standard library</h3><div class="services"><span>UDP</span><span>TCP</span><span>Poll</span><span>Crypto</span><span>Bytes</span><span>Files</span></div></div>
+  <div class="layer os"><h3>Operating system</h3></div>
+</figure>
+<p>Blood implements the application, networking protocols and cryptographic functionality. The standard library provides access to operating system services.</p>
+
+</section>
+<section id="decisions" aria-labelledby="heading-1"><h2 id="heading-1"><span>02</span> Revised component decisions</h2>
+<div class="sheet components"><table><caption class="sr">Revised component decisions</caption>
+<thead>
+<tr>
+<th scope="col">Component</th>
+<th scope="col">Decision</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SMTP client and server</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>POP3 server</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>HTTP API</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>SSE notifications</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Message queue</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Inbox and outbox</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Identity management</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Signed message hashes</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Whitelist</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>HyperDHT</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>DHT-RPC</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>NAT traversal</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>UDX</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Noise handshake</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>SecretStream</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Blind Relay</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Compact Encoding</td>
+<td><span class="decision rewrite">Rewrite in Blood</span></td>
+</tr>
+<tr>
+<td>Hyperswarm</td>
+<td><span class="decision omit">Omit initially</span></td>
+</tr>
+<tr>
+<td>Hyperdrive</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Hypercore</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Hyperbee</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Hyperblobs</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Corestore</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>RocksDB</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Node.js / Bare runtime</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>JavaScript compatibility packages</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+<tr>
+<td>Native addon bindings</td>
+<td><span class="decision remove">Remove</span></td>
+</tr>
+</tbody></table></div>
+<p>The Blood release also eliminates the TypeScript development toolchain. The original implementations remain available for comparison during development.</p>
+
+</section>
+<section id="foundations" aria-labelledby="heading-2"><h2 id="heading-2"><span>03</span> Foundations already available in Blood</h2>
+<p>The assessment uses the locally installed Blood 0.0.19 toolchain and the corresponding <a href="https://github.com/anomalyco/blood/tree/v0.0.19/std">standard library source</a>.</p>
+<div class="sheet foundations"><table><caption class="sr">Foundations already available in Blood</caption>
+<thead>
+<tr>
+<th scope="col">Required capability</th>
+<th scope="col">Existing Blood implementation</th>
+<th scope="col">Assessment</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>UDP sockets</td>
+<td><code>std.sys.Net</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>TCP sockets</td>
+<td><code>std.sys.Net</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Event polling</td>
+<td><code>std.sys.Poll</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Binary buffers</td>
+<td><code>std.bytes.Bytes</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Filesystem</td>
+<td><code>std.sys.Fs</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Cryptographic randomness</td>
+<td><code>std.sys.Random</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Ed25519 signatures</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>X25519</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>BLAKE2b</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>SHA-512</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>ChaCha20-Poly1305</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Poly1305</td>
+<td><code>std.crypto</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>HTTP and SSE</td>
+<td><code>pkg/http</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Embedded key-value storage</td>
+<td><code>pkg/kv</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Property testing and simulation</td>
+<td><code>pkg/verify</code></td>
+<td><span class="decision available">Available</span></td>
+</tr>
+<tr>
+<td>Holepunch-compatible Noise</td>
+<td>—</td>
+<td><span class="decision implement">Implement</span></td>
+</tr>
+<tr>
+<td>Sodium-compatible SecretStream</td>
+<td>—</td>
+<td><span class="decision implement">Implement</span></td>
+</tr>
+<tr>
+<td>UDX</td>
+<td>—</td>
+<td><span class="decision implement">Implement</span></td>
+</tr>
+<tr>
+<td>HyperDHT</td>
+<td>—</td>
+<td><span class="decision implement">Implement</span></td>
+</tr>
+</tbody></table></div>
+<p>Blood&#39;s <code>pkg/noise</code> generates procedural noise for graphics. It is unrelated to the Noise cryptographic protocol.</p>
+<aside class="security"><h3>Production security constraint</h3><p> <a href="https://github.com/anomalyco/blood/blob/v0.0.19/std/crypto/README.md">Blood&#39;s cryptographic standard library</a> is explicitly pre-alpha and unaudited. It can serve as a development foundation. Independent security review and validation are essential before production deployment.</p></aside>
+
+</section>
+<section id="compatibility" aria-labelledby="heading-3"><h2 id="heading-3"><span>04</span> Protocol compatibility defines the porting scope</h2>
+<div class="trees"><div><p>The existing JavaScript application reaches UDX through several runtime-specific layers.</p>
+<pre><code class="language-text">JavaScript application
+    └── udx-native
+         ├── require-addon
+         ├── bare-addon-resolve
+         ├── bare-module-resolve
+         ├── streamx
+         ├── b4a
+         └── libudx
+              └── libuv
+</code></pre></div><div><p>A Blood implementation could use the following structure.</p>
+<pre><code class="language-text">Blood application
+    └── udx
+         ├── std.sys.Net
+         ├── std.sys.Poll
+         ├── std.bytes
+         └── std.time
+</code></pre></div></div>
+<p>The port must reproduce UDX packet handling, stream behavior, congestion control and reliability guarantees. Blood&#39;s networking facilities provide the foundation previously supplied by libuv. JavaScript runtime adapters can be omitted.</p>
+<p>The same principle applies to cryptography. Implement the operations and message formats used by Holepunch in Blood. Unrelated libsodium APIs fall outside this scope.</p>
+
+</section>
+<section id="implementation" aria-labelledby="heading-4"><h2 id="heading-4"><span>05</span> Prioritized Blood implementation plan</h2>
+<p>The estimates include implementation, translation of applicable upstream tests and interoperability testing. Each estimate assumes the prerequisite components are available.</p>
+<nav class="phase-nav" aria-label="Jump to implementation phase"><a href="#p0"><b>P0</b> Encoding &amp; crypto</a><a href="#p1"><b>P1</b> UDP transport</a><a href="#p2"><b>P2</b> Distributed networking</a><a href="#p3"><b>P3</b> Mail application</a></nav><div class="phase" id="p0"><h3><span>P0</span> Binary encoding and cryptography</h3>
+<div class="sheet estimate"><table><caption class="sr">P0 — Binary encoding and cryptography</caption>
+<thead>
+<tr>
+<th scope="col">Blood package</th>
+<th scope="col">Reference source</th>
+<th scope="col" align="right">Estimated person-days</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Compact encoding</td>
+<td><a href="https://github.com/holepunchto/compact-encoding">compact-encoding</a></td>
+<td align="right">12–20</td>
+</tr>
+<tr>
+<td>Network encoding</td>
+<td><a href="https://github.com/holepunchto/compact-encoding-net">compact-encoding-net</a></td>
+<td align="right">3–5</td>
+</tr>
+<tr>
+<td>Bitfield encoding</td>
+<td><a href="https://github.com/holepunchto/compact-encoding-bitfield">compact-encoding-bitfield</a></td>
+<td align="right">2–4</td>
+</tr>
+<tr>
+<td>Binary utility functions</td>
+<td><a href="https://github.com/holepunchto/b4a">b4a</a></td>
+<td align="right">3–5</td>
+</tr>
+<tr>
+<td>Key encoding</td>
+<td><a href="https://github.com/mafintosh/z32">z32</a></td>
+<td align="right">2–4</td>
+</tr>
+<tr>
+<td>Holepunch cryptographic functions</td>
+<td><a href="https://github.com/holepunchto/hypercore-crypto">hypercore-crypto</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>Required sodium-compatible operations</td>
+<td><a href="https://github.com/jedisct1/libsodium">libsodium</a></td>
+<td align="right">30–60</td>
+</tr>
+<tr>
+<td>Noise curve adapter</td>
+<td><a href="https://github.com/holepunchto/noise-curve-ed">noise-curve-ed</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>Noise handshake</td>
+<td><a href="https://github.com/holepunchto/noise-handshake">noise-handshake</a></td>
+<td align="right">15–30</td>
+</tr>
+<tr>
+<td>SecretStream</td>
+<td><a href="https://github.com/mafintosh/sodium-secretstream">sodium-secretstream</a></td>
+<td align="right">10–20</td>
+</tr>
+<tr>
+<td>Holepunch encrypted streams</td>
+<td><a href="https://github.com/holepunchto/hyperswarm-secret-stream">hyperswarm-secret-stream</a></td>
+<td align="right">15–30</td>
+</tr>
+
+</tbody><tfoot><tr>
+<td></td>
+<td><strong>Subtotal</strong></td>
+<td align="right"><strong>102–198</strong></td>
+</tr></tfoot>
+</table></div>
+<p>HyperDHT uses a specific <a href="https://github.com/holepunchto/hyperdht/blob/main/lib/noise-wrap.js">Noise IK handshake configuration</a> with its Ed25519 curve adapter. Generic Noise support alone would be insufficient.</p>
+</div>
+<div class="phase" id="p1"><h3><span>P1</span> Reliable UDP transport</h3>
+<p>UDX is likely the largest individual networking engineering challenge.</p>
+<div class="sheet estimate"><table><caption class="sr">P1 — Reliable UDP transport</caption>
+<thead>
+<tr>
+<th scope="col">Blood package or component</th>
+<th scope="col">Reference source</th>
+<th scope="col" align="right">Estimated person-days</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>UDX protocol implementation</td>
+<td><a href="https://github.com/holepunchto/libudx">libudx</a></td>
+<td align="right">85–160</td>
+</tr>
+<tr>
+<td>Blood stream API and lifecycle</td>
+<td><a href="https://github.com/holepunchto/udx-native">udx-native</a></td>
+<td align="right">15–30</td>
+</tr>
+<tr>
+<td>Stream buffering and backpressure</td>
+<td><a href="https://github.com/mafintosh/streamx">streamx</a></td>
+<td align="right">8–15</td>
+</tr>
+<tr>
+<td>Adaptive timeouts</td>
+<td><a href="https://github.com/holepunchto/adaptive-timeout">adaptive-timeout</a></td>
+<td align="right">2–4</td>
+</tr>
+<tr>
+<td>Loss, congestion and interoperability tests</td>
+<td><a href="https://github.com/holepunchto/libudx">libudx tests</a></td>
+<td align="right">20–40</td>
+</tr>
+
+</tbody><tfoot><tr>
+<td></td>
+<td><strong>Subtotal</strong></td>
+<td align="right"><strong>130–249</strong></td>
+</tr></tfoot>
+</table></div>
+<p><a href="https://github.com/holepunchto/libudx">UDX</a> provides reliable, multiplexed and congestion-controlled streams over UDP. The Blood implementation must interoperate with existing Holepunch peers under packet loss, reordering, congestion and changing network conditions.</p>
+</div>
+<div class="phase" id="p2"><h3><span>P2</span> Distributed networking and NAT traversal</h3>
+<div class="sheet estimate"><table><caption class="sr">P2 — Distributed networking and NAT traversal</caption>
+<thead>
+<tr>
+<th scope="col">Blood package</th>
+<th scope="col">Reference source</th>
+<th scope="col" align="right">Estimated person-days</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Kademlia routing table</td>
+<td><a href="https://github.com/holepunchto/kademlia-routing-table">kademlia-routing-table</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>DHT-RPC</td>
+<td><a href="https://github.com/holepunchto/dht-rpc">dht-rpc</a></td>
+<td align="right">30–55</td>
+</tr>
+<tr>
+<td>NAT sampling</td>
+<td><a href="https://github.com/mafintosh/nat-sampler">nat-sampler</a></td>
+<td align="right">3–6</td>
+</tr>
+<tr>
+<td>Address classification</td>
+<td><a href="https://github.com/mafintosh/bogon">bogon</a></td>
+<td align="right">2–4</td>
+</tr>
+<tr>
+<td>HyperDHT core</td>
+<td><a href="https://github.com/holepunchto/hyperdht">hyperdht</a></td>
+<td align="right">40–75</td>
+</tr>
+<tr>
+<td>Hole punching and connection establishment</td>
+<td><a href="https://github.com/holepunchto/hyperdht">hyperdht</a></td>
+<td align="right">25–50</td>
+</tr>
+<tr>
+<td>Protocol multiplexing</td>
+<td><a href="https://github.com/holepunchto/protomux">protomux</a></td>
+<td align="right">10–20</td>
+</tr>
+<tr>
+<td>Blind relay</td>
+<td><a href="https://github.com/holepunchto/blind-relay">blind-relay</a></td>
+<td align="right">12–25</td>
+</tr>
+<tr>
+<td>Routing caches, queues and scheduling</td>
+<td>Various upstream utilities</td>
+<td align="right">10–20</td>
+</tr>
+<tr>
+<td>Cross-network interoperability tests</td>
+<td>Existing Holepunch implementations</td>
+<td align="right">20–40</td>
+</tr>
+
+</tbody><tfoot><tr>
+<td></td>
+<td><strong>Subtotal</strong></td>
+<td align="right"><strong>157–305</strong></td>
+</tr></tfoot>
+</table></div>
+<p>Blood applications should be able to participate in the existing public Holepunch DHT. As the <a href="https://docs.pears.com/p2p/how-to/connect-to-peers/connect-two-peers-by-key-with-hyperdht/">official Pear documentation</a> explains, some NAT combinations require a relay. Relay compatibility therefore remains in scope.</p>
+</div>
+<div class="phase" id="p3"><h3><span>P3</span> Quince mail application</h3>
+<div class="sheet estimate"><table><caption class="sr">P3 — Quince mail application</caption>
+<thead>
+<tr>
+<th scope="col">Component</th>
+<th scope="col">Reference source</th>
+<th scope="col" align="right">Estimated person-days</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Configuration and CLI</td>
+<td><a href="https://github.com/lispmeister/quince">Quince</a></td>
+<td align="right">5–8</td>
+</tr>
+<tr>
+<td>Identity management</td>
+<td><a href="src/identity.ts">identity.ts</a></td>
+<td align="right">4–7</td>
+</tr>
+<tr>
+<td>Whitelist and authorization</td>
+<td><a href="src/transport/transport.ts">transport.ts</a></td>
+<td align="right">3–6</td>
+</tr>
+<tr>
+<td>SMTP server</td>
+<td><a href="src/smtp">src/smtp</a></td>
+<td align="right">7–12</td>
+</tr>
+<tr>
+<td>SMTP client</td>
+<td><a href="https://datatracker.ietf.org/doc/html/rfc5321">RFC 5321</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>MIME handling and attachments</td>
+<td>Quince and MIME standards</td>
+<td align="right">6–12</td>
+</tr>
+<tr>
+<td>Message signing and verification</td>
+<td><a href="src/crypto.ts">crypto.ts</a></td>
+<td align="right">4–8</td>
+</tr>
+<tr>
+<td>Local message storage</td>
+<td><a href="src/inbox.ts">inbox.ts</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>Delivery queue and retries</td>
+<td><a href="src/queue">src/queue</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>POP3 server</td>
+<td><a href="src/pop3">src/pop3</a></td>
+<td align="right">5–9</td>
+</tr>
+<tr>
+<td>HTTP API</td>
+<td><a href="src/http">src/http</a></td>
+<td align="right">5–10</td>
+</tr>
+<tr>
+<td>SSE</td>
+<td><a href="src/http/sse.ts">sse.ts</a></td>
+<td align="right">2–4</td>
+</tr>
+<tr>
+<td>End-to-end testing</td>
+<td><a href="test">test</a></td>
+<td align="right">10–20</td>
+</tr>
+
+</tbody><tfoot><tr>
+<td></td>
+<td><strong>Subtotal</strong></td>
+<td align="right"><strong>66–126</strong></td>
+</tr></tfoot>
+</table></div>
+</div>
+</section>
+<section id="effort" aria-labelledby="heading-5"><h2 id="heading-5"><span>06</span> Overall revised effort</h2>
+<p class="big"><strong>455–878</strong> person-days</p><div class="sheet totals"><table><caption class="sr">Overall revised effort</caption>
+<thead>
+<tr>
+<th scope="col">Phase</th>
+<th scope="col" align="right">Minimum person-days</th>
+<th scope="col" align="right">Maximum person-days</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><a href="#p0">P0 — Encoding and cryptography</a></td>
+<td align="right">102</td>
+<td align="right">198</td>
+</tr>
+<tr>
+<td><a href="#p1">P1 — UDX transport</a></td>
+<td align="right">130</td>
+<td align="right">249</td>
+</tr>
+<tr>
+<td><a href="#p2">P2 — Distributed networking</a></td>
+<td align="right">157</td>
+<td align="right">305</td>
+</tr>
+<tr>
+<td><a href="#p3">P3 — Quince application</a></td>
+<td align="right">66</td>
+<td align="right">126</td>
+</tr>
+
+</tbody><tfoot><tr>
+<td><strong>Total</strong></td>
+<td align="right"><strong>455</strong></td>
+<td align="right"><strong>878</strong></td>
+</tr></tfoot>
+</table></div>
+<p>These are preliminary human engineering effort estimates. They assume reuse of existing Blood standard library implementations, initial Linux and macOS support, and functional compatibility with the selected upstream protocols.</p>
+<p>Independent cryptographic audits, substantial Blood compiler improvements and production-scale performance optimization require additional work.</p>
+<p>The <a href="spec/BLOOD-DEPENDENCIES.md">original dependency assessment</a> estimated 11,063 person-days for full runtime project parity, including RocksDB, libuv and libsodium. This revised estimate covers the functionality required by Quince and the Holepunch networking protocols. Full upstream test parity for every excluded API would increase it.</p>
+
+</section>
+<section id="repositories" aria-labelledby="heading-6"><h2 id="heading-6"><span>07</span> Repository strategy</h2>
+<p>Fork the major upstream protocol repositories and create a <code>blood-port</code> branch in each fork to preserve traceability.</p>
+<div class="sheet forks"><table><caption class="sr">Repository strategy</caption>
+<thead>
+<tr>
+<th scope="col">Upstream repository</th>
+<th scope="col">Proposed fork</th>
+<th scope="col">Branch</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><a href="https://github.com/holepunchto/compact-encoding">holepunchto/compact-encoding</a></td>
+<td>lispmeister/compact-encoding</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/hypercore-crypto">holepunchto/hypercore-crypto</a></td>
+<td>lispmeister/hypercore-crypto</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/noise-curve-ed">holepunchto/noise-curve-ed</a></td>
+<td>lispmeister/noise-curve-ed</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/noise-handshake">holepunchto/noise-handshake</a></td>
+<td>lispmeister/noise-handshake</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/hyperswarm-secret-stream">holepunchto/hyperswarm-secret-stream</a></td>
+<td>lispmeister/hyperswarm-secret-stream</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/libudx">holepunchto/libudx</a></td>
+<td>lispmeister/libudx</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/dht-rpc">holepunchto/dht-rpc</a></td>
+<td>lispmeister/dht-rpc</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/hyperdht">holepunchto/hyperdht</a></td>
+<td>lispmeister/hyperdht</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/protomux">holepunchto/protomux</a></td>
+<td>lispmeister/protomux</td>
+<td><code>blood-port</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/holepunchto/blind-relay">holepunchto/blind-relay</a></td>
+<td>lispmeister/blind-relay</td>
+<td><code>blood-port</code></td>
+</tr>
+</tbody></table></div>
+<p>Each fork retains its upstream history, license, reference implementation and original tests. Its Blood implementation has its own <code>package.blood</code> manifest and native test suite.</p>
+<p>Smaller utility implementations could be consolidated into shared Blood packages while preserving their upstream provenance and applicable tests.</p>
+
+</section>
+<section id="interoperability" aria-labelledby="heading-7"><h2 id="heading-7"><span>08</span> Interoperability as the acceptance criterion</h2>
+<p>Two implementations developed together can share the same misunderstanding of a protocol and still pass all their own tests. Every networking component should therefore be tested against the original implementation.</p>
+<div class="sheet matrix"><table><caption class="sr">Interoperability as the acceptance criterion</caption>
+<thead>
+<tr>
+<th scope="col">Client</th>
+<th scope="col">Server</th>
+<th scope="col">Purpose</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>JavaScript</td>
+<td>JavaScript</td>
+<td>Reference behavior</td>
+</tr>
+<tr>
+<td>Blood</td>
+<td>JavaScript</td>
+<td>Outbound compatibility</td>
+</tr>
+<tr>
+<td>JavaScript</td>
+<td>Blood</td>
+<td>Inbound compatibility</td>
+</tr>
+<tr>
+<td>Blood</td>
+<td>Blood</td>
+<td>Independent native operation</td>
+</tr>
+</tbody></table></div>
+<p>JavaScript and C implementations remain available in the development and testing environment. The released Quince application runs entirely in Blood.</p>
+<div class="sheet milestones"><table><caption class="sr">Acceptance milestones</caption>
+<thead>
+<tr>
+<th scope="col">Milestone</th>
+<th scope="col">Acceptance criterion</th>
+</tr>
+</thead>
+<tbody><tr>
+<th scope="row">M1</th>
+<td>Blood produces byte-identical compact encodings</td>
+</tr>
+<tr>
+<th scope="row">M2</th>
+<td>Blood passes cryptographic compatibility vectors</td>
+</tr>
+<tr>
+<th scope="row">M3</th>
+<td>Blood and JavaScript establish an encrypted Noise session</td>
+</tr>
+<tr>
+<th scope="row">M4</th>
+<td>Blood exchanges reliable UDX streams with libudx</td>
+</tr>
+<tr>
+<th scope="row">M5</th>
+<td>Blood participates in an isolated HyperDHT network</td>
+</tr>
+<tr>
+<th scope="row">M6</th>
+<td>Blood discovers and connects to an existing HyperDHT peer</td>
+</tr>
+<tr>
+<th scope="row">M7</th>
+<td>Blood establishes connections across separate NAT networks</td>
+</tr>
+<tr>
+<th scope="row">M8</th>
+<td>Blood peers communicate through an encrypted blind relay</td>
+</tr>
+<tr>
+<th scope="row">M9</th>
+<td>Two Blood instances exchange authenticated SMTP email</td>
+</tr>
+<tr>
+<th scope="row">M10</th>
+<td>Quince provides persistent queues, inboxes and agent integration</td>
+</tr>
+</tbody></table></div>
+
+</section>
+<section id="recommendation" aria-labelledby="heading-8"><h2 id="heading-8"><span>09</span> Recommendation</h2>
+<p>The native Blood implementation of the Holepunch networking stack could become a reusable foundation for decentralized messaging, encrypted remote procedure calls, peer-to-peer applications, distributed agent coordination, direct file transfers and services addressed by public keys.</p>
+<p>Quince would be its first substantial application and integration test.</p>
+<p>Start with <strong>Compact Encoding, Noise and UDX</strong>. They are foundational, independently testable and useful beyond Quince. Once those components interoperate with the original implementations, build HyperDHT on top of them.</p>
+<p>The objective is <strong>100% Blood application code, Holepunch wire compatibility, independent local storage and zero JavaScript runtime dependencies</strong>.</p>
+
+</section>
+
+  <footer><span>Quince Blood Plan 001</span><a href="#top">Back to top ↑</a></footer>
+ </main>
+</div>
+<script>
+const printButton = document.getElementById('print')
+printButton.hidden = false
+printButton.addEventListener('click', () => window.print())
+
+const contents = document.querySelector('.compact')
+contents.addEventListener('click', event => {
+  if (event.target.closest('a')) contents.open = false
+})
+
+const links = [...document.querySelectorAll('.index a[href^="#"]')]
+const destinations = links.map(link => document.querySelector(link.hash))
+const progress = document.getElementById('progress')
+let current, pending = false
+function update() {
+  pending = false
+  const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
+  progress.style.transform = 'scaleX(' + Math.min(1, Math.max(0, window.scrollY / max)) + ')'
+  const active = window.scrollY >= max - 2 ? links.length - 1 :
+    destinations.reduce((prev, item, i) => item.getBoundingClientRect().top <= 130 ? i : prev, 0)
+  if (current !== active) {
+    if (current !== undefined) links[current].removeAttribute('aria-current')
+    links[active].setAttribute('aria-current', 'location')
+    current = active
+  }
+}
+function scheduleUpdate() {
+  if (!pending) {
+    pending = true
+    requestAnimationFrame(update)
+  }
+}
+window.addEventListener('scroll', scheduleUpdate, {passive: true})
+window.addEventListener('resize', scheduleUpdate)
+update()
+
+</script>
+</body>
+</html>
