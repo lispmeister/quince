@@ -1,0 +1,43 @@
+namespace uint_adapter
+
+priv fn arrays_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    if codec == "uint_array" {
+        let .Ok(values) = try std.json.decode<Vec<u64>>(value) else { return false }
+        for item in values {
+            if item > MAX_SAFE { return false }
+        }
+        compact_encoding.array_encode<u64>(mut out, values, compact_encoding.uint_encode)
+        return out.len() - start == compact_encoding.array_size<u64>(values, compact_encoding.uint_size)
+    }
+    let .Ok(values) = try std.json.decode<Vec<bool>>(value) else { return false }
+    match codec {
+        "array" => {
+            compact_encoding.array_encode<bool>(mut out, values, compact_encoding.bool_encode)
+            out.len() - start == compact_encoding.array_size<bool>(values, compact_encoding.bool_size)
+        },
+        "raw_array" => {
+            compact_encoding.raw_array_encode<bool>(mut out, values, compact_encoding.bool_encode)
+            out.len() - start == compact_encoding.raw_array_size<bool>(values, compact_encoding.bool_size)
+        },
+        _ => false
+    }
+}
+
+priv fn arrays_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec == "uint_array" {
+        let .Some(values) = compact_encoding.array_decode<u64>(mut reader, compact_encoding.read_uint) else {
+            return .None
+        }
+        for item in values {
+            if item > MAX_SAFE { return .None }
+        }
+        return .Some(std.json.encode(values))
+    }
+    let values: Option<Vec<bool>> = match codec {
+        "array" => compact_encoding.array_decode<bool>(mut reader, compact_encoding.read_bool),
+        "raw_array" => compact_encoding.raw_array_decode<bool>(mut reader, compact_encoding.read_bool),
+        _ => .None
+    }
+    values.map { move items => std.json.encode(items) }
+}

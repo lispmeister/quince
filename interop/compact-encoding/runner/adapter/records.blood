@@ -1,0 +1,43 @@
+namespace uint_adapter
+
+priv fn records_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    if codec == "nested" {
+        let .Ok(record) = try std.json.decode<Map<str, Map<str, str>>>(value) else { return false }
+        compact_encoding.record_encode(
+            mut out, record, compact_encoding.string_encode, compact_encoding.string_record_encode
+        )
+        return out.len() - start == compact_encoding.record_size(
+            record, compact_encoding.string_size, compact_encoding.string_record_size
+        )
+    }
+    let .Ok(record) = try std.json.decode<Map<str, str>>(value) else { return false }
+    match codec {
+        "record" => {
+            compact_encoding.record_encode(mut out, record, compact_encoding.string_encode, compact_encoding.string_encode)
+            out.len() - start == compact_encoding.record_size(record, compact_encoding.string_size, compact_encoding.string_size)
+        },
+        "stringRecord" => {
+            compact_encoding.string_record_encode(mut out, record)
+            out.len() - start == compact_encoding.string_record_size(record)
+        },
+        _ => false
+    }
+}
+
+priv fn records_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec == "nested" {
+        let nested = compact_encoding.record_decode<Map<str, str>>(
+            mut reader, compact_encoding.read_string, compact_encoding.read_string_record
+        )
+        return nested.map { move record => std.json.encode(record) }
+    }
+    let value: Option<Map<str, str>> = match codec {
+        "record" => compact_encoding.record_decode<str>(
+            mut reader, compact_encoding.read_string, compact_encoding.read_string
+        ),
+        "stringRecord" => compact_encoding.string_record_decode(mut reader),
+        _ => .None
+    }
+    value.map { move record => std.json.encode(record) }
+}

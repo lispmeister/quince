@@ -1,0 +1,33 @@
+namespace uint_adapter
+
+priv fn frames_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    match codec {
+        "frame_uint" => {
+            let .Some(n) = decimal(value) else { return false }
+            let size = compact_encoding.frame_size(n, compact_encoding.uint_size)
+            compact_encoding.frame_encode(mut out, n, compact_encoding.uint_size, compact_encoding.uint_encode)
+                && out.len() - start == size
+        },
+        "frame_string" => {
+            let size = compact_encoding.frame_size(value, compact_encoding.string_size)
+            compact_encoding.frame_encode(mut out, value, compact_encoding.string_size, compact_encoding.string_encode)
+                && out.len() - start == size
+        },
+        _ => false
+    }
+}
+
+priv fn frames_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    match codec {
+        "frame_uint" => {
+            let .Some(n) = compact_encoding.frame_decode<u64>(mut reader, compact_encoding.read_uint) else {
+                return .None
+            }
+            if n > MAX_SAFE { return .None }
+            .Some(std.text.show(n))
+        },
+        "frame_string" => compact_encoding.frame_decode<str>(mut reader, compact_encoding.read_string),
+        _ => .None
+    }
+}

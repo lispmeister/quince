@@ -1,0 +1,24 @@
+namespace uint_adapter
+
+priv fn json_values_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Ok(obj) = try std.json.Value.parse(value) else { return false }
+    let start = out.len()
+    if codec == "json" {
+        compact_encoding.json_encode(mut out, obj)
+        return out.len() - start == compact_encoding.json_size(obj)
+    }
+    if codec == "raw_json" {
+        compact_encoding.raw_json_encode(mut out, obj)
+        return out.len() - start == compact_encoding.raw_json_size(obj)
+    }
+    false
+}
+
+priv fn json_values_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let obj = match codec {
+        "json" => compact_encoding.json_decode(mut reader),
+        "raw_json" => compact_encoding.raw_json_decode(mut reader),
+        _ => return .None
+    }
+    obj.map { move v => compact_encoding.json_stringify(v) }
+}

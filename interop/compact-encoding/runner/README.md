@@ -21,13 +21,27 @@ Ordinals follow the [upstream inventory](../reference/README.md#map-of-upstream-
 | 3 | [Floating-point values](../floats/cases.mjs) | Big-endian IEEE 754 hex preserves signed zero and NaN |
 | 4–7 | [Big integers](../big_numbers/cases.mjs) | Full decimal strings, including multi-limb magnitudes |
 | 8–11 | [Buffers](../buffers/cases.mjs) | Hex or the literal `null` |
+| 12–19 | [Typed arrays](../typed_arrays/cases.mjs) | Concatenated big-endian lane bits in hex |
 | 20–21 | [Strings](../strings/cases.mjs) | UTF-8 bytes in hex, including embedded NUL |
 | 22–25 | [Fixed buffers](../fixed/cases.mjs) | Hex with exact byte counts |
+| 26–27 | [Arrays](../arrays/cases.mjs) | JSON arrays of booleans or unsigned integers |
+| 28–29 | [JSON](../json_values/cases.mjs) | JSON documents with UTF-8 strings and binary64 numbers |
 | 30–35 | [Lexicographic integers](../lexint/README.md) | Big-endian binary64 hex for the reference number |
+| 36 | [Dates](../dates/cases.mjs) | Signed decimal Unix milliseconds |
+| 37 | [Dynamic values](../dynamic/cases.mjs) | JSON array of tagged tokens for the ten wire types |
+| 38 | [Framed values](../frames/cases.mjs) | Decimal integers or UTF-8 text |
+| 39–45 | [Addresses](../addresses/cases.mjs) | IP literal, decimal port or family, host and port separated by vertical bars |
+| 46–48 | [Records](../records/cases.mjs) | JSON string maps and nested maps |
 
 Both encoders must produce the same bytes. Each decoder consumes the other implementation’s bytes and must agree on the decoded value and cursor. The reference normalizes empty nullable buffers to null and can lose precision for large lexints. For 4294967296–4294967546, upstream lexint bytes fail standalone decoding. The runner verifies matching bytes and rejection on representative inputs.
 
 Blood rejects truncated array buffers before allocating. JavaScript can zero-fill them and advance past the frame. Fixed-width integers that do not fit their field are rejected before writing in Blood. Raw fields have no length prefix and consume the remaining frame, so no truncated-prefix check applies to those fields.
+
+### Compatibility limits
+
+All 48 upstream groups have native tests. JavaScript constructor identity, prototype inheritance, backing-store aliases and exception classes are runtime details. The comparisons use the element bits, key order, decoded values, bounds and cursor positions observable on the wire. Blood uses explicit types for dates, buffers and dynamic values. Null, undefined and sparse slots have the same dynamic tag. Dates earlier than −2^52 milliseconds can lose their sign during JavaScript number conversion. The date codec reproduces those bytes.
+
+Native JSON supports Unicode scalar strings and the Blood standard parser's nesting limit. Dynamic values are limited to 64 nested levels. Blood rejects unknown IP families, invalid IP literals, dotted IPv6 suffixes, out-of-range dates and reads crossing the end of a child frame. The suite also checks impossible container counts, unknown dynamic tags, invalid JSON and truncated input. Passing these fixtures does not establish parity for every JavaScript API outside the mapped groups.
 
 ## Adapter contract
 

@@ -1,0 +1,54 @@
+namespace uint_adapter
+
+priv fn endpoint_port(value: str) -> Option<u16> {
+    let .Some(n) = decimal(value) else { return .None }
+    if n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+priv fn addresses_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    match codec {
+        "port" => {
+            let .Some(port) = endpoint_port(value) else { return false }
+            compact_encoding.port_encode(mut out, port)
+            return out.len() - start == compact_encoding.port_size()
+        },
+        "ipv4" => return compact_encoding.ipv4_encode(mut out, value)
+            && out.len() - start == compact_encoding.ipv4_size(),
+        "ipv6" => return compact_encoding.ipv6_encode(mut out, value)
+            && out.len() - start == compact_encoding.ipv6_size(),
+        "ip" => return compact_encoding.ip_encode(mut out, value)
+            && out.len() - start == compact_encoding.ip_size(value),
+        _ => ()
+    }
+    let parts = value.split("|")
+    if parts.len() != 3 { return false }
+    let host = parts[1]
+    if parts[0] != (if host.contains(":") { "6" } else { "4" }) { return false }
+    let .Some(port) = endpoint_port(parts[2]) else { return false }
+    match codec {
+        "ipv4_address" => compact_encoding.ipv4_address_encode(mut out, host, port)
+            && out.len() - start == compact_encoding.ipv4_address_size(),
+        "ipv6_address" => compact_encoding.ipv6_address_encode(mut out, host, port)
+            && out.len() - start == compact_encoding.ipv6_address_size(),
+        "ip_address" => compact_encoding.ip_address_encode(mut out, host, port)
+            && out.len() - start == compact_encoding.ip_address_size(host),
+        _ => false
+    }
+}
+
+priv fn addresses_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let address: Option<compact_encoding.Address> = match codec {
+        "port" => return compact_encoding.port_decode(mut reader).map { move n => std.text.show(n) },
+        "ipv4" => return compact_encoding.ipv4_decode(mut reader),
+        "ipv6" => return compact_encoding.ipv6_decode(mut reader),
+        "ip" => return compact_encoding.ip_decode(mut reader),
+        "ipv4_address" => compact_encoding.ipv4_address_decode(mut reader),
+        "ipv6_address" => compact_encoding.ipv6_address_decode(mut reader),
+        "ip_address" => compact_encoding.ip_address_decode(mut reader),
+        _ => .None
+    }
+    let .Some(a) = address else { return .None }
+    .Some("${a.family}|${a.host}|${a.port}")
+}

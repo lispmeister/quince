@@ -1,0 +1,99 @@
+namespace uint_adapter
+
+priv fn read_lanes<T>(data: [u8], width: u64, read: ([u8], u64) -> T) -> Option<Vec<T>> {
+    if data.len() % width != 0 { return .None }
+    let count = data.len() / width
+    let values = Vec.with_capacity<T>(count)
+    for i in 0..count {
+        values.push(read(data, i * width))
+    }
+    .Some(move values)
+}
+
+priv fn typed_arrays_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Some(data) = hex_decode(value) else { return false }
+    let start = out.len()
+    match codec {
+        "uint16array" => {
+            let .Some(items) = read_lanes(data, 2, std.bytes.load_u16_be) else { return false }
+            compact_encoding.uint16array_encode(mut out, items)
+            out.len() - start == compact_encoding.uint16array_size(items)
+        },
+        "uint32array" => {
+            let .Some(items) = read_lanes(data, 4, std.bytes.load_u32_be) else { return false }
+            compact_encoding.uint32array_encode(mut out, items)
+            out.len() - start == compact_encoding.uint32array_size(items)
+        },
+        "int16array" => {
+            let .Some(items) = read_lanes(data, 2, std.bytes.load_i16_be) else { return false }
+            compact_encoding.int16array_encode(mut out, items)
+            out.len() - start == compact_encoding.int16array_size(items)
+        },
+        "int32array" => {
+            let .Some(items) = read_lanes(data, 4, std.bytes.load_i32_be) else { return false }
+            compact_encoding.int32array_encode(mut out, items)
+            out.len() - start == compact_encoding.int32array_size(items)
+        },
+        "biguint64array" => {
+            let .Some(items) = read_lanes(data, 8, std.bytes.load_u64_be) else { return false }
+            compact_encoding.biguint64array_encode(mut out, items)
+            out.len() - start == compact_encoding.biguint64array_size(items)
+        },
+        "bigint64array" => {
+            let .Some(items) = read_lanes(data, 8, std.bytes.load_i64_be) else { return false }
+            compact_encoding.bigint64array_encode(mut out, items)
+            out.len() - start == compact_encoding.bigint64array_size(items)
+        },
+        "float32array" => {
+            let .Some(items) = read_lanes(data, 4) { b, i => std.f32.from_bits(std.bytes.load_u32_be(b, i)) } else { return false }
+            compact_encoding.float32array_encode(mut out, items)
+            out.len() - start == compact_encoding.float32array_size(items)
+        },
+        "float64array" => {
+            let .Some(items) = read_lanes(data, 8) { b, i => std.f64.from_bits(std.bytes.load_u64_be(b, i)) } else { return false }
+            compact_encoding.float64array_encode(mut out, items)
+            out.len() - start == compact_encoding.float64array_size(items)
+        },
+        _ => false
+    }
+}
+
+priv fn typed_arrays_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let bytes = std.bytes.Bytes.new()
+    match codec {
+        "uint16array" => {
+            let .Some(items) = compact_encoding.uint16array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u16_be(item) }
+        },
+        "uint32array" => {
+            let .Some(items) = compact_encoding.uint32array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u32_be(item) }
+        },
+        "int16array" => {
+            let .Some(items) = compact_encoding.int16array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u16_be(item.to_u16()) }
+        },
+        "int32array" => {
+            let .Some(items) = compact_encoding.int32array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u32_be(item.to_u32()) }
+        },
+        "biguint64array" => {
+            let .Some(items) = compact_encoding.biguint64array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u64_be(item) }
+        },
+        "bigint64array" => {
+            let .Some(items) = compact_encoding.bigint64array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u64_be(item.to_u64()) }
+        },
+        "float32array" => {
+            let .Some(items) = compact_encoding.float32array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u32_be(item.to_bits()) }
+        },
+        "float64array" => {
+            let .Some(items) = compact_encoding.float64array_decode(mut reader) else { return .None }
+            for item in items { bytes.push_u64_be(item.to_bits()) }
+        },
+        _ => return .None
+    }
+    .Some(hex_encode(bytes))
+}

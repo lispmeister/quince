@@ -1,0 +1,105 @@
+namespace uint_adapter
+
+// Parse a prefix list of tagged strings. Counts delimit containers, so a text
+// field or object key can contain any character, including a tag name.
+priv fn dynamic_arg(mut tokens: Vec<str>, depth: u64) -> compact_encoding.Dynamic fails { NotFound, std.Malformed, std.Overflow } {
+    if depth > 64 { fail std.Malformed { at: 0 } }
+    let tag = tokens.pop()?
+    match tag {
+        "null" => .Null,
+        "true" => .Bool(true),
+        "false" => .Bool(false),
+        "text" => .Text(tokens.pop()?),
+        "buffer" => .Buffer(std.enc.hex_decode_vec(tokens.pop()?)?),
+        "uint" => .Uint(std.num.parse_u64(tokens.pop()?)?),
+        "int" => .Int(std.num.parse_i64(tokens.pop()?)?),
+        "float" => .Float(std.f64.from_bits(std.num.parse_u64_radix(tokens.pop()?, 16)?)),
+        "date" => .Date(std.num.parse_i64(tokens.pop()?)?),
+        "array" => {
+            let count = std.num.parse_u64(tokens.pop()?)?
+            let items: Vec<compact_encoding.Dynamic> = []
+            for _ in 0..count {
+                items.push(dynamic_arg(mut tokens, depth + 1)?)
+            }
+            .Array(move items)
+        },
+        "object" => {
+            let count = std.num.parse_u64(tokens.pop()?)?
+            let keys: Vec<str> = []
+            let values: Vec<compact_encoding.Dynamic> = []
+            for _ in 0..count {
+                keys.push(tokens.pop()?)
+                values.push(dynamic_arg(mut tokens, depth + 1)?)
+            }
+            .Object { keys: move keys, values: move values }
+        },
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+priv fn dynamic_tokens(value: compact_encoding.Dynamic, mut tokens: Vec<str>) {
+    match value {
+        .Null => tokens.push("null"),
+        .Bool(b) => tokens.push(if b { "true" } else { "false" }),
+        .Text(s) => {
+            tokens.push("text")
+            tokens.push(s.clone())
+        },
+        .Buffer(bytes) => {
+            tokens.push("buffer")
+            tokens.push(hex_encode(bytes))
+        },
+        .Uint(n) => {
+            tokens.push("uint")
+            tokens.push("$n")
+        },
+        .Int(n) => {
+            tokens.push("int")
+            tokens.push("$n")
+        },
+        .Float(n) => {
+            let bits = std.bytes.Bytes.new()
+            bits.push_u64_be(n.to_bits())
+            tokens.push("float")
+            tokens.push(hex_encode(bits))
+        },
+        .Array(items) => {
+            tokens.push("array")
+            tokens.push("${items.len()}")
+            for item in items { dynamic_tokens(item, mut tokens) }
+        },
+        .Object { keys, values } => {
+            tokens.push("object")
+            tokens.push("${keys.len()}")
+            for i in 0..keys.len() {
+                tokens.push(keys[i].clone())
+                dynamic_tokens(values[i], mut tokens)
+            }
+        },
+        .Date(ms) => {
+            tokens.push("date")
+            tokens.push("$ms")
+        }
+    }
+}
+
+priv fn dynamic_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    if codec != "any" { return false }
+    let parsed: Option<Vec<str>> = try std.json.decode<Vec<str>>(value)
+    let .Some(tokens) = parsed else { return false }
+    tokens.reverse()
+    let item: Option<compact_encoding.Dynamic> = try dynamic_arg(mut tokens, 0)
+    let .Some(v) = item else { return false }
+    if !tokens.is_empty() { return false }
+    let .Some(size) = compact_encoding.any_size(v) else { return false }
+    let end = out.len() + size
+    compact_encoding.any_encode(mut out, v) && out.len() == end
+}
+
+priv fn dynamic_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec != "any" { return .None }
+    let .Some(v) = compact_encoding.any_decode(mut reader) else { return .None }
+    let tokens: Vec<str> = []
+    dynamic_tokens(v, mut tokens)
+    .Some(std.json.encode(tokens))
+}

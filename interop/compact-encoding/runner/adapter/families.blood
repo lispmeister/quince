@@ -18,6 +18,14 @@ priv fn encode_one(family: str, codec: str, value: str, mut out: std.bytes.Bytes
         "fixed" => fixed_encode(codec, value, mut out),
         "strings" => strings_encode(codec, value, mut out),
         "lexint" => lexint_encode(codec, value, mut out),
+        "typed_arrays" => typed_arrays_encode(codec, value, mut out),
+        "arrays" => arrays_encode(codec, value, mut out),
+        "json_values" => json_values_encode(codec, value, mut out),
+        "dates" => dates_encode(codec, value, mut out),
+        "dynamic" => dynamic_encode(codec, value, mut out),
+        "frames" => frames_encode(codec, value, mut out),
+        "addresses" => addresses_encode(codec, value, mut out),
+        "records" => records_encode(codec, value, mut out),
         _ => false
     }
 }
@@ -31,6 +39,14 @@ priv fn decode_one(family: str, codec: str, mut reader: std.bytes.Reader) -> Opt
         "fixed" => fixed_decode(codec, mut reader),
         "strings" => strings_decode(codec, mut reader),
         "lexint" => lexint_decode(codec, mut reader),
+        "typed_arrays" => typed_arrays_decode(codec, mut reader),
+        "arrays" => arrays_decode(codec, mut reader),
+        "json_values" => json_values_decode(codec, mut reader),
+        "dates" => dates_decode(codec, mut reader),
+        "dynamic" => dynamic_decode(codec, mut reader),
+        "frames" => frames_decode(codec, mut reader),
+        "addresses" => addresses_decode(codec, mut reader),
+        "records" => records_decode(codec, mut reader),
         _ => .None
     }
 }

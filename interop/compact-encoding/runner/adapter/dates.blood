@@ -1,0 +1,15 @@
+namespace uint_adapter
+
+priv fn dates_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    if codec != "date" { return false }
+    let parsed: Option<i64> = try std.num.parse_i64(value)
+    let .Some(ms) = parsed else { return false }
+    let .Some(size) = compact_encoding.date_size(ms) else { return false }
+    let end = out.len() + size
+    compact_encoding.date_encode(mut out, ms) && out.len() == end
+}
+
+priv fn dates_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec != "date" { return .None }
+    compact_encoding.date_decode(mut reader).map { move ms => "$ms" }
+}

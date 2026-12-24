@@ -60,7 +60,8 @@ test('Blood adapter rejects malformed arguments', () => {
 // generate above verifies the upstream commit and the tracked JS files first.
 // Each family supplies values in the reference codec's native JS types.
 const c = createRequire(import.meta.url)(resolve(checkout, 'index.js'))
-const families = ['integers', 'floats', 'big_numbers', 'buffers', 'fixed', 'strings', 'lexint']
+const families = ['integers', 'floats', 'big_numbers', 'buffers', 'fixed', 'strings', 'lexint',
+  'typed_arrays', 'arrays', 'json_values', 'dates', 'dynamic', 'frames', 'addresses', 'records']
 for (const family of families) {
   const { default: cases } = await import('../' + family + '/cases.mjs')
   const fixtures = cases(c)
@@ -134,5 +135,38 @@ test('invalid lengths, overflow and unused bytes fail in Blood', () => {
     const args = [adapter, 'decode-one', family, name]
     run(args, Buffer.alloc(9, 0xff), true) // max unsigned length, no payload
     run(args, Buffer.of(0, 0), true) // zero length followed by a surplus byte
+  }
+})
+
+test('JSON rejects malformed documents and normalizes property order', () => {
+  for (const [name, codec] of [['json', c.json], ['raw_json', c.raw.json]]) {
+    const decode = [adapter, 'decode-one', 'json_values', name]
+    const wire = text => c.encode(name === 'json' ? c.string : c.raw.string, text)
+    for (const text of ['', '{', '[] trailing', '00', '1e-', '[true,]']) {
+      const bad = wire(text)
+      assert.throws(() => c.decode(codec, bad), SyntaxError)
+      run(decode, bad, true)
+    }
+    const text = '{"z":1.0,"3":0,"1":1,"3":2,"01":{},"a":{"b":-0,"0":true}}'
+    const value = JSON.parse(text)
+    const raw = wire(text)
+    assert.deepEqual(run([adapter, 'encode-one', 'json_values', name, text]), c.encode(codec, value))
+    assert.deepEqual(JSON.parse(run(decode, raw)), { value: JSON.stringify(value), offset: raw.length })
+  }
+})
+
+test('reject unknown tags, short frames and impossible container lengths', () => {
+  const unknown = Buffer.of(10)
+  assert.throws(() => c.decode(c.any, unknown), /Unknown type/)
+  for (const [family, codec, bytes] of [
+    ['dynamic', 'any', unknown],
+    ['addresses', 'ip', Buffer.alloc(17, 7)],
+    ['frames', 'frame_uint', Buffer.of(2, 0xfd, 0x68, 0x10)],
+    ['frames', 'frame_uint', Buffer.of(3, 42)],
+    ['arrays', 'array', Buffer.alloc(9, 0xff)],
+    ['typed_arrays', 'uint32array', Buffer.alloc(9, 0xff)],
+    ['records', 'nested', Buffer.alloc(9, 0xff)]
+  ]) {
+    run([adapter, 'decode-one', family, codec], bytes, true)
   }
 })
