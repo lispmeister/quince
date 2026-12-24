@@ -36,7 +36,10 @@ priv fn folder(parent: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.L
 // Hold one exclusive directory lock for the entire read-modify-write operation.
 // Open every component relative to a pinned directory without following links.
 priv fn locked(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
-    locked_for(root, 100)?
+    // A transfer can sync checkpoints repeatedly while local clients and
+    // policy changes compete for this lock. Allow the same bounded wait
+    // as queue delivery so slow storage does not masquerade as revocation.
+    locked_for(root, 1000)?
 }
 
 priv fn locked_for(root: str, attempts: u64) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {

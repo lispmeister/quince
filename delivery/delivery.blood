@@ -161,9 +161,17 @@ pub fn receive(
     let out = std.bytes.Bytes.new()
     let allowed = quince_store.allowed(root, sender)
     let server = quince_mail.Server.new(local, socket.remote_key, allowed, mut out)
+    let first = true
     while !server.closed() {
         let messages = exchange(mut socket, mut out, deadline_ns)?
         if messages.is_empty() { break }
+        // A file pull owns a fresh authenticated connection. Never
+        // interpret an SMTP body fragment or pipelined input as a request.
+        if first && std.bytes.starts_with(messages[0], "QFILE/1 ") {
+            if !allowed || messages.len() != 1 { return false }
+            return serve_file(mut socket, root, messages[0], deadline_ns)?
+        }
+        first = false
         for message in messages {
             if !server.feed(message, mut out) {
                 return finish(mut socket, mut out, false, deadline_ns)?

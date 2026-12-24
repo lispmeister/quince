@@ -130,7 +130,7 @@ priv fn select_direct(
     .None
 }
 
-priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str, mut unsupported: bool) -> bool
+priv fn connect_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32]) -> hyperdht.DirectClient
     needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
@@ -154,8 +154,18 @@ priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str, 
         defer hyperdht.negotiated_wipe(move handshake)
         fallback(cfg, seed, mut handshake, token)?
     }
-    defer hyperdht.direct_close(move client)
+    errdefer hyperdht.direct_close(move client)
     std.sys.Stdio.write_out(if route.is_some() { "route direct\n" } else { "route relay\n" })?
+    move client
+}
+
+priv fn send_by_key(root: str, cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str, mut unsupported: bool) -> bool
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let client = connect_by_key(cfg, seed, remote)?
+    defer hyperdht.direct_close(move client)
+    if !quince_store.allowed(root, std.enc.hex_str(remote)) { return false }
     quince_delivery.send_status(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
@@ -177,7 +187,7 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             let .Some(job) = quince_store.queued(root, entry) else { return 1 }
             let .Some(remote) = key(job.to) else { return 1 }
             let unsupported = false
-            let ok = send_by_key(cfg, seed, remote, job.mime, mut unsupported) ?? false
+            let ok = send_by_key(root, cfg, seed, remote, job.mime, mut unsupported) ?? false
             if ok {
                 if !quince_store.sent(root, job.id) { return 1 }
                 std.sys.Stdio.write_out("sent ${job.id}\n")?

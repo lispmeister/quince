@@ -64,13 +64,16 @@ priv fn supervise(root: str) -> u8
     defer finish_worker(move incoming)
     let outgoing = child(root, "--outgoing")?
     defer finish_worker(move outgoing)
+    let transfers = child(root, "--transfers")?
+    defer finish_worker(move transfers)
     loop {
         if local.try_wait()?.is_some() || incoming.try_wait()?.is_some() ||
-           outgoing.try_wait()?.is_some() { return 1 }
+           outgoing.try_wait()?.is_some() || transfers.try_wait()?.is_some() { return 1 }
         if std.sys.Signals.wait(watch, .Some(100000000))?.is_some() {
             local.close_stdin()
             incoming.close_stdin()
             outgoing.close_stdin()
+            transfers.close_stdin()
             return 0
         }
     }

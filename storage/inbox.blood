@@ -48,9 +48,10 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
     let .Some(key) = canonical_key(sender) else { return .None }
     let .Some(id) = quince_mail.message_id(mime) else { return .None }
     if !valid_id(id) { return .None }
+    let .Some(files) = quince_mail.offers(mime) else { return .None }
     let .Ok(base) = try locked(root) else { return .None }
     defer std.os.DirFd.close_quiet(move base)
-    if !granted_locked(base, key) { return .None }
+    if !granted_locked(base, key) || !can_register_locked(base, files) { return .None }
     let .Ok(dir) = try folder(base, "inbox") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let name = "$id.msg"
@@ -63,6 +64,9 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
         if data.view_of()[start..start + 64] != std.bytes.of_str(key).view_of() { return .None }
         if data.view_of()[start + 64..] != std.bytes.of_str(mime).view_of() { return .None }
         if (try dir.sync()).is_err() { return .None }
+        // Repair a crash after inbox publication but before the last
+        // checkpoint. A duplicate never resets durable file progress.
+        for file in files { if !register_locked(base, file) { return .None } }
         return .Some(false)
     }
     let .Some(nonce) = random_id() else { return .None }
@@ -71,6 +75,7 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
     record.push_str(key)
     record.push_str(mime)
     if (try persist(dir, name, record, false)).is_err() { return .None }
+    for file in files { if !register_locked(base, file) { return .None } }
     .Some(true)
 }
 

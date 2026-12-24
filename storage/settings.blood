@@ -48,6 +48,10 @@ pub fn delivery_lock(root: str, automatic: bool) -> std.os.Fd needs { std.os.Lib
     account_lock(root, "delivery.lock", if automatic { .ExclusiveNonBlocking } else { .SharedNonBlocking })?
 }
 
+pub fn transfer_lock(root: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    account_lock(root, "transfers.lock", .ExclusiveNonBlocking)?
+}
+
 pub fn destination_lock(root: str, key: [u8; 32]) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
     account_lock(root, "delivery-${std.enc.hex_str(key)}.lock", .ExclusiveNonBlocking)?
 }

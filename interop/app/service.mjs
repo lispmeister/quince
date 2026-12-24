@@ -340,13 +340,13 @@ test('queue summaries and startup stay bounded with large deferred messages', { 
     assert.deepEqual(invoke(a, ['queue']).split('\n'), ids.sort())
     assert.equal(sender.child.exitCode, null)
   }
-  // Hold the account past several ordinary lock budgets. Neither the
+  // Hold the account past an ordinary lock budget. Neither the
   // scheduler nor the contact refresh should tear down the service.
   const lock = spawnSync('python3', ['-c', [
     'import fcntl, os, sys, time',
     'fd = os.open(sys.argv[1], os.O_RDONLY)',
     'fcntl.flock(fd, fcntl.LOCK_EX)',
-    'time.sleep(1.25)'
+    'time.sleep(2.5)'
   ].join('\n'), a], { encoding: 'utf8', timeout: 5000 })
   assert.equal(lock.status, 0, lock.stderr)
   invoke(a, ['allow', recipient])

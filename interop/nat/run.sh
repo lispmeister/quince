@@ -33,5 +33,5 @@ if (( $# == 2 )); then
   test -x "$2"
   extra+=("$(realpath "$2")")
 fi
-timeout --kill-after=2s 95s "${isolate[@]}" python3 -I -B \
+timeout --kill-after=2s 255s "${isolate[@]}" python3 -I -B \
   "$root/interop/nat/verify.py" "$adapter" "$(readlink /proc/self/ns/net)" "${extra[@]}"

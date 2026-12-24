@@ -1,0 +1,76 @@
+namespace quince
+
+priv fn eligible(item: quince_store.Transfer) -> bool {
+    if item.outgoing || item.receipt { return false }
+    match item.state {
+        "pending" | "active" | "interrupted" | "complete" => true,
+        _ => false
+    }
+}
+
+// One manual slice. The same lock excludes concurrent supervised pulls.
+priv fn fetch_file(root: str, seed: [u8; 32], id: str, peer: dht_rpc.Peer) -> bool
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let lock = quince_store.transfer_lock(root)?
+    defer std.os.close_quiet(move lock)
+    let .Some(item) = quince_store.transfer_summary(root, id) else { return false }
+    if !eligible(item) || !quince_store.allowed(root, item.offer.sender) { return false }
+    let .Some(remote) = key(item.offer.sender) else { return false }
+    let client = dial(seed, remote, peer, true)?
+    defer hyperdht.direct_close(move client)
+    quince_delivery.pull_file(mut client, root, id, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn pull_by_key(root: str, cfg: Settings, seed: [u8; 32], id: str, peer: str) -> bool
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(remote) = key(peer) else { return false }
+    if !quince_store.allowed(root, peer) { return false }
+    let client = connect_by_key(cfg, seed, remote)?
+    defer hyperdht.direct_close(move client)
+    quince_delivery.pull_file(mut client, root, id, std.sys.Clock.now() + IO_NS)?
+}
+
+@derive(Copy)
+priv struct FileRetry {
+    due: u64 = 0
+    count: u64 = 0
+}
+
+// One connection at a time, in a different process from the SMTP queue.
+// Give every eligible transfer one bounded session per pass and leave a
+// gap for incoming mail to obtain the source's listener between slices.
+priv fn transfer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.os.Errno }
+{
+    let lock = quince_store.transfer_lock(root)?
+    defer std.os.close_quiet(move lock)
+    let backoff = Map.new<str, FileRetry>()
+    while parent_running() {
+        std.sys.Clock.sleep(std.time.millis(250))
+        let .Some(items) = quince_store.transfers(root) else { continue }
+        let next = Map.new<str, FileRetry>()
+        for item in items {
+            if !parent_running() { return 0 }
+            if !eligible(item) { continue }
+            let id = item.offer.id
+            let retry = backoff.get_cloned(id).unwrap_or(FileRetry {})
+            if now_ms() < retry.due {
+                next.insert(id.clone(), move retry)
+                continue
+            }
+            let result = pull_by_key(root, cfg, seed, id, item.offer.sender) ?? false
+            if !result {
+                let _ = quince_store.transfer_state(root, id, "interrupted")
+                let count = std.num.min(retry.count + 1, 7)
+                next.insert(id.clone(), FileRetry { count, due: now_ms() + (500 << count) })
+            }
+        }
+        backoff = move next
+    }
+    0
+}

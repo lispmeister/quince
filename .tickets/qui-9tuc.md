@@ -1,7 +1,7 @@
 ---
 id: qui-9tuc
 status: open
-deps: [qui-gobe, qui-0zto, qui-88lk, qui-0qf3]
+deps: [qui-gobe, qui-0zto, qui-88lk, qui-0qf3, qui-99kd]
 links: []
 created: 2026-12-24T14:54:09Z
 type: task

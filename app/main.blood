@@ -17,7 +17,7 @@ priv fn valid_args(args: [str]) -> bool {
     if n == 0 { return false }
     match args[0] {
         "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
-        "config" | "run" | "--incoming" | "--outgoing" | "--local" => n == 1,
+        "config" | "run" | "--incoming" | "--outgoing" | "--local" | "--transfers" => n == 1,
         "configure" | "read" | "remove" => n == 2,
         "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
         "bootstrap" => n == 3 && endpoint(args[1], args[2], true).is_some() &&
@@ -28,6 +28,7 @@ priv fn valid_args(args: [str]) -> bool {
         "relay" | "relay-live" | "relay-serve" => n == 4 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
         "announced" => n == 5 && endpoint(args[1], args[2], true).is_some() &&
             endpoint(args[3], args[4], false).is_some(),
+        "fetch" => n == 4 && args[1].len() == 32 && endpoint(args[2], args[3], false).is_some(),
         "punch-receive" | "flush" | "worker" => n == 4 && key(args[1]).is_some() &&
             endpoint(args[2], args[3], false).is_some(),
         "send" => n >= 6 && n <= 38 && key(args[1]).is_some() && endpoint(args[2], args[3], false).is_some(),
@@ -60,9 +61,14 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         if action == "config" { std.sys.Stdio.write_out("$text\n")?; return 0 }
         if !parent_running() { return 1 }
         if action == "--incoming" { return incoming_service(root, cfg, seed)? }
+        if action == "--transfers" { return transfer_service(root, cfg, seed)? }
         if action == "--outgoing" { return outbox_service(root, cfg, seed)? }
         if action == "--local" { return quince_agent.service_loop(root, cfg.httpPort, cfg.pop3Port, cfg.smtpPort, parent_running)? }
         return 1
+    }
+    if action == "fetch" {
+        let .Some(peer) = endpoint(args[2], args[3], false) else { return 2 }
+        return if fetch_file(root, seed, args[1], peer)? { 0 } else { 1 }
     }
     if action == "init-z32" {
         std.sys.Stdio.write_out("${compact_encoding.z32_encode(std.crypto.ed25519_public(seed))}\n")?

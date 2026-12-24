@@ -518,3 +518,10 @@ A disallow between the last check in delivery/agent code and the store lock
 could still publish or enqueue mail. The store adapter accepted incoming and
 enqueue for a just-revoked key. Recheck the marker inside each mutation's
 critical section. interop/store/verify.mjs now exercises both refusals.
+
+2026-12-24 | qui-99kd | M11 integration, storage/files.blood | observed
+Run interop/app/transfers.py on the local Btrfs disk while polling the
+receiving account. A transfer checkpoint could outlast the 200 ms lock
+budget, making an inbox or transfers command report an unreadable identity.
+The same test passed on tmpfs. Raise the bounded wait to two seconds and
+reduce lock hold time during bulk writes. Retest on disk before closure.

@@ -1,5 +1,6 @@
 """Disposable Linux namespaces only. Start through run.sh."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def stop(process):
 
 
 def namespace(stack):
-    keeper = subprocess.Popen(["unshare", "--net", "sleep", "100"])
+    keeper = subprocess.Popen(["unshare", "--net", "sleep", "265"])
     stack.callback(stop, keeper)
     deadline = time.monotonic() + 2
     while os.readlink(f"/proc/{keeper.pid}/ns/net") == os.readlink("/proc/self/ns/net"):
@@ -311,6 +312,7 @@ def automatic(stack, cli, peers, routers, scenario):
     if scenario == "blocked-js":
         relay.terminate()
     if scenario == "blocked":
+        transfer_routes(invoke, accounts, keys, services, routers)
         require(relay.poll() is None, "persistent relay stopped after delivery")
     elif expected == "relay":
         require(relay.wait(timeout=3) == 0, "relay failed")
@@ -319,6 +321,63 @@ def automatic(stack, cli, peers, routers, scenario):
     for child in services.values():
         require(child.wait(timeout=8) == 0, "service did not stop cleanly")
     print(f"PASS  key-only signed mail, {scenario} mapping via {expected}", flush=True)
+
+
+def transfer_routes(invoke, accounts, keys, services, routers):
+    # Begin with no peer-to-peer route. Pull through an authorized blind
+    # relay, then resume on a new direct session with the same signed offer.
+    name = "routes.bin"
+    source = Path(accounts[1], "media", name)
+    target = Path(accounts[2], "media", keys[1], name)
+    with source.open("wb") as stream:
+        for i in range(256):
+            stream.write(bytes([i]) * (1024 * 1024))
+    receipt = subprocess.run(invoke(1, "enqueue", keys[2], "Route change", "QFILE/1", "--file", name),
+                             text=True, capture_output=True, check=True, timeout=30).stdout
+    message = receipt.split()[1]
+    expect_line(services[1], "sent " + message, 25)
+
+    def transfer(side):
+        return json.loads(command(*invoke(side, "transfers", "--all")))
+
+    def progress(check, timeout=55):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            item = transfer(2)
+            if check(item):
+                return item
+            time.sleep(0.06)
+        raise RuntimeError(f"transfer timed out at {item}")
+
+    expect_line(services[2], "route relay", 25)
+    first = progress(lambda f: f["verified"] >= 1024 * 1024)
+    require(not target.exists(), "partial exposed through media")
+    note = command(*invoke(1, "enqueue", keys[2], "Concurrent", "During a relay pull")).split()[1]
+    # The relay can serve one pair at once. Let the current file slice
+    # finish and make sure ordinary mail has an opportunity to proceed.
+    expect_line(services[1], "sent " + note, 45)
+    during = transfer(2)
+    require(0 < during["verified"] < during["total"], "mail stalled until file completion")
+    progress(lambda f: f["verified"] > during["verified"])
+    command(*invoke(2, "disallow", keys[1]))
+    blocked = progress(lambda f: f["state"] == "blocked")
+    require(blocked["verified"] >= first["verified"] and not target.exists(), "revocation lost")
+    for i in SIDES:
+        automatic_rules(i, routers[i], "stable")
+    time.sleep(0.5)
+    require(transfer(2)["verified"] == blocked["verified"], "wrote bytes while revoked")
+    command(*invoke(2, "allow", keys[1]))
+    command(*invoke(2, "transfers", "resume", first["id"]))
+    expect_line(services[2], "route direct", 35)
+    done = progress(lambda f: f["receipt"], 85)
+    require(done["id"] == first["id"] and transfer(1)["receipt"], "missing final receipt")
+    with source.open("rb") as a, target.open("rb") as b:
+        require(hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest(),
+                "changed file after route change")
+    inbox = command(*invoke(2, "inbox")).splitlines()
+    require(inbox.count(message) == 1 and inbox.count(note) == 1, "duplicate mail")
+    print(f"PASS  256 MiB relay to direct resume at {blocked['verified']} bytes, "
+          f"concurrent mail at {during['verified']} bytes", flush=True)
 
 
 def run(adapter, parent_net, cli=None):
