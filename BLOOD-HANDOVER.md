@@ -29,18 +29,17 @@ RocksDB entered through the [file transfer manager](src/transfer/manager.ts), wh
 
 ## Where to resume
 
-Follow [AGENTS.md](AGENTS.md). Use Beads for task status and dependencies across sessions. The first implementation issue is **`quince-lra`**. The earlier `quince-r99` relates to a runtime utility from the full dependency inventory and does not block M1.
+Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across sessions. The first implementation issue is **`quince-lra`**. The earlier `quince-r99` relates to a runtime utility from the full dependency inventory and does not block M1.
 
 ```sh
 git status --short --branch
-bd onboard
-bd ready --json
-bd show quince-lra --json
+tk ready
+tk show quince-lra
 blood --version
 gh auth status --hostname github.com
 ```
 
-The current Beads database has no Dolt remote. A fresh clone may lack these issue IDs. Look for an equivalent issue before creating one from the M1 description below. Claim the issue with `bd update <id> --claim --json` when implementation starts. The original checkout had an unrelated local edit to `package-lock.json`. Preserve it if present.
+The original Beads database had no Dolt remote. See `tk show qui-z8a8` for recovery status. Once migration is complete, run `tk start quince-lra` when implementation begins. The original checkout had an unrelated local edit to `package-lock.json`. Preserve it if present.
 
 ### Verified baseline
 
@@ -81,7 +80,7 @@ The following are proposed defaults from the readiness review. Create forks as e
 
 Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the pinned compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
 
-For each milestone, record the upstream and fork commits, test commands, results, unresolved compatibility questions and next reproducible step in Beads. Follow the repository's closeout instructions, push work in each affected repository and verify the remote branches. Keep durable decisions and interoperability evidence in Git so a fresh clone can resume even without the local tracker.
+For each milestone, record the upstream and fork commits, test commands, results, unresolved compatibility questions and next reproducible step in the corresponding ticket. Follow the repository's closeout instructions, push work in each affected repository and verify the remote branches. Keep durable decisions and interoperability evidence in Git so a fresh clone can resume even without the local tracker.
 
 ## Later milestones and decisions
 
