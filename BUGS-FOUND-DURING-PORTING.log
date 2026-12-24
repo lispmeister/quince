@@ -81,3 +81,10 @@ Running quince NEW_DIRECTORY typo returned usage status 2 but created id
 and id_pub first. Reproduced in a disposable directory. The CLI now checks
 the command, arguments and addresses before opening the account. The
 regression test is in interop/app/verify.mjs.
+
+2026-12-24 | qui-bziu | interop/dht/socket/main.blood at 36af8e3
+The macOS ARM64 probe exited 3 in Actions run 51572540835, job 159394495319.
+It expected a matching reply from the very first nonblocking poll after a
+UDP send. The test did not allow for delivery latency. It now waits up to
+one second for each expected datagram with the simulated RPC clock frozen.
+Source and transaction ID checks remain in force.

@@ -26,3 +26,7 @@ Extended workflow to latest stable linux-x86_64 and macos-arm64 releases. Linux 
 **2026-12-24T11:14:18Z**
 
 A fresh recursive checkout of 36af8e3 on Linux x86-64 verified all ten pins on their blood-port branches, 207 tests on both engines, check, lint, all reference drivers, release CLI and agent integration and the two-network SMTP test. The worktree remained clean.
+
+**2026-12-24T11:16:35Z**
+
+Linux passed all enabled checks in https://github.com/lispmeister/quince/actions/runs/51572540835. Both platforms passed the workspace, native build, agent and mail checks. The macOS socket probe failed with exit 3. Tracked and corrected under qui-bziu.
