@@ -1,0 +1,36 @@
+namespace uint_adapter
+
+priv fn hex_encode(data: [u8]) -> str {
+    std.enc.hex_str(data)
+}
+
+priv fn hex_decode(value: str) -> Option<std.bytes.Bytes> {
+    let decoded: Option<Vec<u8>> = try std.enc.hex_decode_vec(value)
+    decoded.map { move bytes => std.bytes.Bytes.from_vec(move bytes) }
+}
+
+priv fn encode_one(family: str, codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    match family {
+        "integers" => integers_encode(codec, value, mut out),
+        "floats" => floats_encode(codec, value, mut out),
+        "big_numbers" => big_numbers_encode(codec, value, mut out),
+        "buffers" => buffers_encode(codec, value, mut out),
+        "fixed" => fixed_encode(codec, value, mut out),
+        "strings" => strings_encode(codec, value, mut out),
+        "lexint" => lexint_encode(codec, value, mut out),
+        _ => false
+    }
+}
+
+priv fn decode_one(family: str, codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    match family {
+        "integers" => integers_decode(codec, mut reader),
+        "floats" => floats_decode(codec, mut reader),
+        "big_numbers" => big_numbers_decode(codec, mut reader),
+        "buffers" => buffers_decode(codec, mut reader),
+        "fixed" => fixed_decode(codec, mut reader),
+        "strings" => strings_decode(codec, mut reader),
+        "lexint" => lexint_decode(codec, mut reader),
+        _ => .None
+    }
+}

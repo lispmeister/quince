@@ -2,7 +2,7 @@
 
 **24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
-**M1 progress after Wave 2.** The [Blood uint codec](https://github.com/lispmeister/compact-encoding/blob/19e08274166755f927a741fcc196efb764d2dbd2/uint.blood) passes [bidirectional tests](interop/compact-encoding/runner/README.md) against JavaScript v2.19.0. The remaining 47 upstream groups are assigned to [15 codec tickets](.tickets/qui-a1zw.md). [Shared interfaces](.tickets/qui-1acp.md) and independent codec families can proceed in parallel. [Final M1 acceptance](.tickets/qui-8w1e.md) depends on all of them.
+**M1 progress after Wave 3.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/44405cd7c98ca2046e17ebd5874868d3a5f3c4e3/BLOOD.md) covers 23 of the 48 JavaScript test groups. See the [interoperability runner](interop/compact-encoding/runner/README.md) for the group map, fixture convention and known reference behavior. The remaining 25 groups are assigned to eight tickets. [Final M1 acceptance](.tickets/qui-8w1e.md) depends on all of them.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -35,11 +35,13 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-1acp
+tk show qui-ruon
 blood update
 blood --version
 gh auth status --hostname github.com
 ```
+
+The next parallel families are typed arrays, generic arrays, JSON, dates, frames, addresses and records. Dynamic values also need the date codec. Use the bounded reader example in `deps/compact-encoding/composition_tests.blood` for nested fields.
 
 Select an available ticket with `tk ready`, inspect it with `tk show <id>` and run `tk start <id>`. Use separate checkouts for parallel workers. Keep family changes in their assigned modules and tests. The integration owner merges the commits on `blood-port` and updates the Quince pin after testing.
 
@@ -55,7 +57,7 @@ interop/compact-encoding/runner/run.sh
 
 ### Linux verification on 24 December 2026
 
-A clean recursive checkout of Quince `d728937` with the fork at `19e0827` built successfully and passed 429 Quince tests on Node v26.15.1. [GitHub Actions](https://github.com/lispmeister/quince/actions/runs/51548769805) passed the same Blood checks as the local run on Blood 0.0.22. Each engine passed eight workspace tests. All 48 JavaScript groups, seven reference tests and seven interoperability tests passed. The native port currently covers group 1.
+With the fork at `44405cd` and Blood 0.0.22, each engine passed 48 workspace tests. All 48 original JavaScript groups, seven uint reference tests and 44 interoperability tests passed. The [lexint notes](interop/compact-encoding/lexint/README.md) describe precision loss and a range of values that cannot be decoded in isolation. Blood rejects truncated array buffers where the JavaScript reference can silently zero-fill missing bytes.
 
 The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. Both describe reference behavior. Blood interoperability still needs verification.
 
@@ -88,7 +90,7 @@ Encoded bytes (hex)   2a fd 68 10 ff ff ff ff ff ff ff 1f 00
 Total length          13 bytes
 ```
 
-Both decoders reported offsets 1, 4 and 13. Both rejected every truncated prefix of all five vectors. The adapter limits cross-language comparisons to JavaScript safe integers. Native tests cover the full unsigned 64-bit range.
+Both decoders reported offsets 1, 4 and 13. Both rejected every truncated prefix of all five vectors. The uint sequence adapter limits cross-language comparisons to JavaScript safe integers. Native tests cover the full unsigned 64-bit range.
 
 **M1 is complete when** the native suite accounts for every upstream test group, covers boundary and malformed inputs, and verifies both directions across the supported encodings. Translate all applicable tests. Document any runtime-specific exclusions and their rationale. Record CI results and the tested revisions. A Blood-only round trip cannot establish interoperability.
 

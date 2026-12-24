@@ -40,6 +40,12 @@ priv fn decode(input: [u8], count: u64) -> Option<Decoded> {
     .Some(move result)
 }
 
+@derive(std.Json)
+priv struct Field {
+    value: str
+    offset: u64
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "encode" {
@@ -50,8 +56,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
         let input = std.sys.Stdio.read_all_bytes(9 * count)?
         let .Some(result) = decode(input, count) else { return 1 }
         std.sys.Stdio.write_out(std.json.encode(result))?
+    } else if args.len() == 4 && args[0] == "encode-one" {
+        let out = std.bytes.Bytes.new()
+        if !encode_one(args[1], args[2], args[3], mut out) { return 1 }
+        std.sys.Stdio.write_out(out)?
+    } else if args.len() == 3 && args[0] == "decode-one" {
+        let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+        let reader = std.bytes.Reader.new(input)
+        let .Some(value) = decode_one(args[1], args[2], mut reader) else { return 1 }
+        if !reader.is_empty() { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(Field { value: move value, offset: reader.pos() }))?
     } else {
-        std.sys.Stdio.eprintln("usage: uint_adapter encode N ... | uint_adapter decode COUNT")
+        std.sys.Stdio.eprintln("usage: uint_adapter encode N ... | uint_adapter decode COUNT | encode-one FAMILY CODEC VALUE | decode-one FAMILY CODEC")
         return 2
     }
     0

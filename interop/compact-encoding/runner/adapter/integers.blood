@@ -1,0 +1,38 @@
+namespace uint_adapter
+
+priv fn integer_width(codec: str) -> Option<u64> {
+    let prefix: u64 = if codec.starts_with("uint") { 4 } else { 3 }
+    if !codec.starts_with("uint") && !codec.starts_with("int") { return .None }
+    let bits: Option<u64> = try std.num.parse_u64(codec[prefix..])
+    let .Some(n) = bits else { return .None }
+    if n < 8 || n > 64 || n % 8 != 0 { return .None }
+    .Some(n / 8)
+}
+
+priv fn integers_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    if codec.starts_with("uint") {
+        let .Some(width) = integer_width(codec) else { return false }
+        let .Some(n) = decimal(value) else { return false }
+        return compact_encoding.fixed_uint_encode(mut out, width, n) && out.len() - start == width
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(value)
+    let .Some(n) = parsed else { return false }
+    if codec == "int" {
+        compact_encoding.int_encode(mut out, n)
+        return out.len() - start == compact_encoding.int_size(n)
+    }
+    let .Some(width) = integer_width(codec) else { return false }
+    compact_encoding.fixed_int_encode(mut out, width, n) && out.len() - start == width
+}
+
+priv fn integers_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec == "int" {
+        return compact_encoding.int_decode(mut reader).map { move n => "$n" }
+    }
+    let .Some(width) = integer_width(codec) else { return .None }
+    if codec.starts_with("uint") {
+        return compact_encoding.fixed_uint_decode(mut reader, width).map { move n => "$n" }
+    }
+    compact_encoding.fixed_int_decode(mut reader, width).map { move n => "$n" }
+}

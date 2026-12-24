@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const [checkout, adapter] = process.argv.slice(2)
@@ -52,5 +54,85 @@ test('empty sequence, surplus bytes and unsafe integers', () => {
 test('Blood adapter rejects malformed arguments', () => {
   for (const args of [['encode'], ['encode', '-1'], ['encode', '1.5'], ['encode', '9007199254740992'], ['decode', '-1']]) {
     run([adapter, ...args], Buffer.alloc(0), true)
+  }
+})
+
+// generate above verifies the upstream commit and the tracked JS files first.
+// Each family supplies values in the reference codec's native JS types.
+const c = createRequire(import.meta.url)(resolve(checkout, 'index.js'))
+const families = ['integers', 'floats', 'big_numbers', 'buffers', 'fixed', 'strings', 'lexint']
+for (const family of families) {
+  const { default: cases } = await import('../' + family + '/cases.mjs')
+  const fixtures = cases(c)
+  assert(fixtures.length, family + ' has no fixtures')
+  for (const { name, codec, values, format, raw, rejectDecode } of fixtures) {
+    const label = family + '/' + name + (rejectDecode ? ' (decode rejection)' : '')
+    test(label + ' | ' + values.length + ' cases in both directions', () => {
+      assert(values.length)
+      const decode = [adapter, 'decode-one', family, name]
+      for (const value of values) {
+        const arg = format(value)
+        const state = c.state()
+        codec.preencode(state, value)
+        state.buffer = Buffer.alloc(state.end)
+        codec.encode(state, value)
+        assert.equal(state.start, state.end, 'JS precomputed size')
+        const fromJS = state.buffer
+        const fromBlood = run([adapter, 'encode-one', family, name, arg])
+        assert.deepEqual(fromBlood, fromJS, name + ' bytes for ' + arg)
+        const reader = c.state(0, fromBlood.length, fromBlood)
+        if (rejectDecode) {
+          assert.throws(() => codec.decode(reader), /Out of bounds/)
+          run(decode, fromJS, true)
+          continue
+        }
+        // Some codecs normalize on decode (empty buffers, lossy large lexints).
+        const expected = format(codec.decode(reader))
+        assert.equal(reader.start, fromBlood.length)
+        assert.deepEqual(JSON.parse(run(decode, fromJS)), { value: expected, offset: reader.start })
+        if (!raw && fromJS.length) run(decode, fromJS.subarray(0, -1), true)
+      }
+    })
+  }
+}
+
+test('fixed buffers reject incorrect widths in both implementations', () => {
+  for (const width of [3, 32, 64]) {
+    const fixed = c.fixed(width)
+    for (const length of [1, 500]) {
+      const bad = Buffer.alloc(length, 0xaa)
+      assert.throws(() => c.encode(fixed, bad), /Incorrect buffer size/)
+      run([adapter, 'encode-one', 'fixed', 'fixed' + width, bad.toString('hex')], undefined, true)
+    }
+  }
+})
+
+test('string decoders replace malformed UTF-8 within frame bounds', () => {
+  for (const hex of ['e282', '8061c0aff09f', 'eda080', 'e228a1', 'e0a046', 'f5808080']) {
+    const bytes = Buffer.from(hex, 'hex')
+    for (const [name, codec, wire] of [
+      ['string', c.string, Buffer.concat([Buffer.of(bytes.length), bytes])],
+      ['raw_string', c.raw.string, bytes]
+    ]) {
+      const reader = c.state(0, wire.length, wire)
+      const value = Buffer.from(codec.decode(reader)).toString('hex')
+      const decoded = run([adapter, 'decode-one', 'strings', name], wire)
+      assert.deepEqual(JSON.parse(decoded), { value, offset: reader.start })
+    }
+  }
+})
+
+test('invalid lengths, overflow and unused bytes fail in Blood', () => {
+  for (const [family, codec, value] of [
+    ['integers', 'int8', '-129'], ['integers', 'uint24', '16777216'],
+    ['big_numbers', 'biguint', '-1'], ['big_numbers', 'bigint64', '9223372036854775808'],
+    ['lexint', 'lexint', '7ff0000000000000']
+  ]) {
+    run([adapter, 'encode-one', family, codec, value], undefined, true)
+  }
+  for (const [family, name] of [['buffers', 'arraybuffer'], ['big_numbers', 'biguint'], ['strings', 'string']]) {
+    const args = [adapter, 'decode-one', family, name]
+    run(args, Buffer.alloc(9, 0xff), true) // max unsigned length, no payload
+    run(args, Buffer.of(0, 0), true) // zero length followed by a surplus byte
   }
 })

@@ -1,0 +1,27 @@
+namespace uint_adapter
+
+priv fn floats_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Some(bits) = hex_decode(value) else { return false }
+    let r = std.bytes.Reader.new(bits)
+    let start = out.len()
+    if codec == "float32" && bits.len() == compact_encoding.float32_size() {
+        let .Some(n) = r.u32_be() else { return false }
+        compact_encoding.float32_encode(mut out, std.f32.from_bits(n))
+    } else if codec == "float64" && bits.len() == compact_encoding.float64_size() {
+        let .Some(n) = r.u64_be() else { return false }
+        compact_encoding.float64_encode(mut out, std.f64.from_bits(n))
+    } else { return false }
+    out.len() - start == bits.len()
+}
+
+priv fn floats_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let bits = std.bytes.Bytes.new()
+    if codec == "float32" {
+        let .Some(n) = compact_encoding.float32_decode(mut reader) else { return .None }
+        bits.push_u32_be(std.f32.to_bits(n))
+    } else if codec == "float64" {
+        let .Some(n) = compact_encoding.float64_decode(mut reader) else { return .None }
+        bits.push_u64_be(std.f64.to_bits(n))
+    } else { return .None }
+    .Some(hex_encode(bits))
+}

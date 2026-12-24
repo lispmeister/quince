@@ -1,0 +1,45 @@
+namespace uint_adapter
+
+priv fn buffers_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let start = out.len()
+    if codec == "buffer" && value == "null" {
+        compact_encoding.buffer_encode(mut out, .None)
+        return out.len() - start == compact_encoding.buffer_size(.None)
+    }
+    let .Some(data) = hex_decode(value) else { return false }
+    match codec {
+        "buffer" => {
+            compact_encoding.buffer_encode(mut out, .Some(data.view_of()))
+            out.len() - start == compact_encoding.buffer_size(.Some(data.view_of()))
+        },
+        "arraybuffer" => {
+            compact_encoding.arraybuffer_encode(mut out, data)
+            out.len() - start == compact_encoding.arraybuffer_size(data)
+        },
+        "raw" => {
+            compact_encoding.raw_encode(mut out, data)
+            out.len() - start == compact_encoding.raw_size(data)
+        },
+        "raw_uint8array" => {
+            compact_encoding.raw_uint8array_encode(mut out, data)
+            out.len() - start == compact_encoding.raw_uint8array_size(data)
+        },
+        _ => false
+    }
+}
+
+priv fn buffers_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec == "buffer" {
+        let .Some(value) = compact_encoding.buffer_decode(mut reader) else { return .None }
+        let .Some(data) = value else { return .Some("null") }
+        return .Some(hex_encode(data))
+    }
+    let value: Option<[u8]> = match codec {
+        "arraybuffer" => compact_encoding.arraybuffer_decode(mut reader),
+        "raw" => compact_encoding.raw_decode(mut reader),
+        "raw_uint8array" => compact_encoding.raw_uint8array_decode(mut reader),
+        _ => .None
+    }
+    let .Some(data) = value else { return .None }
+    .Some(hex_encode(data))
+}

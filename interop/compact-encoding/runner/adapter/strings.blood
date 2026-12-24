@@ -1,0 +1,28 @@
+namespace uint_adapter
+
+priv fn strings_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Some(data) = hex_decode(value) else { return false }
+    let .Ok(text) = try data.to_str() else { return false }
+    let start = out.len()
+    match codec {
+        "string" => {
+            compact_encoding.string_encode(mut out, text)
+            out.len() - start == compact_encoding.string_size(text)
+        },
+        "raw_string" => {
+            compact_encoding.raw_string_encode(mut out, text)
+            out.len() - start == compact_encoding.raw_string_size(text)
+        },
+        _ => false
+    }
+}
+
+priv fn strings_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let value: Option<str> = match codec {
+        "string" => compact_encoding.string_decode(mut reader),
+        "raw_string" => compact_encoding.raw_string_decode(mut reader),
+        _ => .None
+    }
+    let .Some(text) = value else { return .None }
+    .Some(hex_encode(std.bytes.of_str(text)))
+}

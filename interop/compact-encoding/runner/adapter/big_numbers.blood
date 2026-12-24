@@ -1,0 +1,38 @@
+namespace uint_adapter
+
+priv fn big_numbers_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Ok(n) = try std.bigint.BigInt.parse(value) else { return false }
+    let start = out.len()
+    match codec {
+        "biguint64" => {
+            let .Ok(word) = try n.to_u64_checked() else { return false }
+            compact_encoding.biguint64_encode(mut out, word)
+            out.len() - start == compact_encoding.biguint64_size(word)
+        },
+        "bigint64" => {
+            let .Ok(word) = try n.to_i64_checked() else { return false }
+            compact_encoding.bigint64_encode(mut out, word)
+            out.len() - start == compact_encoding.bigint64_size(word)
+        },
+        "biguint" => {
+            if n.is_neg() { return false }
+            compact_encoding.biguint_encode(mut out, n)
+            out.len() - start == compact_encoding.biguint_size(n)
+        },
+        "bigint" => {
+            compact_encoding.bigint_encode(mut out, n)
+            out.len() - start == compact_encoding.bigint_size(n)
+        },
+        _ => false
+    }
+}
+
+priv fn big_numbers_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    match codec {
+        "biguint64" => compact_encoding.biguint64_decode(mut reader).map { move n => std.text.show(n) },
+        "bigint64" => compact_encoding.bigint64_decode(mut reader).map { move n => std.text.show(n) },
+        "biguint" => compact_encoding.biguint_decode(mut reader).map { move n => n.to_str() },
+        "bigint" => compact_encoding.bigint_decode(mut reader).map { move n => n.to_str() },
+        _ => .None
+    }
+}

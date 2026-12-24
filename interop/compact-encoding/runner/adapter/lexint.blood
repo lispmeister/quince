@@ -1,0 +1,18 @@
+namespace uint_adapter
+
+priv fn lexint_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    if codec != "lexint" || value.len() != 16 || !std.enc.is_lower_hex(value) { return false }
+    let parsed: Option<u64> = try std.num.parse_u64_radix(value, 16)
+    let .Some(bits) = parsed else { return false }
+    let n = std.f64.from_bits(bits)
+    let end = out.len() + compact_encoding.lexint_size(n)
+    compact_encoding.lexint_encode(mut out, n) && out.len() == end
+}
+
+priv fn lexint_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    if codec != "lexint" { return .None }
+    let .Some(value) = compact_encoding.lexint_decode(mut reader) else { return .None }
+    let bits = std.bytes.Bytes.with_capacity(8)
+    bits.push_u64_be(value.to_bits())
+    .Some(std.enc.hex_str(bits))
+}

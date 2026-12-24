@@ -32,3 +32,13 @@ test "decoder rejects missing, trailing and unsafe input" {
     assert decode(unsafe, 0).is_none()
     assert decode(unsafe, 1).is_none()
 }
+
+test "family adapters reject invalid input without writing" {
+    let output = std.bytes.Bytes.new()
+    assert !encode_one("integers", "int8", "128", mut output)
+    assert !encode_one("integers", "uint24", "16777216", mut output)
+    assert !encode_one("floats", "float32", "0000", mut output)
+    assert !encode_one("floats", "float64", "gggggggggggggggg", mut output)
+    assert !encode_one("unknown", "unknown", "0", mut output)
+    assert output.is_empty()
+}

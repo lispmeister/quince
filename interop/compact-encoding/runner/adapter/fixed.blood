@@ -1,0 +1,32 @@
+namespace uint_adapter
+
+priv fn fixed_encode(codec: str, value: str, mut out: std.bytes.Bytes) -> bool {
+    let .Some(data) = hex_decode(value) else { return false }
+    let start = out.len()
+    match codec {
+        "fixed3" => {
+            let .Some(size) = compact_encoding.fixed_size(3, data) else { return false }
+            compact_encoding.fixed_encode(mut out, 3, data) && out.len() - start == size
+        },
+        "fixed32" => {
+            let .Some(size) = compact_encoding.fixed32_size(data) else { return false }
+            compact_encoding.fixed32_encode(mut out, data) && out.len() - start == size
+        },
+        "fixed64" => {
+            let .Some(size) = compact_encoding.fixed64_size(data) else { return false }
+            compact_encoding.fixed64_encode(mut out, data) && out.len() - start == size
+        },
+        _ => false
+    }
+}
+
+priv fn fixed_decode(codec: str, mut reader: std.bytes.Reader) -> Option<str> {
+    let value: Option<[u8]> = match codec {
+        "fixed3" => compact_encoding.fixed_decode(mut reader, 3),
+        "fixed32" => compact_encoding.fixed32_decode(mut reader),
+        "fixed64" => compact_encoding.fixed64_decode(mut reader),
+        _ => .None
+    }
+    let .Some(data) = value else { return .None }
+    .Some(hex_encode(data))
+}
