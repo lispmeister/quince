@@ -6,7 +6,9 @@
 
 **M2 accepted.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI.
 
-**M3 integration.** The [Noise runner](interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). UDX delivery has a separate test matrix.
+**M3 accepted.** The [Noise runner](interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). The tests use disposable keys.
+
+**M4 integration.** The [UDX runner](interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -39,7 +41,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-bnlv
+tk show qui-884h
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -60,6 +62,7 @@ interop/compact-encoding/runner/run.sh
 npm ci --ignore-scripts --no-audit --no-fund
 interop/crypto/run.sh
 interop/noise/run.sh
+interop/udx/run.sh
 ```
 
 ### Linux verification on 24 December 2026

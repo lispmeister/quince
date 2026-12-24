@@ -1,0 +1,7 @@
+Package {
+    name: "udx_packets"
+    entry: "udx_packets.main"
+    deps: [
+        Dep { name: "libudx", source: .Path { path: "../../../deps/libudx" } }
+    ]
+}

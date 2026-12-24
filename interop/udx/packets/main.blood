@@ -1,0 +1,65 @@
+namespace udx_packets
+
+@derive(Copy, std.Json)
+priv struct Range {
+    start: u32
+    end: u32
+}
+
+@derive(std.Json)
+priv struct Fields {
+    flags: u8
+    stream_id: u32
+    window: u32
+    seq: u32
+    ack: u32
+    sacks: Vec<Range>
+    padding: str
+    payload: str
+}
+
+// One datagram per invocation. Pass JSON to encode or wire bytes to decode.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    match args[0] {
+        "decode" => {
+            let .Some(p) = libudx.packet_decode(input) else { return 1 }
+            let ranges = Vec.from_fn(p.sacks.len()) { i =>
+                Range { start: p.sacks[i].start, end: p.sacks[i].end }
+            }
+            let fields = Fields {
+                flags: p.header.flags,
+                stream_id: p.header.stream_id,
+                window: p.header.window,
+                seq: p.header.seq,
+                ack: p.header.ack,
+                sacks: move ranges,
+                padding: std.enc.hex_str(p.padding),
+                payload: std.enc.hex_str(p.payload)
+            }
+            std.sys.Stdio.write_out(std.json.encode(fields))?
+        },
+        "encode" => {
+            let .Ok(text) = try input.to_str() else { return 1 }
+            let .Ok(f) = try std.json.decode<Fields>(text) else { return 1 }
+            let header = libudx.Header {
+                flags: f.flags,
+                stream_id: f.stream_id,
+                window: f.window,
+                seq: f.seq,
+                ack: f.ack
+            }
+            let sacks = Vec.from_fn(f.sacks.len()) { i =>
+                libudx.Sack { start: f.sacks[i].start, end: f.sacks[i].end }
+            }
+            let .Ok(padding) = try std.enc.hex_decode_vec(f.padding) else { return 1 }
+            let .Ok(payload) = try std.enc.hex_decode_vec(f.payload) else { return 1 }
+            let .Some(wire) = libudx.packet_encode(header, sacks, padding, payload) else { return 1 }
+            std.sys.Stdio.write_out(wire)?
+        },
+        _ => return 2
+    }
+    0
+}

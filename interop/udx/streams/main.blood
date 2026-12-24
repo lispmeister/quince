@@ -1,0 +1,71 @@
+namespace udx_streams
+
+@derive(std.Json)
+priv struct Summary {
+    received: u64
+    blocked: u64
+    eof: bool
+    hash: str
+    retransmissions: u64
+}
+
+// Test endpoint. Print the assigned port, then a summary after graceful shutdown.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 3 { return 2 }
+    let id = std.num.parse_u64(args[0]) ?? 0
+    let port = std.num.parse_u64(args[1]) ?? 0
+    let total = std.num.parse_u64(args[2]) ?? 0
+    if id < 1 || id > 2 || port == 0 || port > 65535 || total == 0 || total > 1024 * 1024 { return 2 }
+
+    let socket = libudx.transport_bind(std.sys.SocketAddr.localhost(0), std.sys.SocketAddr.localhost(port.to_u16()))?
+    defer libudx.transport_close(move socket)
+    let local = libudx.transport_port(socket)?
+    std.sys.Stdio.write_out("$local\n")?
+    let s = libudx.stream_new(id.to_u32(), 3 - id.to_u32(), 0, 0)
+    let data = Vec.from_fn(total) { i => ((i * 17 + (i >> 8) * 29 + id * 131) & 255).to_u8() }
+    let hash = std.crypto.Sha256.new()
+    let sent: u64 = 0
+    let received: u64 = 0
+    let blocked: u64 = 0
+    let ended = false
+    let start = std.sys.Clock.now()
+    loop {
+        let elapsed = (std.sys.Clock.now() - start) / 1000000
+        if elapsed >= 12000 {
+            std.sys.Stdio.eprintln("stream $id timed out, queued $sent bytes, received $received")
+            return 1
+        }
+        while sent < total {
+            let end = std.num.min(total, sent + 16384)
+            if !libudx.stream_write(mut s, data.view_of()[sent..end]) {
+                blocked += 1
+                break
+            }
+            sent = end
+        }
+        if sent == total && !ended {
+            if !libudx.stream_end(mut s) { return 1 }
+            ended = true
+        }
+        let progress = libudx.transport_pump(mut socket, mut s, elapsed)?
+        if libudx.stream_failed(s) { return 1 }
+        if libudx.stream_read(mut s) is .Some(bytes) {
+            received += bytes.len()
+            if received > total { return 1 }
+            hash.update(bytes)
+        }
+        if libudx.stream_closed(s) && !progress.more { break }
+        if progress.blocked || (progress.sent == 0 && progress.received == 0) {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    if !libudx.stream_flushed(s) || !libudx.stream_eof(s) || received != total { return 1 }
+    let result = Summary {
+        received, blocked, eof: libudx.stream_eof(s),
+        hash: std.enc.hex_str(hash.finish()), retransmissions: libudx.stream_retransmissions(s)
+    }
+    std.sys.Stdio.write_out(std.json.encode(result))?
+    std.sys.Stdio.write_out("\n")?
+    0
+}

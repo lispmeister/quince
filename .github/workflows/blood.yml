@@ -73,3 +73,6 @@ jobs:
 
       - name: Verify Noise IK and encrypted stream interoperability
         run: interop/noise/run.sh
+
+      - name: Exercise UDX loss and reordering over loopback UDP
+        run: interop/udx/run.sh

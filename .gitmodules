@@ -22,3 +22,7 @@
 	path = deps/hyperdht
 	url = https://github.com/lispmeister/hyperdht.git
 	branch = blood-port
+[submodule "deps/libudx"]
+	path = deps/libudx
+	url = https://github.com/lispmeister/libudx.git
+	branch = blood-port
