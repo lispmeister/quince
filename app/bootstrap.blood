@@ -1,0 +1,25 @@
+namespace quince
+
+/// Serve a private IPv4 rendezvous network. Only authorized keys may
+/// register a destination. Each receiver still authenticates its senders.
+priv fn bootstrap(root: str, bind: dht_rpc.Peer) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let .Some(contacts) = quince_store.contacts(root) else { return 1 }
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { if (try watch.close()).is_err() {} }
+    let node = hyperdht.Node.bind(bind)?
+    defer hyperdht.Node.close(move node)
+    std.sys.Stdio.write_out("bootstrap ${node.port}\n")?
+    let next = std.sys.Clock.now() + 250000000
+    loop {
+        if std.sys.Signals.try_recv(watch)?.is_some() { return 0 }
+        if std.sys.Clock.now() >= next {
+            let .Some(updated) = quince_store.contacts(root) else { return 1 }
+            contacts = move updated
+            next = std.sys.Clock.now() + 250000000
+        }
+        if !node.service({ k => authorized(contacts, k) })? { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}

@@ -103,6 +103,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Cl
     fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "seed" {
+        let key = std.crypto.ed25519_public([41; 32])
+        let node = hyperdht.Node.bind(dht_rpc.Peer { host: "127.0.0.1", port: 0 })?
+        defer hyperdht.Node.close(move node)
+        std.sys.Stdio.write_out("seed ${node.port}\n")?
+        let deadline = std.sys.Clock.now() + 20000000000
+        while std.sys.Clock.now() < deadline {
+            if !node.service({ k => k == key })? { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        return 0
+    }
     if args.len() < 2 { return 2 }
     let seeds: Vec<dht_rpc.Peer> = []
     for i in 1..args.len() {

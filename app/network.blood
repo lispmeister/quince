@@ -135,7 +135,7 @@ priv fn receive(root: str, seed: [u8; 32], args: [str]) -> bool
     quince_delivery.receive(mut client, std.crypto.ed25519_public(seed), root, std.sys.Clock.now() + IO_NS)?
 }
 
-priv fn listeners(host: str, first: str, second: str) -> (hyperdht.DirectListener, hyperdht.DirectListener)
+priv fn listeners(host: str, first: str, second: str, report: bool) -> (hyperdht.DirectListener, hyperdht.DirectListener)
     needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, hyperdht.DirectError }
 {
     let .Some(a) = endpoint(host, first, true) else { fail .InvalidEndpoint }
@@ -144,7 +144,7 @@ priv fn listeners(host: str, first: str, second: str) -> (hyperdht.DirectListene
     errdefer hyperdht.direct_listener_close(move responder)
     let initiator = hyperdht.direct_listen(b)?
     errdefer hyperdht.direct_listener_close(move initiator)
-    std.sys.Stdio.write_out("${responder.port} ${initiator.port}\n")?
+    if report { std.sys.Stdio.write_out("${responder.port} ${initiator.port}\n")? }
     (move responder, move initiator)
 }
 
@@ -152,18 +152,36 @@ priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
     needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
-    let .Some(contacts) = quince_store.contacts(root) else { return 1 }
-    let (a, b) = listeners(args[1], args[2], args[3])?
-    let deadline = std.sys.Clock.now() + 2 * IO_NS
-    let stats = if args[0] == "relay-live" {
-        blind_relay.serve_live(move a, move b, seed, deadline,
-            { _ => true }, { public => authorized(contacts, public) })?
-    } else {
-        blind_relay.serve(move a, move b, seed, deadline,
-            { _ => true }, { public => authorized(contacts, public) })?
+    let persistent = args[0] == "relay-serve"
+    let first = args[2].clone()
+    let second = args[3].clone()
+    let report = true
+    loop {
+        let .Some(contacts) = quince_store.contacts(root) else { return 1 }
+        let (a, b) = listeners(args[1], first, second, report)?
+        if report {
+            first = "${a.port}"
+            second = "${b.port}"
+            report = false
+        }
+        let deadline = std.sys.Clock.now() + 2 * IO_NS
+        let stats = if args[0] == "relay" {
+            blind_relay.serve(move a, move b, seed, deadline,
+                { _ => true }, { public => authorized(contacts, public) })?
+        } else {
+            // A new pair always has fresh control streams and pairing state.
+            let result: Option<blind_relay.Stats> = try blind_relay.serve_live(move a, move b, seed, deadline,
+                { _ => true }, { public => authorized(contacts, public) })
+            let .Some(active) = result else {
+                if !persistent { return 1 }
+                std.sys.Clock.sleep(std.time.millis(10))
+                continue
+            }
+            active
+        }
+        std.sys.Stdio.write_out("forwarded ${stats.packets} packets\n")?
+        if !persistent { return 0 }
     }
-    std.sys.Stdio.write_out("forwarded ${stats.packets} packets\n")?
-    0
 }
 
 priv fn announced(root: str, seed: [u8; 32], args: [str]) -> hyperdht.DirectClient

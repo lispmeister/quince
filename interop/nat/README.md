@@ -49,11 +49,14 @@ header, message ID, durable receipt, empty queue and selected route.
 | --- | --- |
 | One-way incoming packet filter | Two-way confirmation fails, both peers choose the relay |
 | Stable SNAT and established responses only | Direct encrypted UDX after authenticated punching |
-| All peer traffic blocked | Relay after the direct deadline |
+| All peer traffic blocked | Signed delivery in both directions via one running native relay |
 | Disjoint randomized SNAT port ranges per rendezvous destination | Relay after mapping classification |
 | All peer traffic blocked, stock JavaScript relay | Signed delivery in both directions via one relay port |
 
-The first four scenarios use a native relay. The final scenario runs
+The stable and blocked native cases use the native bootstrap node.
+The other cases use two JavaScript seeds. The first four scenarios use
+a native relay. The blocked case reverses sender and receiver without
+restarting the relay or either account. The final scenario runs
 `blind-relay` 1.4.0 with HyperDHT 6.29.0 on the isolated bridge. Its
 firewall admits each test key only from the corresponding gateway.
 The same supervised accounts send a message each way. The relay checks

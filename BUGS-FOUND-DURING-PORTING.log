@@ -184,3 +184,13 @@ Use a fast stale registration and a second working forwarding node.
 The first match consumed the entire connection deadline. Timeouts now
 permit up to three distinct routes in that budget. An authenticated
 rejection still terminates the attempt. The stale-first regression passed.
+
+2026-12-24 | qui-22nc | HyperDHT seed.blood | resolved in ffe1426
+Run the maintained driver with a native bootstrap node and a stock
+HyperDHT 6.29.0 firewalled server. The first native seed required the
+handshake reply to come from the registered UDP port. The JS server used
+a dedicated port on the same host, so the client never received its reply.
+The seed now matches the outstanding transaction, caller, target, command
+and registered host. The provisional reply port expires in four seconds.
+Setup requests still go only to the signed registration. Both JS roles,
+wrong echoes and changed-source rejection passed through both seed types.

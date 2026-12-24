@@ -22,7 +22,7 @@ release/smoke.sh "$work"/artifacts/quince-*.tar.gz
 
 The optional third argument to `package.sh` asserts the expected target, as used in CI. The script checks the host and executable architecture. It copies the binary, CLI documentation, Quince license, Blood notices and all submodule licenses and notices, including companion `LICENSE-*` files. The archive's `MANIFEST.txt` records the commit, working-tree state, Git submodule index pins and checked-out commits, toolchain version, compiler and standard library hashes, Clang version and executable hash. A modified checkout is labeled `modified`. Use a clean, matching checkout and the tested binary for distribution.
 
-The output consists of `quince-PLATFORM.tar.gz` and its adjacent `.tar.gz.sha256` sidecar. Each archive contains per-file `SHA256SUMS`. The smoke test checks the installed binary and license files, rejects a corrupt update, verifies that a stored identity survives restart and exchanges signed mail between two loopback accounts. It uses a temporary home and a PATH with no JavaScript runtime. No external peers or account data are needed.
+The output consists of `quince-PLATFORM.tar.gz` and its adjacent `.tar.gz.sha256` sidecar. Each archive contains per-file `SHA256SUMS`. The smoke test checks the installed binary and license files, rejects a corrupt update and verifies that a stored identity survives restart. Two loopback accounts exchange signed mail directly and by key through a [private bootstrap node](../app/README.md#host-a-private-bootstrap-node). All three processes run the installed binary with a temporary home and a PATH with no JavaScript runtime. No external peers or account data are needed.
 
 ## Install from a local artifact
 

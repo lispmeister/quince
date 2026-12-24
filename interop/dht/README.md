@@ -21,7 +21,9 @@ Build `quince.main` and run `node interop/app/discover.mjs PATH_TO_QUINCE`. A na
 The [maintained driver](maintained/verify.mjs) verifies iterative lookups,
 cycles and filtered referrals, silent seeds, lost packets, renewal, port
 replacement and withdrawal. Both peers retain their UDP mapping while
-negotiating the route. A JavaScript bootstrap node forwards the messages.
+negotiating the route. The driver repeats the authorization, encrypted
+payload and stock peer tests through both JavaScript and Blood bootstrap
+nodes. It also checks two native peers with a native bootstrap node.
 Independent JS NoiseWrap and SecurePayload peers check encrypted
 PEER_HOLEPUNCH payloads, token echo and rejection of changed sources.
 The driver never bootstraps onto the public network.

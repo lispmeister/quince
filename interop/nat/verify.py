@@ -257,12 +257,22 @@ def automatic(stack, cli, peers, routers, scenario):
         relay_key = command(cli, relay_root, "init").strip()
         for i in SIDES:
             command(cli, relay_root, "allow", keys[i])
-        relay = subprocess.Popen([cli, relay_root, "relay-live", host, "0", "0"], stdout=subprocess.PIPE)
+        role = "relay-serve" if scenario == "blocked" else "relay-live"
+        relay = subprocess.Popen([cli, relay_root, role, host, "0", "0"], stdout=subprocess.PIPE)
         stack.callback(stop, relay)
         port, owner = map(int, expect_line(relay, "")[0].split())
         route = {"host": host, "port": port, "ownerPort": owner, "publicKey": relay_key}
+    if scenario in ("stable", "blocked"):
+        seed_root = os.path.join(base, "private-seed")
+        for i in SIDES:
+            command(cli, seed_root, "allow", keys[i])
+        seed = subprocess.Popen([cli, seed_root, "bootstrap", host, "0"], stdout=subprocess.PIPE)
+        stack.callback(stop, seed)
+        ports = [int(expect_line(seed, "bootstrap ")[0].split()[1])]
+    else:
+        ports = [41101, 41102]
     config = {
-        "bootstrap": [{"host": host, "port": p} for p in (41101, 41102)],
+        "bootstrap": [{"host": host, "port": p} for p in ports],
         "allowedHosts": ["192.0.2.2", "192.0.2.3"],
         "relay": route,
         "smtpPort": 0, "httpPort": 0, "pop3Port": 0,
@@ -276,9 +286,9 @@ def automatic(stack, cli, peers, routers, scenario):
         expect_line(child, "registered ")
         services[i] = child
     expected = "direct" if scenario == "stable" else "relay"
-    # Reverse the JS delivery to check both token-owner roles and require
+    # Reverse delivery on each persistent relay to check both token-owner roles and require
     # fresh credentials on the same pair of long-running native services.
-    for sender in SIDES if scenario == "blocked-js" else (1,):
+    for sender in SIDES if scenario in ("blocked", "blocked-js") else (1,):
         recipient = 3 - sender
         body = f"automatic route {sender} to {recipient}"
         receipt = command(*invoke(sender, "enqueue", keys[recipient], scenario, body)).strip()
@@ -300,7 +310,9 @@ def automatic(stack, cli, peers, routers, scenario):
             require(relay.poll() is None, "direct delivery used the relay")
     if scenario == "blocked-js":
         relay.terminate()
-    if expected == "relay":
+    if scenario == "blocked":
+        require(relay.poll() is None, "persistent relay stopped after delivery")
+    elif expected == "relay":
         require(relay.wait(timeout=3) == 0, "relay failed")
     for child in services.values():
         child.terminate()

@@ -84,15 +84,58 @@ the automatic delivery worker to be stopped. `enqueue` stays available.
 | `publicDht` | `false`. Explicitly enabling this announces the account on the public DHT and exposes its public key and UDP mapping to other nodes. Public mode rejects private and reserved destinations and uses HyperDHT 6.29.0's seed addresses if `bootstrap` is empty. |
 | `relay` | Absent. A trusted fallback can be configured as described below. |
 
+### Host a private bootstrap node
+
+A third instance can provide rendezvous without an external DHT. Use a
+separate private account. The following example keeps every service on
+loopback. For a LAN, bind the bootstrap node to its actual reachable IPv4
+address and include the permitted peer IPs in each account's `allowedHosts`.
+
+```sh
+alice=$(./quince ./alice init)
+bob=$(./quince ./bob init)
+./quince ./alice allow "$bob"
+./quince ./bob allow "$alice"
+./quince ./rendezvous allow "$alice"
+./quince ./rendezvous allow "$bob"
+./quince ./rendezvous bootstrap 127.0.0.1 49737 &
+seed_pid=$!
+for account in alice bob; do
+  ./quince "./$account" configure - <<'JSON'
+{"httpPort":0,"pop3Port":0,"smtpPort":0,"bind":"127.0.0.1","bootstrap":[{"host":"127.0.0.1","port":49737}]}
+JSON
+done
+./quince ./bob run &
+bob_pid=$!
+./quince ./alice run &
+alice_pid=$!
+./quince ./alice enqueue "$bob" "Private network" "Hello Bob"
+```
+
+Wait for the `sent` line and check `./quince ./bob inbox`. Stop both
+accounts with `kill "$alice_pid" "$bob_pid"` and wait for them before
+stopping the seed with `kill "$seed_pid"`. The seed verifies signed
+registrations against its contact list. It forwards setup messages only
+for registered destinations and returns replies to their original callers.
+A registration is held in memory. Restarting a seed temporarily interrupts
+discovery until peers register again. Each receiver controls access to
+its own mailbox independently. The bootstrap process sees network addresses
+and public keys, and has no end-to-end session keys.
+Keep this single-hop service on a private network. It accepts up to
+256 registrations, reloads contacts every 250 milliseconds and expires
+registrations after 20 minutes without a refresh.
+
 ### Automatic relay fallback
 
 Configure both accounts with the same trusted relay public key and endpoint.
 For a JavaScript blind relay, set `relay` to an object containing `publicKey`,
 `host` and `port`. A native relay uses two ports. Authorize both endpoints
-in its account, then run `./quince ./relay relay-live 192.0.2.1 41501 41502`.
+in its account, then run `./quince ./relay relay-serve 192.0.2.1 41501 41502`.
 Use `port` 41501 and `ownerPort` 41502. The mail receiver supplies the
-pairing token and connects to the owner port. This relay command accepts
-one pair and exits. Start another for the next pair.
+pairing token and connects to the owner port. The relay handles one pair
+at a time. Between pairs it reloads contacts, resets the session and
+reopens the same two ports. For a single pair, use `relay-live` with
+the same arguments.
 
 The peers authenticate through Noise, exchange a fresh pairing credential
 inside that session and try the observed mapping. When endpoint-dependent

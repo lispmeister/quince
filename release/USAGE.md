@@ -9,4 +9,6 @@ Use a disposable private directory. The account contains plaintext mail and keys
 ./bin/quince ./test-account inbox
 ```
 
+For a private network, follow [the bootstrap example](app/README.md#host-a-private-bootstrap-node). Use `./bin/quince` for the commands in the guide.
+
 The archive includes `MANIFEST.txt` with the platform, Quince and dependency revisions, compiler and standard library hashes, and the binary checksum. From the extracted `quince` directory, run `shasum -a 256 -c SHA256SUMS` to check the contents.

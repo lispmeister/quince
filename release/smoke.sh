@@ -9,11 +9,15 @@ archive=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/quince-smoke.XXXXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 receiver=
+seed_pid=
+sender=
 cleanup_smoke() {
-  if [[ -n $receiver ]]; then
-    kill "$receiver" 2>/dev/null || true
-    wait "$receiver" 2>/dev/null || true
-  fi
+  for pid in "$sender" "$receiver" "$seed_pid"; do
+    if [[ -n $pid ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$tmp"
 }
 trap cleanup_smoke EXIT
@@ -74,3 +78,50 @@ id=$("${isolated[@]}" "$bin" bob inbox)
 mime=$("${isolated[@]}" "$bin" bob read "$id")
 [[ $mime == *"X-Quince-Signature: "* && $mime == *"Local test" ]]
 echo "PASS  verified archive, installed without JS, rejected corruption and delivered signed loopback mail"
+
+# No JS rendezvous or external daemon. Check that the installed program
+# can supervise its own roles with the same restricted executable path.
+await_output() {
+  local pid=$1 log=$2 pattern=$3 i
+  for ((i = 0; i < 250; i++)); do
+    if grep -q "^$pattern" "$log"; then return 0; fi
+    kill -0 "$pid"
+    sleep 0.05
+  done
+  echo "Timed out waiting for $pattern" >&2
+  cat "$log" >&2
+  return 1
+}
+"${isolated[@]}" "$bin" seed allow "$alice"
+"${isolated[@]}" "$bin" seed allow "$bob"
+"${isolated[@]}" "$bin" seed bootstrap 127.0.0.1 0 > seed.log &
+seed_pid=$!
+await_output "$seed_pid" seed.log 'bootstrap '
+read -r _ port < seed.log
+for account in alice bob; do
+  "${isolated[@]}" "$bin" "$account" configure - <<JSON
+{"bind":"127.0.0.1","httpPort":0,"pop3Port":0,"smtpPort":0,"bootstrap":[{"host":"127.0.0.1","port":$port}]}
+JSON
+done
+"${isolated[@]}" "$bin" bob run > bob.log &
+receiver=$!
+"${isolated[@]}" "$bin" alice run > alice.log &
+sender=$!
+await_output "$sender" alice.log 'registered '
+await_output "$receiver" bob.log 'registered '
+queued=$("${isolated[@]}" "$bin" alice enqueue "$bob" "Native seed" "By key")
+id=${queued#queued }
+[[ $id =~ ^[0-9a-f]{32}$ ]]
+await_output "$sender" alice.log "sent $id"
+[[ -z $("${isolated[@]}" "$bin" alice queue) ]]
+mime=$("${isolated[@]}" "$bin" bob read "$id")
+[[ $mime == *"X-Quince-Signature: "* && $mime == *"By key" ]]
+kill "$sender" "$receiver"
+wait "$sender"
+sender=
+wait "$receiver"
+receiver=
+kill "$seed_pid"
+wait "$seed_pid"
+seed_pid=
+echo 'PASS  supervised private DHT, registration, delivery by key and shutdown without JavaScript'

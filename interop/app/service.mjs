@@ -34,8 +34,8 @@ async function until(fn, description, ms = 13000) {
   assert.fail('Timed out waiting for ' + description())
 }
 
-function run(root) {
-  const child = spawn(cli, [root, 'run'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+function run(root, ...args) {
+  const child = spawn(cli, [root, ...(args.length ? args : ['run'])], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   const closed = once(child, 'close')
   const lines = []
   createInterface({ input: child.stdout }).on('line', line => lines.push(line))
@@ -166,4 +166,51 @@ with smtplib.SMTP('127.0.0.1', int(sys.argv[1]), local_hostname='localhost', tim
   const encoded = submitted.split('Content-Transfer-Encoding: base64')[1].split('\r\n\r\n')[1].split('\r\n--')[0]
   assert.deepEqual(Buffer.from(encoded, 'base64'), Buffer.from(Array.from({ length: 256 }, (_, i) => i)))
   assert.equal(receiver.lines.filter(line => line.startsWith('registered ')).length, 1)
+})
+
+test('private native seed handles signed registrations, mail, withdrawal and JS lookups', { timeout: 50000 }, async t => {
+  const base = await mkdtemp(join(tmpdir(), 'quince-bootstrap-'))
+  const a = join(base, 'first')
+  const b = join(base, 'second')
+  const c = join(base, 'seed')
+  const alice = invoke(a, ['init'])
+  const bob = invoke(b, ['init'])
+  invoke(a, ['allow', bob])
+  invoke(b, ['allow', alice])
+  invoke(c, ['allow', alice])
+  const server = run(c, 'bootstrap', host, '0')
+  let sender, receiver, client
+  t.after(async () => {
+    try {
+      await Promise.all([sender?.stop(), receiver?.stop()])
+    } finally {
+      if (client) await client.destroy()
+      await server.stop()
+      await rm(base, { recursive: true, force: true })
+    }
+  })
+  const port = Number((await server.expect('bootstrap ')).split(' ')[1])
+  const config = JSON.stringify({ ...defaults, bootstrap: [{ host, port }] })
+  for (const root of [a, b]) invoke(root, ['configure', '-'], 0, config)
+  sender = run(a)
+  await sender.expect('registered ')
+  receiver = run(b)
+  const id = invoke(a, ['enqueue', bob, 'Private seed', 'No JS infrastructure']).slice(7)
+  await sender.expect('retry ' + id)
+  assert.equal(invoke(b, ['inbox']), '')
+  invoke(c, ['allow', bob])
+  await receiver.expect('registered ')
+  await sender.expect('sent ' + id)
+  assert.equal(invoke(a, ['queue']), '')
+  assert.equal(invoke(b, ['inbox']), id)
+  assert(verifyMessage(invoke(b, ['read', id]), alice).valid)
+  // Only after peer-to-peer delivery, query the native server from stock JS.
+  client = new HyperDHT({ host, port: [0, 0], bootstrap: [], nodes: [], firewalled: true, ephemeral: true })
+  await client.fullyBootstrapped()
+  const lookup = () => client.request({ target: HyperDHT.hash(Buffer.from(bob, 'hex')), command: 2 }, { host, port })
+  const record = await lookup()
+  assert.equal(record.value.subarray(0, 32).toString('hex'), bob)
+  await receiver.stop()
+  receiver = null
+  assert.equal((await lookup()).value, null)
 })

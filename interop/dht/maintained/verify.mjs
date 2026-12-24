@@ -173,21 +173,26 @@ test('both endpoints use observed NAT mappings through the real JavaScript relay
   await exchange(t, server, [s], s, true)
 })
 
-test('reject a client outside the allowlist before stream transfer', { timeout }, async t => {
-  const s = await seed(t)
+async function nativeSeed(t) {
+  const process = start(t, 'seed')
+  const [port] = await process.line('seed')
+  return { host, port: Number(port) }
+}
+
+test('two native endpoints discover and connect via a native seed', { timeout }, async t => {
+  const s = await nativeSeed(t)
   const server = start(t, 'serve', s)
   await server.line('ready')
-  const client = start(t, 'denied', s)
-  await Promise.all([client.exit(4), server.exit(4)])
+  await exchange(t, server, [s], s)
 })
 
 // Exercise the upstream Noise, router, wire codecs and secure payloads
 // independently of the native initiating implementation. The JS side owns
 // its own session keys throughout, as it would in a normal connection.
-async function javascriptInitiator(t, variant) {
+async function javascriptInitiator(t, variant, createSeed) {
   const NoiseWrap = require('hyperdht/lib/noise-wrap')
   const SecurePayload = require('hyperdht/lib/secure-payload')
-  const s = await seed(t)
+  const s = await createSeed(t)
   const server = start(t, 'probe', s)
   const [port, key] = await server.line('ready')
   const serverAddress = { host, port: Number(port) }
@@ -275,11 +280,6 @@ async function javascriptInitiator(t, variant) {
   await server.exit()
 }
 
-for (const variant of ['success', 'wrong echo', 'changed source']) {
-  test('JavaScript secure-payload and native responder, ' + variant, { timeout },
-    t => javascriptInitiator(t, variant))
-}
-
 test('endpoint policy blocks a referral before any packet is sent to it', { timeout }, async t => {
   const a = await seed(t)
   const b = await seed(t)
@@ -319,10 +319,10 @@ test('skip an earlier stale registration and try a fresh forwarding node', { tim
   assert(fresh.trace.some(e => e.command === 0))
 })
 
-async function stockPeer(t) {
+async function stockPeer(t, createSeed) {
   // The upstream NAT analyzer needs at least three consistent observations.
   const seeds = []
-  for (let i = 0; i < 4; i++) seeds.push(await seed(t))
+  for (let i = 0; i < 4; i++) seeds.push(await createSeed(t))
   const nodes = seeds.map(({ host, port }) => ({ host, port }))
   const dht = new HyperDHT({
     host, port: [0, 0], bootstrap: nodes, nodes, firewalled: true,
@@ -347,8 +347,8 @@ async function stockExchange(stream, initiator) {
   assert.equal(Buffer.concat(received).toString(), expected)
 }
 
-test('native initiator connects to a stock firewalled HyperDHT server', { timeout }, async t => {
-  const { dht, seeds } = await stockPeer(t)
+async function stockServer(t, createSeed) {
+  const { dht, seeds } = await stockPeer(t, createSeed)
   const server = dht.createServer({ shareLocalAddress: false })
   const connected = once(server, 'connection')
   await server.listen(HyperDHT.keyPair(Buffer.alloc(32, 41)))
@@ -357,11 +357,11 @@ test('native initiator connects to a stock firewalled HyperDHT server', { timeou
   const [[, , remote]] = await Promise.all([client.line('route'), transfer, client.exit()])
   assert.notEqual(Number(remote), dht.io.clientSocket.address().port)
   await server.close()
-  assert(seeds.some(s => s.trace.some(e => e.command === 1)))
-})
+  if (createSeed === seed) assert(seeds.some(s => s.trace.some(e => e.command === 1)))
+}
 
-test('stock firewalled HyperDHT initiator uses a separate authenticated punch port', { timeout }, async t => {
-  const { dht, seeds } = await stockPeer(t)
+async function stockClient(t, createSeed) {
+  const { dht, seeds } = await stockPeer(t, createSeed)
   const server = start(t, 'serve', seeds[0])
   const [, key] = await server.line('ready')
   const stream = dht.connect(Buffer.from(key, 'hex'), {
@@ -371,5 +371,23 @@ test('stock firewalled HyperDHT initiator uses a separate authenticated punch po
   const transfer = stockExchange(stream, true)
   const [[, , remote]] = await Promise.all([server.line('route'), transfer, server.exit()])
   assert.notEqual(Number(remote), dht.io.clientSocket.address().port)
-  assert(seeds[0].trace.some(e => e.command === 1))
-})
+  if (createSeed === seed) assert(seeds[0].trace.some(e => e.command === 1))
+}
+
+for (const [label, createSeed] of [['JS seed', seed], ['native seed', nativeSeed]]) {
+  test(label + ' rejects unauthorized stream transfer at the receiver', { timeout }, async t => {
+    const s = await createSeed(t)
+    const server = start(t, 'serve', s)
+    await server.line('ready')
+    const client = start(t, 'denied', s)
+    await Promise.all([client.exit(4), server.exit(4)])
+  })
+  for (const variant of ['success', 'wrong echo', 'changed source']) {
+    test(label + ' with JavaScript secure-payload and native responder, ' + variant, { timeout },
+      t => javascriptInitiator(t, variant, createSeed))
+  }
+  test(label + ' with native initiator and stock firewalled HyperDHT server', { timeout },
+    t => stockServer(t, createSeed))
+  test(label + ' with stock firewalled initiator on a separate authenticated punch port', { timeout },
+    t => stockClient(t, createSeed))
+}
