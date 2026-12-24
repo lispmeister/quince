@@ -3,6 +3,7 @@ name: Blood
 on:
   push:
     branches: [blood-rewrite]
+    tags: ["v*"]
   pull_request:
     branches: [blood-rewrite]
 
@@ -88,6 +89,7 @@ jobs:
           blood build quince.main --release -o "$RUNNER_TEMP/quince"
           node interop/app/verify.mjs "$RUNNER_TEMP/quince"
           node interop/app/discover.mjs "$RUNNER_TEMP/quince"
+          node interop/app/service.mjs "$RUNNER_TEMP/quince"
           node interop/agent/verify.mjs "$RUNNER_TEMP/quince"
           interop/mail/run.sh
 
@@ -112,3 +114,16 @@ jobs:
 
       - name: Verify Protomux pairing and encrypted UDX through a blind relay
         run: interop/relay/run.sh
+
+      - name: Package native Quince and verify installation without JavaScript
+        run: |
+          release/package.sh "$RUNNER_TEMP/quince" "$RUNNER_TEMP/native-artifacts" "${{ matrix.platform }}"
+          release/smoke.sh "$RUNNER_TEMP/native-artifacts/quince-${{ matrix.platform }}.tar.gz"
+
+      - name: Retain tested archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quince-${{ matrix.platform }}
+          path: ${{ runner.temp }}/native-artifacts/*
+          compression-level: 0
+          if-no-files-found: error

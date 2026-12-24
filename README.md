@@ -2,6 +2,13 @@
 
 See the [Blood quick start](app/README.md) to build the native executable and exchange signed mail. The [implementation handover](BLOOD-HANDOVER.md) links the interoperability tests and [porting bug log](BUGS-FOUND-DURING-PORTING.log). Use disposable test identities pending independent security review.
 
+Use [account configuration and delivery](app/README.md#run-an-account) for the supervised service. The [native release guide](release/README.md) covers Linux x86-64 and macOS ARM64. For an existing native archive, keep its adjacent `.sha256` file and run the installer with the archive path.
+
+```sh
+./install.sh /path/to/quince-linux-x86_64.tar.gz
+~/.local/bin/quince ./my-account init
+```
+
 ## Original JavaScript application
 
 The remainder of this README documents the reference implementation.

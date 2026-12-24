@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Test only locally built release archives. No download or public bootstrap.
+set -euo pipefail
+export LC_ALL=C
+
+if (( $# != 1 )); then echo "usage: $0 PATH_TO_ARCHIVE" >&2; exit 2; fi
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+archive=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/quince-smoke.XXXXXXXX")
+tmp=$(cd "$tmp" && pwd -P)
+receiver=
+cleanup_smoke() {
+  if [[ -n $receiver ]]; then
+    kill "$receiver" 2>/dev/null || true
+    wait "$receiver" 2>/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup_smoke EXIT
+trap 'exit 130' INT TERM
+cd "$tmp"
+
+# An allowlist makes the absence of a JavaScript runtime testable even when
+# CI installed Node for the separate interoperability suites.
+mkdir home tools
+for tool in bash uname mkdir mktemp cp rm awk shasum tar gzip chmod mv; do
+  ln -s "$(command -v "$tool")" "tools/$tool"
+done
+isolated=(env -i "HOME=$tmp/home" "TMPDIR=$tmp" "PATH=$tmp/tools")
+"${isolated[@]}" bash -c 'for name in node npm bun deno; do if command -v "$name"; then exit 1; fi; done'
+"${isolated[@]}" "$root/install.sh" "$archive"
+bin=$tmp/home/.local/bin/quince
+test -x "$bin"
+tar -xzf "$archive"
+(cd quince && shasum -a 256 -c SHA256SUMS >/dev/null)
+cmp "$bin" quince/bin/quince
+for notice in "$root"/deps/*/LICENSE* "$root"/deps/*/NOTICE*; do
+  if [[ -f $notice ]]; then cmp "$notice" "quince/licenses/${notice#"$root"/}"; fi
+done
+# Corrupt an archive while retaining its original sidecar. Installation must
+# fail without replacing the previously installed binary.
+name=$(basename "$archive")
+cp "$archive" "$name"
+cp "$archive.sha256" "$name.sha256"
+printf 'changed' >> "$name"
+if "${isolated[@]}" "$root/install.sh" "$name" >bad-log 2>&1; then
+  echo 'Installer accepted a changed archive' >&2
+  exit 1
+fi
+grep -q 'archive checksum mismatch' bad-log
+cmp "$bin" quince/bin/quince
+
+alice=$("${isolated[@]}" "$bin" alice init)
+bob=$("${isolated[@]}" "$bin" bob init)
+[[ $alice =~ ^[0-9a-f]{64}$ && $bob =~ ^[0-9a-f]{64}$ && $alice != "$bob" ]]
+[[ $("${isolated[@]}" "$bin" alice init) == "$alice" ]]
+"${isolated[@]}" "$bin" alice allow "$bob"
+"${isolated[@]}" "$bin" bob allow "$alice"
+"${isolated[@]}" "$bin" bob receive 127.0.0.1 0 > port &
+receiver=$!
+for ((i = 0; i < 100; i++)); do
+  if [[ -s port ]]; then break; fi
+  kill -0 "$receiver"
+  sleep 0.05
+done
+read -r port < port
+[[ $port =~ ^[0-9]+$ && $port -gt 0 && $port -le 65535 ]]
+sent=$("${isolated[@]}" "$bin" alice send "$bob" 127.0.0.1 "$port" "Release smoke" "Local test")
+wait "$receiver"
+receiver=
+id=$("${isolated[@]}" "$bin" bob inbox)
+[[ $id =~ ^[0-9a-f]{32}$ && $sent == "sent $id" ]]
+[[ -z $("${isolated[@]}" "$bin" alice queue) ]]
+mime=$("${isolated[@]}" "$bin" bob read "$id")
+[[ $mime == *"X-Quince-Signature: "* && $mime == *"Local test" ]]
+echo "PASS  verified archive, installed without JS, rejected corruption and delivered signed loopback mail"
