@@ -1,0 +1,4 @@
+[submodule "deps/compact-encoding"]
+	path = deps/compact-encoding
+	url = https://github.com/lispmeister/compact-encoding.git
+	branch = blood-port
