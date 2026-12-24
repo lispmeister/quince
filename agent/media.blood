@@ -1,0 +1,98 @@
+namespace quince_agent
+
+priv struct Download {
+    peer: str
+    name: str
+    range: str
+}
+
+@derive(Copy)
+priv struct ByteRange {
+    start: u64
+    size: u64
+}
+
+priv fn byte_range(range: str, length: u64) -> Option<ByteRange> {
+    if range.is_empty() { return .Some(ByteRange { start: 0, size: length }) }
+    if !range.starts_with("bytes=") || length == 0 { return .None }
+    let parts = range[6..].clone().split("-")
+    if parts.len() != 2 { return .None }
+    if parts[0].is_empty() {
+        let .Some(count) = decimal(parts[1]) else { return .None }
+        if count == 0 { return .None }
+        let size = std.num.min(count, length)
+        return .Some(ByteRange { start: length - size, size })
+    }
+    let .Some(start) = decimal(parts[0]) else { return .None }
+    if start >= length { return .None }
+    let end = if parts[1].is_empty() { length - 1 } else {
+        let .Some(last) = decimal(parts[1]) else { return .None }
+        std.num.min(last, length - 1)
+    }
+    if start > end { return .None }
+    .Some(ByteRange { start, size: end - start + 1 })
+}
+
+priv fn media_request(mut state: Session, req: Request) {
+    let path = req.path["/media/".len()..].clone().split("/")
+    if path.len() != 2 || path[0].len() != 64 || !req.query.is_empty() {
+        problem(mut state, 404, "file unavailable")
+        return
+    }
+    state.download = .Some(Download { peer: path[0].clone(), name: path[1].clone(), range: req.range.clone() })
+}
+
+priv fn download_headers(mut state: Session, req: Download, fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    let .Ok(stat) = try fd.fstat() else { problem(mut state, 500, "file unavailable"); return false }
+    let bytes = std.sys.stat_size(stat)
+    if bytes < 0 { problem(mut state, 500, "file unavailable"); return false }
+    let length = bytes.to_u64()
+    let .Some(range) = byte_range(req.range, length) else {
+        state.closing = true
+        state.output.push_str("HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n")
+        state.output.push_str("Content-Range: bytes */$length\r\nContent-Length: 0\r\n\r\n")
+        return false
+    }
+    if range.start > 0 && (try fd.lseek(range.start.to_i64(), std.os.SEEK_SET)).is_err() {
+        problem(mut state, 500, "cannot seek media")
+        return false
+    }
+    if req.range.is_empty() {
+        state.output.push_str("HTTP/1.1 200 OK\r\n")
+    } else {
+        state.output.push_str("HTTP/1.1 206 Partial Content\r\n")
+        state.output.push_str("Content-Range: bytes ${range.start}-${range.start + range.size - 1}/$length\r\n")
+    }
+    state.output.push_str("Connection: close\r\nCache-Control: no-store\r\nAccept-Ranges: bytes\r\n")
+    state.output.push_str("Content-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\n")
+    state.output.push_str("Content-Disposition: attachment\r\nContent-Length: ${range.size}\r\n\r\n")
+    state.remaining = range.size
+    state.closing = true
+    true
+}
+
+// Pin the verified file for this connection. The request names never pass
+// through the path-based filesystem interface. Hold no account lock while
+// writing to a slow client.
+priv fn download_open(mut state: Session, root: str, req: Download) -> Option<std.os.Fd> needs { std.os.Libc } {
+    let opened = quince_store.media_open(root, req.peer, req.name)
+    let .Some(fd) = move opened else { problem(mut state, 404, "file unavailable"); return .None }
+    if !download_headers(mut state, req, fd) {
+        std.os.close_quiet(move fd)
+        return .None
+    }
+    .Some(move fd)
+}
+
+priv fn download_chunk(mut state: Session, file: Option<std.os.Fd>) -> bool needs { std.os.Libc } {
+    if state.remaining == 0 { return false }
+    let .Some(fd) = file else { return false }
+    let count = std.num.min(65536, state.remaining)
+    let .Ok(n) = try state.output.read_from_fd_upto(fd, count) else { return false }
+    state.remaining -= n
+    n != 0
+}
+
+priv fn close_media(move file: Option<std.os.Fd>) needs { std.os.Libc } {
+    if move file is .Some(fd) { std.os.close_quiet(move fd) }
+}

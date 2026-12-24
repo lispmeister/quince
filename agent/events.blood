@@ -8,26 +8,47 @@ priv struct Event {
 
 priv struct Events {
     known: Set<str>
+    transfers: Map<str, str>
     started: bool = false
     sequence: u64 = 0
     history: Vec<Event> = []
 }
 
 priv fn events_new() -> Events {
-    Events { known: Set.new<str>() }
+    Events { known: Set.new<str>(), transfers: Map.new<str, str>() }
 }
 
 priv fn publish(mut events: Events, kind: str, id: str) {
+    publish_json(mut events, kind, "{\"id\":${std.json.encode(id)}}")
+}
+
+priv fn publish_json(mut events: Events, kind: str, payload: str) {
     events.sequence += 1
     let sequence = events.sequence
-    let frame = "id: $sequence\nevent: $kind\ndata: {\"id\":${std.json.encode(id)}}\n\n"
+    let frame = "id: $sequence\nevent: $kind\ndata: $payload\n\n"
     if events.history.len() == 128 { let _ = events.history.try_remove(0) }
     events.history.push(Event { sequence, kind: kind.clone(), frame: move frame })
+}
+
+// Only publish durable snapshots. A gap in the bounded history is
+// recoverable through GET /api/transfers?all=true.
+priv fn refresh_transfers(mut events: Events, root: str) needs { std.os.Libc } {
+    let .Some(entries) = transfer_views(root, true) else { return }
+    let next = Map.new<str, str>()
+    for entry in entries {
+        let data = std.json.encode(entry)
+        if events.started && events.transfers.get_view(entry.id) != .Some(data) {
+            publish_json(mut events, "transfer.updated", data)
+        }
+        next.insert(entry.id.clone(), move data)
+    }
+    events.transfers = move next
 }
 
 // Inbox writers may be separate processes. Diff durable IDs before notifying
 // readers. A transient storage failure must not look like deletion of all mail.
 priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc } {
+    refresh_transfers(mut events, root)
     let .Some(ids) = quince_store.inbox(root) else { return }
     let next = Set.new<str>()
     for id in ids {

@@ -525,3 +525,15 @@ receiving account. A transfer checkpoint could outlast the 200 ms lock
 budget, making an inbox or transfers command report an unreadable identity.
 The same test passed on tmpfs. Raise the bounded wait to two seconds and
 reduce lock hold time during bulk writes. Retest on disk before closure.
+
+2026-12-24 | qui-88lk | M11 storage/grants.blood and local send paths | reproduced during integration
+With an allowed recipient and a valid media file, set the private queue to
+0755 and enqueue with --file. Submission failed and no queued job existed,
+but the sender kept a pending snapshot. SMTP submission could also consume
+its one-shot grant on a temporary queue failure, defeating a retry.
+
+2026-12-24 | qui-88lk | storage/grants.blood, interop/agent/verify.mjs | fixed
+Check the queue and archive under lock before undoing a failed submission.
+With an unsafe queue mode, HTTP returns 500 and cancels the unsent snapshots.
+SMTP returns 451, then accepts the same grant after restoring mode 0700.
+A further submission with that grant receives 550.

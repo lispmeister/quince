@@ -1,0 +1,61 @@
+namespace quince
+
+priv fn file_command(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    if args[0] == "stage" {
+        let .Some(recipient) = quince_store.resolve(root, args[1]) else { return 1 }
+        let sender = std.enc.hex_str(std.crypto.ed25519_public(seed))
+        let .Some(id) = quince_store.stage_smtp(root, sender, recipient, args[2..]) else {
+            std.sys.Stdio.write_err_bytes("Check recipient and media files. Use names inside ROOT/media.\n")?
+            return 1
+        }
+        std.sys.Stdio.write_out("$id\n")?
+        return 0
+    }
+    if args.len() == 3 {
+        return if quince_store.control_transfer(root, args[2], args[1]) { 0 } else { 1 }
+    }
+    let .Some(rows) = quince_agent.transfer_views(root, args.len() == 2) else { return 1 }
+    for row in rows { std.sys.Stdio.write_out("${std.json.encode(row)}\n")? }
+    0
+}
+
+// Keep the existing positional attachment paths as inline MIME. Only the
+// explicit --file selection opts into the out-of-band protocol.
+priv fn cli_draft(root: str, seed: [u8; 32], remote: [u8; 32], id: str, args: [str]) -> Option<str>
+    needs { std.os.Libc, std.sys.Random }
+{
+    let files: Vec<quince_mail.Attachment> = []
+    let selected: Vec<str> = []
+    let size: u64 = 0
+    let at: u64 = 2
+    while at < args.len() {
+        if files.len() + selected.len() >= 32 { return .None }
+        let arg = args[at]
+        at += 1
+        if arg == "--file" {
+            if at >= args.len() { return .None }
+            selected.push(args[at].clone())
+            at += 1
+            continue
+        }
+        let inline = if arg == "--inline" {
+            if at >= args.len() { return .None }
+            at += 1
+            quince_store.inline_media(root, args[at - 1], quince_mail.MAX_MAIL_BYTES - size)
+        } else {
+            if arg.starts_with("--") { return .None }
+            attachment(arg)
+        }
+        let .Some(file) = move inline else { return .None }
+        size += file.data.len()
+        if size > quince_mail.MAX_MAIL_BYTES { return .None }
+        files.push(move file)
+    }
+    let .Some(draft) = quince_mail.compose_as(quince_store.username(root), seed, remote, id, args[0], args[1], files) else {
+        return .None
+    }
+    quince_store.attach_media(root, seed, std.enc.hex_str(remote), id, move draft, selected)
+}

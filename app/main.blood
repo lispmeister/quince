@@ -1,7 +1,7 @@
 namespace quince
 
 priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  configure FILE|- | config | run | bootstrap IP PORT\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT\n  relay-serve IP PORT OWNER_PORT | agent HTTP_PORT POP3_PORT\n")?
+    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  configure FILE|- | config | run | bootstrap IP PORT\n  inbox | read ID | remove ID | queue [--all]\n  transfers [--all] | transfers cancel ID | transfers resume ID\n  stage KEY NAME [NAME ...] (use X-Quince-Stage header for SMTP)\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [OPTIONS] | enqueue KEY SUBJECT BODY [OPTIONS]\n    [PATH ...] [--file NAME] [--inline NAME]  Select NAME inside ROOT/media\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT\n  relay-serve IP PORT OWNER_PORT | agent HTTP_PORT POP3_PORT\n")?
     2
 }
 
@@ -16,7 +16,11 @@ priv fn valid_args(args: [str]) -> bool {
     let n = args.len()
     if n == 0 { return false }
     match args[0] {
-        "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
+        "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" => n == 1,
+        "queue" => n == 1 || (n == 2 && args[1] == "--all"),
+        "stage" => n >= 3 && n <= 34 && (key(args[1]).is_some() || label(args[1])),
+        "transfers" => n == 1 || (n == 2 && args[1] == "--all") ||
+            (n == 3 && (args[1] == "cancel" || args[1] == "resume")),
         "config" | "run" | "--incoming" | "--outgoing" | "--local" | "--transfers" => n == 1,
         "configure" | "read" | "remove" => n == 2,
         "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
@@ -31,8 +35,8 @@ priv fn valid_args(args: [str]) -> bool {
         "fetch" => n == 4 && args[1].len() == 32 && endpoint(args[2], args[3], false).is_some(),
         "punch-receive" | "flush" | "worker" => n == 4 && key(args[1]).is_some() &&
             endpoint(args[2], args[3], false).is_some(),
-        "send" => n >= 6 && n <= 38 && key(args[1]).is_some() && endpoint(args[2], args[3], false).is_some(),
-        "enqueue" => n >= 4 && n <= 36 && (key(args[1]).is_some() || label(args[1])),
+        "send" => n >= 6 && n <= 70 && key(args[1]).is_some() && endpoint(args[2], args[3], false).is_some(),
+        "enqueue" => n >= 4 && n <= 68 && (key(args[1]).is_some() || label(args[1])),
         _ => false
     }
 }
@@ -99,9 +103,16 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         std.sys.Stdio.write_out(mime)?
         return 0
     }
+    if action == "stage" || action == "transfers" { return file_command(root, seed, args)? }
     if action == "queue" {
         let .Ok(jobs) = try quince_store.scheduled(root, std.u64.MAX) else { return 1 }
-        for job in jobs { std.sys.Stdio.write_out("${job.id}\n")? }
+        for job in jobs {
+            if args.len() == 2 {
+                std.sys.Stdio.write_out("${std.json.encode(job)}\n")?
+            } else {
+                std.sys.Stdio.write_out("${job.id}\n")?
+            }
+        }
         return 0
     }
     if action == "agent" {

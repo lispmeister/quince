@@ -1,0 +1,196 @@
+namespace quince_agent
+
+@derive(std.Json)
+pub struct TransferView {
+    pub id: str
+    pub message: str
+    pub sender: str
+    pub recipient: str
+    pub name: str
+    pub total: u64
+    pub verified: u64
+    pub state: str
+    pub path: str
+    pub outgoing: bool
+    pub receipt: bool
+}
+
+// Neither the digest table nor the snapshot location belongs in a client
+// list. A local published path only appears once verification succeeded.
+priv fn transfer_view(entry: quince_store.Transfer) -> TransferView {
+    let file = entry.offer
+    let path = if !entry.outgoing && entry.state == "complete" && !entry.path.is_empty() {
+        "media/${file.sender}/${entry.path}"
+    } else { "" }
+    TransferView {
+        id: file.id.clone(), message: file.message.clone(), sender: file.sender.clone(),
+        recipient: file.recipient.clone(), name: file.name.clone(), total: file.size,
+        verified: entry.verified, state: entry.state.clone(), path: move path,
+        outgoing: entry.outgoing, receipt: entry.receipt
+    }
+}
+
+pub fn transfer_views(root: str, all: bool) -> Option<Vec<TransferView>> needs { std.os.Libc } {
+    let .Some(entries) = quince_store.transfers(root) else { return .None }
+    let views: Vec<TransferView> = []
+    for entry in entries {
+        if all || (entry.state != "complete" && entry.state != "cancelled") {
+            views.push(transfer_view(entry))
+        }
+    }
+    .Some(move views)
+}
+
+priv fn transfer_list(mut state: Session, root: str, query: str) needs { std.os.Libc } {
+    let all = match query {
+        "" | "all=false" => false,
+        "all=true" => true,
+        _ => { problem(mut state, 400, "expected all=true or all=false"); return }
+    }
+    let .Some(entries) = transfer_views(root, all) else {
+        problem(mut state, 500, "transfer list unavailable")
+        return
+    }
+    json(mut state, 200, "{\"transfers\":${std.json.encode(entries)}}")
+}
+
+priv fn transfer_action(mut state: Session, root: str, req: Request)
+    needs { std.os.Libc, std.sys.Random }
+{
+    let path = req.path["/api/transfers/".len()..].clone().split("/")
+    if path.len() == 2 && req.method == "POST" && (path[1] == "resume" || path[1] == "cancel") {
+        if !quince_store.control_transfer(root, path[0], path[1]) {
+            problem(mut state, 422, "cannot change transfer")
+            return
+        }
+    } else if path.len() != 1 || req.method != "GET" {
+        problem(mut state, 404, "not found")
+        return
+    }
+    let .Some(entry) = quince_store.transfer_summary(root, path[0]) else {
+        problem(mut state, 404, "transfer not found")
+        return
+    }
+    json(mut state, 200, std.json.encode(transfer_view(entry)))
+}
+
+@derive(std.Json)
+priv struct StageRequest {
+    to: str
+    files: Vec<str>
+}
+
+priv fn stage_route(mut state: Session, root: str, body: str)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    if !local_fields(body, true) { problem(mut state, 400, "invalid or unsupported stage fields"); return }
+    let .Ok(request) = try std.json.decode<StageRequest>(body) else {
+        problem(mut state, 400, "expected to and files")
+        return
+    }
+    let .Some(to) = resolve_recipient(root, request.to) else { problem(mut state, 422, "invalid recipient"); return }
+    if !quince_store.allowed(root, to) { problem(mut state, 422, "unknown contact"); return }
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
+    let sender = std.enc.hex_str(std.crypto.ed25519_public(seed))
+    let .Some(id) = quince_store.stage_smtp(root, sender, to, request.files) else {
+        problem(mut state, 422, "unable to stage selected media")
+        return
+    }
+    json(mut state, 200, "{\"id\":\"$id\",\"recipient\":\"$to\"}")
+}
+
+// Check unescaped field names before decoding the request. A later hidden
+// duplicate must not change the destination or the set of selected files.
+priv fn local_fields(body: str, stage: bool) -> bool {
+    let .Ok(doc) = try std.json.Doc.parse(body) else { return false }
+    let node = doc.root()
+    if !node.is_object() { return false }
+    let seen = Set.new<str>()
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        if !seen.insert(name.clone()) { return false }
+        if name == "to" { continue }
+        if name == "files" || (!stage && name == "inline") {
+            if !field.value.is_array() || field.value.len() > 32 { return false }
+            continue
+        }
+        if stage { return false }
+        match name {
+            "subject" | "body" => {},
+            "attachments" => {
+                if !field.value.is_array() || field.value.len() > 32 { return false }
+                let items = field.value.elems()
+                while items.next(field.value) is .Some(file) {
+                    if !file.is_object() || file.len() != 2 || file.get("name").is_none() ||
+                       file.get("base64").is_none() { return false }
+                }
+            },
+            _ => return false
+        }
+    }
+    true
+}
+
+// Only the authenticated submission header opts into the SMTP grant.
+// Reject folded values and duplicate directives. Mail without the header
+// keeps its original meaning even if its body quotes a valid media link.
+priv fn smtp_stage(raw: str) -> Option<str> {
+    if raw.starts_with("\r\n") { return .Some("") }
+    let .Ok(end) = try raw.find("\r\n\r\n") else { return .None }
+    if end > 65536 { return .None }
+    let id = ""
+    let staged = false
+    for line in raw[..end].clone().split("\r\n") {
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if staged { return .None }
+            continue
+        }
+        let .Ok(at) = try line.find(":") else { return .None }
+        staged = std.text.eq_ignore_ascii_case(line[..at], "x-quince-stage")
+        if staged {
+            if !id.is_empty() { return .None }
+            id = line[at + 1..].trim()
+            let key: [u8; 16] = [0; 16]
+            if id.len() != 32 || (std.enc.hex_decode(id, mut key) ?? 0) != 16 || std.enc.hex_str(key) != id {
+                return .None
+            }
+        }
+    }
+    .Some(move id)
+}
+
+// Avoid splitting every line of an arbitrarily large body into strings.
+// A grant is never enough to attach a quoted URI or choose another name.
+priv fn smtp_names(raw: str) -> Option<Vec<str>> {
+    let .Ok(end) = try raw.find("\r\n\r\n") else { return .None }
+    if end > 65536 { return .None }
+    let unfolded = raw[..end].clone().replace("\r\n ", " ").replace("\r\n\t", " ")
+    for header in unfolded.split("\r\n") {
+        let .Ok(at) = try header.find(":") else { return .None }
+        let name = std.text.ascii_lower_str(header[..at].clone())
+        let value = std.text.ascii_lower_str(header[at + 1..].trim())
+        if name == "content-type" {
+            let stop = value.find(";") ?? value.len()
+            if value[..stop].trim() != "text/plain" { return .None }
+        }
+        if name == "content-transfer-encoding" && value != "7bit" && value != "8bit" { return .None }
+        if name == "content-disposition" && value != "inline" { return .None }
+    }
+    let prefix = "\r\nquince:/media/"
+    let names: Vec<str> = []
+    let pos = end + 2
+    while pos < raw.len() {
+        let .Ok(found) = try raw.find_from(prefix, pos) else { break }
+        let start = found + prefix.len()
+        let .Ok(stop) = try raw.find_from("\r\n", start) else { return .None }
+        let name = raw[start..stop]
+        if names.len() == 32 || !quince_mail.media_name(name) { return .None }
+        names.push(name.clone())
+        pos = stop
+    }
+    if names.is_empty() { return .None }
+    .Some(move names)
+}

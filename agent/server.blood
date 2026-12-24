@@ -10,6 +10,8 @@ priv struct Session {
     offset: u64 = 0
     closing: bool = false
     active_ms: u64
+    download: Option<Download> = .None
+    remaining: u64 = 0
     event_cursor: u64 = 0
     event_types: Vec<str> = []
     pop: Maildrop
@@ -19,6 +21,7 @@ priv struct Session {
 priv linear struct Connection {
     fd: std.os.Fd
     state: Session
+    file: Option<std.os.Fd>
 }
 
 priv fn accept_one(
@@ -40,7 +43,7 @@ priv fn accept_one(
         protocol, input: std.bytes.Bytes.new(), output: move output,
         active_ms: now, pop: Maildrop {}
     }
-    clients.push_linear(Connection { fd: move fd, state: move state })
+    clients.push_linear(Connection { fd: move fd, state: move state, file: .None })
     true
 }
 
@@ -51,7 +54,7 @@ priv fn transient(err: std.sys.IoError) -> bool {
 // One bounded TCP read and write per turn. Partial writes keep their offset,
 // so an idle or slow event consumer cannot block other sockets.
 priv fn service(
-    fd: std.os.Fd, mut state: Session, root: str, token: str, mut events: Events, now: u64
+    fd: std.os.Fd, file: Option<std.os.Fd>, mut state: Session, root: str, token: str, mut events: Events, now: u64
 ) -> bool needs { std.sys.Net, std.os.Libc, std.sys.Random, std.sys.Clock } {
     let elapsed = now - state.active_ms
     if elapsed > 120000 || (state.protocol == .Http && elapsed > 15000) { return false }
@@ -68,7 +71,7 @@ priv fn service(
         }
         state.offset = 0
         state.output.clear()
-        if state.closing { return false }
+        if state.closing { return download_chunk(mut state, file) }
     }
     if state.protocol == .Pop && std.bytes.find(state.input, 0, state.input.len(), b"\r\n") < state.input.len() {
         handle_pop(mut state, root, token)
@@ -91,6 +94,9 @@ priv fn service(
         .Pop => handle_pop(mut state, root, token),
         .Smtp => handle_smtp(mut state, root, token, mut events)
     }
+    // A large local snapshot can take longer than the HTTP idle limit.
+    // Charge time spent waiting for the client only after its reply exists.
+    if !state.output.is_empty() { state.active_ms = std.sys.Clock.now() / 1000000 }
     true
 }
 
@@ -141,6 +147,7 @@ priv fn run_local(
     }
     let clients = Vec.new_linear<Connection>()
     let next_scan: u64 = 0
+    let next_expiry: u64 = 0
     let status: u8 = 1
     loop {
         if !running() { status = 0; break }
@@ -151,23 +158,33 @@ priv fn run_local(
         if smtp is .Some(fd) {
             if !accept_one(fd, .Smtp, mut clients, now) { break }
         }
+        if now >= next_expiry {
+            quince_store.expire_staged(root)
+            next_expiry = now + 60000
+        }
         if now >= next_scan {
             refresh_events(mut events, root)
             next_scan = now + 100
         }
         for _ in 0..clients.len_linear() {
             let .Some(client) = clients.try_remove(0) else { break }
-            if service(client.fd, mut client.state, root, token, mut events, now) {
-                clients.push_linear(move client)
+            let Connection { fd, state, file } = move client
+            if service(fd, file, mut state, root, token, mut events, now) {
+                let active = if std.mem.replace(mut state.download, .None) is .Some(req) {
+                    close_media(move file)
+                    download_open(mut state, root, req)
+                } else { move file }
+                clients.push_linear(Connection { fd: move fd, state: move state, file: move active })
             } else {
-                let Connection { fd, .. } = move client
+                close_media(move file)
                 std.sys.Net.close_quiet(move fd)
             }
         }
         std.sys.Clock.sleep(std.time.millis(4))
     }
     clients.drain_with { move client =>
-        let Connection { fd, .. } = move client
+        let Connection { fd, file, .. } = move client
+        close_media(move file)
         std.sys.Net.close_quiet(move fd)
     }
     status

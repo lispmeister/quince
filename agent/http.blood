@@ -7,6 +7,7 @@ priv struct Request {
     method: str
     path: str
     query: str = ""
+    range: str = ""
     length: u64 = 0
     authorized: bool = false
     replay: Option<u64> = .None
@@ -50,6 +51,10 @@ priv fn parse_request(headers: str, token: str) -> Option<Request> {
                 length_seen = true
                 let .Some(n) = decimal(value) else { return .None }
                 req.length = n
+            },
+            "range" => {
+                if !req.range.is_empty() || value.is_empty() { return .None }
+                req.range = move value
             },
             "transfer-encoding" => return .None,
             "last-event-id" => req.replay = decimal(value),

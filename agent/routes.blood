@@ -103,13 +103,16 @@ priv struct Send {
     subject: str = ""
     body: str = ""
     attachments: Vec<File> = []
+    files: Vec<str> = []
+    inline: Vec<str> = []
 }
 
 priv fn send(
     mut state: Session, root: str, body: str, mut events: Events
 ) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    if !local_fields(body, false) { problem(mut state, 400, "invalid or unsupported send fields"); return }
     let .Ok(mail) = try std.json.decode<Send>(body) else { problem(mut state, 400, "invalid JSON body"); return }
-    if mail.subject.is_empty() && mail.body.is_empty() && mail.attachments.is_empty() {
+    if mail.subject.is_empty() && mail.body.is_empty() && mail.attachments.is_empty() && mail.files.is_empty() && mail.inline.is_empty() {
         problem(mut state, 400, "message content required")
         return
     }
@@ -120,22 +123,36 @@ priv fn send(
     defer std.mem.volatile_zero(mut seed)
     if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
     let .Some(id) = quince_store.random_id() else { problem(mut state, 500, "no message ID"); return }
-    if mail.attachments.len() > 32 { problem(mut state, 422, "too many attachments"); return }
+    if mail.attachments.len() + mail.files.len() + mail.inline.len() > 32 { problem(mut state, 422, "too many attachments"); return }
     let files: Vec<quince_mail.Attachment> = []
+    let size: u64 = 0
     for file in mail.attachments {
         let .Ok(data) = try std.enc.base64_decode_vec_with(file.base64, .Standard, .Strict) else {
             problem(mut state, 422, "invalid attachment encoding")
             return
         }
+        size += data.len()
         files.push(quince_mail.Attachment { name: file.name.clone(), data: move data })
     }
+    for name in mail.inline {
+        let .Some(file) = quince_store.inline_media(root, name, quince_mail.MAX_MAIL_BYTES - size) else {
+            problem(mut state, 422, "missing, unsafe or oversized inline file")
+            return
+        }
+        size += file.data.len()
+        files.push(move file)
+    }
     let username = quince_store.username(root)
-    let .Some(mime) = quince_mail.compose_as(username, seed, key, id, mail.subject, mail.body, files) else {
+    let .Some(draft) = quince_mail.compose_as(username, seed, key, id, mail.subject, mail.body, files) else {
         problem(mut state, 422, "invalid mail")
         return
     }
+    let .Some(mime) = quince_store.attach_media(root, seed, recipient, id, move draft, mail.files) else {
+        problem(mut state, 422, "missing, unsafe or oversized media selection")
+        return
+    }
     let now = std.time.wall_ns() / 1000000
-    if now < 0 || !quince_store.enqueue(root, recipient, mime, now.to_u64()) {
+    if now < 0 || !quince_store.enqueue_media(root, recipient, mime, now.to_u64(), false) {
         problem(mut state, 500, "could not queue message")
         return
     }
@@ -160,6 +177,14 @@ priv fn route(
         message(mut state, root, req, mut events)
     } else if req.method == "POST" && req.path == "/api/send" {
         send(mut state, root, body, mut events)
+    } else if req.method == "GET" && req.path.starts_with("/media/") {
+        media_request(mut state, req)
+    } else if req.method == "POST" && req.path == "/api/stage" {
+        stage_route(mut state, root, body)
+    } else if req.method == "GET" && req.path == "/api/transfers" {
+        transfer_list(mut state, root, req.query)
+    } else if req.path.starts_with("/api/transfers/") {
+        transfer_action(mut state, root, req)
     } else if req.method == "GET" && req.path == "/api/queue" {
         let .Ok(entries) = try quince_store.scheduled(root, std.u64.MAX) else {
             problem(mut state, 500, "queue unavailable")

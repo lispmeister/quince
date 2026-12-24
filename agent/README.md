@@ -27,12 +27,18 @@ Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are re
 | DELETE /api/inbox/ID | Delete one durable message |
 | POST /api/send | Sign and queue mail to an allowed contact, returning 202 with the ID |
 | GET /api/queue | Pending recipients, IDs, attempt counts and retry times |
+| POST /api/stage | Snapshot `files` for `to` and return a one-use SMTP grant ID |
+| GET /api/transfers | Current transfer summaries. Add `?all=true` to include complete and cancelled transfers |
+| GET /api/transfers/ID | Status of one file |
+| POST /api/transfers/ID/cancel | Cancel a transfer and discard its private staging data |
+| POST /api/transfers/ID/resume | Recheck access and schedule an eligible transfer |
+| GET /media/KEY/NAME | Verified file bytes, including support for a single HTTP byte range |
 | GET /api/events | Persistent text/event-stream connection |
 
 POST a JSON object with `to` and at least one of `subject`, `body` or
-`attachments`. The recipient can be a public key, configured alias or
+`attachments`, `files` or `inline`. The recipient can be a public key, configured alias or
 Quince email address. Permit the recipient first with `quince ROOT allow KEY`.
-Each attachment has a UTF-8 filename and a standard padded base64 string.
+Each entry in `attachments` has a UTF-8 filename and a standard padded base64 string.
 The signed MIME including all transfer encoding must fit 10 MiB. For example
 
 ```json
@@ -43,13 +49,48 @@ The HTTP response confirms durable queuing. Delivery uses the configured
 outgoing worker or the CLI flush command. Retrieve signed MIME including
 attachments with `GET /api/inbox/ID/raw` and parse with a MIME library.
 
-Each SSE frame has a numeric ID, a type and JSON data containing the message
-ID. The service publishes `message.queued` for HTTP and SMTP sends, `message.received`
+Each SSE frame has a numeric ID, a type and JSON data. The service publishes `message.queued` for HTTP and SMTP sends, `message.received`
 for new inbox IDs, and `message.deleted` for removals. A comma-separated
 `types` query parameter filters events. Use the Last-Event-ID header to
 resume within the last 128 events of this process. Refresh the inbox and
 queue after a restart or reconnect hint. The server samples durable inbox
 IDs every 100 ms. Changes that cancel out between scans can be missed.
+
+## Native file transfers
+
+Place ordinary files directly in the account's `media` folder. Choose a
+simple ASCII name made of letters, digits, hyphens, underscores and single
+periods, up to 180 bytes. Start with a letter, digit or underscore. Avoid
+a final period. Subdirectories, linked files and escaped paths are rejected.
+
+Select up to 32 attachments per message. Use `files` to send signed offers
+with a combined maximum of 4 GiB. Transfers use separate encrypted peer
+sessions. A body containing a link by itself stays ordinary text.
+
+```json
+{"to":"bob","subject":"For review","files":["quince:/media/report.pdf","tables.csv"]}
+```
+
+With the CLI use `quince ROOT enqueue bob "For review" "" --file report.pdf --file tables.csv`.
+`quince ROOT queue --all` prints JSON lines with message IDs and delivery
+details. If the recipient lacks QFILE/1, explicitly send a new message
+with `--inline report.pdf` or HTTP `"inline":["report.pdf"]` to include a
+small file in MIME. This reads the current local file. Check its contents
+first. Inline files count toward the 10 MiB message limit.
+
+`quince ROOT transfers` prints JSON lines for current files. Add `--all`
+to include finished transfers. The HTTP list returns the same objects
+in a `transfers` array. Use the transfer `id` with `transfers cancel ID`
+or `transfers resume ID`. Cancellation is final. A blocked transfer needs
+the applicable peer permission restored before it can resume.
+
+The SSE type `transfer.updated` reports a file's `id`, associated `message`,
+`sender`, `recipient`, `name`, `outgoing`, `state`, `verified` bytes, `total`
+bytes and `receipt` flag. For completed incoming transfers `path` is relative
+to the account. Prepend `/` and use the authenticated GET endpoint to
+retrieve its bytes. Always use the returned name because a collision
+can change the published path. Refresh `GET /api/transfers?all=true` after
+a reconnect hint or service restart.
 
 ## SMTP submission
 
@@ -71,6 +112,25 @@ the envelope, From, To, Message-ID and signature from trusted account data
 and strips other routing headers. See [MIME submission](../mail/README.md)
 for retained fields. A final 250 reports a durable queue ID. Storage
 failure returns 451, and a revoked contact cannot queue a message.
+
+To attach files outside MIME, run `quince ROOT stage bob report.pdf`
+or POST `{"to":"bob","files":["report.pdf"]}` to `/api/stage`. The stage
+command prints a one-use ID, also returned as `id` by HTTP. Set the custom
+header and include each selected URI on its own unquoted line, in the
+same order as staging. Use plain text with 7bit or 8bit transfer encoding.
+
+```text
+Subject: For review
+X-Quince-Stage: REPLACE_WITH_STAGE_ID
+
+Please review the report.
+quince:/media/report.pdf
+```
+
+The grant expires after 24 hours and applies only to the staged recipient
+key and snapshots. The local service strips the header before delivery.
+The grant ID becomes the message ID. A wrong recipient, missing reference,
+expired grant or replay gets a 550 response.
 
 ## POP3
 

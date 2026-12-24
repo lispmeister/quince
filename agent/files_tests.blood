@@ -1,0 +1,55 @@
+namespace quince_agent
+
+test "M11 file selection is explicit, canonical and restricted to one name" {
+    assert quince_store.media_selection("report.pdf").get()? == "report.pdf"
+    assert quince_store.media_selection("quince:/media/report.pdf").get()? == "report.pdf"
+    for input in ["", "-x", ".", "..", ".env", "dir/name", "dir\\name", "a..b", "a?b", "a#b", "%2e%2e",
+        "/etc/file", "file:///tmp/x", "quince:/media/", "quince:/media/../name", "quince:/media/name%20x"] {
+        assert quince_store.media_selection(input).is_none()
+    }
+    assert local_fields("{\"to\":\"bob\",\"files\":[\"report.pdf\"]}", true)
+    assert !local_fields("{\"to\":\"bob\",\"files\":[],\"body\":\"hello\"}", true)
+    assert !local_fields("{\"to\":\"bob\",\"to\":\"alice\"}", false)
+    assert !local_fields("{\"to\":\"bob\",\"files\":[],\"f\\u0069les\":[]}", false)
+    assert !local_fields("{\"attachments\":[{\"name\":\"a\",\"base64\":\"\",\"path\":\"b\"}]}", false)
+    assert !local_fields("{\"to\":\"bob\",\"file\":\"report.pdf\"}", false)
+}
+
+test "M11 SMTP requires a single explicit grant and exact unquoted URI lines" {
+    let grant = "0123456789abcdef0123456789abcdef"
+    let header = "Subject: Grant\r\nx-Quince-stage: $grant"
+    let body = "quince:/media/report.pdf\r\nquince:/media/second.bin\r\n"
+    assert smtp_stage("Subject: normal\r\n\r\n$body").get()? == ""
+    assert smtp_stage("\r\n$header\r\n\r\n$body").get()? == ""
+    let raw = "$header\r\n\r\n$body"
+    assert smtp_stage(raw).get()? == grant
+    let names = smtp_names(raw).get()?
+    assert names.len() == 2 && names[0] == "report.pdf" && names[1] == "second.bin"
+    assert smtp_stage("$header\r\n$header\r\n\r\n$body").is_none()
+    assert smtp_stage("$header\r\n folded\r\n\r\n$body").is_none()
+    assert smtp_stage("X-Quince-Stage: ../x\r\n\r\n$body").is_none()
+    for prefix in ["> ", " ", "quoted ", ">>"] {
+        assert smtp_names("$header\r\n\r\n${prefix}quince:/media/report.pdf\r\n").is_none()
+    }
+    assert smtp_names("$header\r\n\r\nquince:/media/../../a\r\n").is_none()
+    assert smtp_names("$header\r\nContent-Type: message/rfc822\r\n\r\n$body").is_none()
+    assert smtp_names("$header\r\nContent-Transfer-Encoding: base64\r\n\r\n$body").is_none()
+    assert smtp_names("$header\r\nContent-Type: text/plain;\r\n charset=utf-8\r\n\r\n$body").is_some()
+}
+
+test "M11 media HTTP supports bounded single ranges and rejects ambiguous framing" {
+    let first = byte_range("bytes=2-3", 10).get()?
+    assert first.start == 2 && first.size == 2
+    let last = byte_range("bytes=-3", 10).get()?
+    assert last.start == 7 && last.size == 3
+    assert byte_range("bytes=1-", 10).get()?.size == 9
+    assert byte_range("bytes=2-18446744073709551615", 10).get()?.size == 8
+    assert byte_range("", 0).get()?.size == 0
+    assert byte_range("bytes=0-", 0).is_none()
+    for bad in ["bytes=0-1,4-7", "bytes=-0", "bytes=3-2", "bytes=10-", "bytes=-", "bytes=1", "lines=0-1"] {
+        assert byte_range(bad, 10).is_none()
+    }
+    let req = "GET /media/x/y HTTP/1.1\r\nRange: bytes=0-1"
+    assert parse_request(req, "t").get()?.range == "bytes=0-1"
+    assert parse_request("$req\r\nrange: bytes=1-", "t").is_none()
+}
