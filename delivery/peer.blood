@@ -12,13 +12,13 @@ priv struct Update {
     receipt: str = ""
 }
 
-priv fn encode_update(root: str, move request: Option<quince_store.Introduction>, receipt: str)
-    -> std.bytes.Bytes needs { std.os.Libc }
+priv fn encode_update(status: str, move request: Option<quince_store.Introduction>, receipt: str)
+    -> std.bytes.Bytes
 {
     let out = std.bytes.Bytes.new()
     out.push_str(PEER_HEADER)
     out.push_str(std.json.encode(Update {
-        status: quince_store.local_status(root), capabilities: quince_store.capabilities(),
+        status: status.clone(), capabilities: quince_store.capabilities(),
         request: move request, receipt: receipt.clone()
     }))
     move out
@@ -48,8 +48,8 @@ priv fn peer_request(mut client: hyperdht.DirectClient, root: str, first: [u8], 
         id = request.id.clone()
     }
     if !quince_store.note_contact(root, key, update.status, .Some(move update.capabilities)) { return false }
-    let out = encode_update(root, .None, id)
-    if !quince_store.allowed(root, key) { return false }
+    let .Some(status) = quince_store.announcement(root, key) else { return false }
+    let out = encode_update(status, .None, id)
     finish(mut client, mut out, true, deadline)?
 }
 
@@ -71,12 +71,14 @@ pub fn update_peer(mut client: hyperdht.DirectClient, root: str, request: Option
     if request is .Some(invite) {
         if !quince_store.allowed(root, invite.peer) { return false }
     }
-    out = encode_update(root, request.clone(), "")
+    let .Some(status) = quince_store.announcement(root, key) else { return false }
+    out = encode_update(status, request.clone(), "")
     let reply = exchange(mut client, mut out, deadline)?
     if reply.len() != 1 { return false }
     let .Some(update) = decode_update(reply[0]) else { return false }
     if update.request.is_some() || update.receipt != id ||
         !quince_store.note_contact(root, key, update.status, .Some(move update.capabilities)) { return false }
+    if status == "off" { quince_store.confirm_withdrawal(root, key) }
     if !id.is_empty() && !quince_store.delivered_introduction(root, id) { return false }
     let _ = finish(mut client, mut out, true, deadline) ?? false
     true

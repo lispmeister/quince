@@ -66,6 +66,15 @@ priv fn file_close(mut socket: hyperdht.DirectClient, bytes: [u8], accepted: boo
     accepted
 }
 
+// Only authenticated exchanges that made progress or acknowledged a
+// receipt count as contact. Do this once per session, never per chunk.
+priv fn file_success(mut socket: hyperdht.DirectClient, root: str, bytes: [u8], deadline: u64)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock }
+{
+    let _ = quince_store.note_contact(root, std.enc.hex_str(socket.remote_key), "", .None)
+    file_close(mut socket, bytes, true, deadline)
+}
+
 priv fn file_denied(mut socket: hyperdht.DirectClient, deadline: u64)
     -> bool needs { std.sys.Net, std.sys.Clock }
 {
@@ -97,7 +106,7 @@ pub fn serve_file(mut socket: hyperdht.DirectClient, root: str, first: [u8], dea
     // Replayed receipts need no snapshot and may follow its removal.
     if op == FILE_RECEIPT {
         if !quince_store.receipt(root, id, peer) { return file_denied(mut socket, deadline_ns) }
-        return file_close(mut socket, first, true, deadline_ns)
+        return file_success(mut socket, root, first, deadline_ns)
     }
     let .Ok(lease) = try quince_store.file_sender(root, id) else {
         return file_close(mut socket, FILE_YIELD, false, deadline_ns)
@@ -125,13 +134,13 @@ pub fn serve_file(mut socket: hyperdht.DirectClient, root: str, first: [u8], dea
         let out = file_command(id, op)
         if op == FILE_RECEIPT {
             if !quince_store.receipt(root, id, peer) { return file_denied(mut socket, deadline_ns) }
-            return file_close(mut socket, out, true, deadline_ns)
+            return file_success(mut socket, root, out, deadline_ns)
         }
         if count is .Some(n) {
             // Yield between durable requests even when a peer could keep
             // the connection busy well past the normal mail deadline.
             if previous.is_some() && std.sys.Clock.now() >= yield_at {
-                return file_close(mut socket, FILE_YIELD, true, deadline_ns)
+                return file_success(mut socket, root, FILE_YIELD, deadline_ns)
             }
             let .Some(chunk) = quince_store.read_chunk(root, id, peer, op) else {
                 if quince_store.allowed(root, peer) { let _ = quince_store.transfer_state(root, id, "failed") }
@@ -245,7 +254,10 @@ pub fn pull_file(mut socket: hyperdht.DirectClient, root: str, id: str, deadline
                 }
                 progress = true
             },
-            .Yielded => return file_close(mut socket, [], progress, deadline_ns),
+            .Yielded => {
+                if progress { return file_success(mut socket, root, [], deadline_ns) }
+                return file_close(mut socket, [], false, deadline_ns)
+            },
             .Denied => return file_failure(mut socket, root, id, peer, deadline_ns, true),
             .Invalid => return file_close(mut socket, [], false, deadline_ns)
         }
@@ -267,6 +279,6 @@ pub fn pull_file(mut socket: hyperdht.DirectClient, root: str, id: str, deadline
     if !quince_store.allowed(root, peer) { return false }
     let reply = file_request(mut socket, id, FILE_RECEIPT, 0, deadline_ns)?
     if !(reply is .Accepted(_)) { return file_close(mut socket, [], false, deadline_ns) }
-    let ok = quince_store.receipt(root, id, peer)
-    file_close(mut socket, [], ok, deadline_ns)
+    if !quince_store.receipt(root, id, peer) { return file_close(mut socket, [], false, deadline_ns) }
+    file_success(mut socket, root, [], deadline_ns)
 }

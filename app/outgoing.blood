@@ -43,6 +43,7 @@ priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
     let unsupported = false
     let delivered = transmit(root, seed, remote, peer, mime, mut unsupported) ?? false
     if delivered {
+        let _ = quince_store.note_contact(root, std.enc.hex_str(remote), "", .None)
         if !quince_store.sent(root, id) { return 1 }
         std.sys.Stdio.write_out("sent $id\n")?
         return 0

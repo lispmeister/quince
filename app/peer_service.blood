@@ -1,16 +1,27 @@
 namespace quince
 
+@derive(Copy)
+priv enum Notification { Sent, Contended, Failed }
+
 priv fn notify_peer(root: str, cfg: Settings, seed: [u8; 32], peer: str, request: Option<quince_store.Introduction>)
-    -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    -> Notification needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
-    let .Some(remote) = key(peer) else { return false }
-    if !quince_store.allowed(root, peer) { return false }
-    let session = quince_store.destination_lock(root, remote)?
+    let .Some(remote) = key(peer) else { return .Failed }
+    if !quince_store.allowed(root, peer) { return .Failed }
+    let session = quince_store.destination_lock(root, remote) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN { return .Contended }
+            return .Failed
+        }
+    }
     defer std.os.close_quiet(move session)
     let client = connect_by_key(cfg, seed, remote)?
     defer hyperdht.direct_close(move client)
-    quince_delivery.update_peer(mut client, root, request, std.sys.Clock.now() + 6000000000)?
+    if quince_delivery.update_peer(mut client, root, request, std.sys.Clock.now() + 6000000000)? {
+        return .Sent
+    }
+    .Failed
 }
 
 // No periodic advertisements until the user selects a presence. Use a
@@ -19,12 +30,16 @@ priv fn peer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
     needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     let last = "off"
-    let refresh: u64 = 0
+    let refresh = Map.new<str, u64>()
     let retry = Map.new<str, u64>()
     while parent_running() {
         std.sys.Clock.sleep(std.time.millis(500))
         let now = std.sys.Clock.now()
         let status = quince_store.local_status(root)
+        if status != last {
+            refresh = Map.new<str, u64>()
+            last = status.clone()
+        }
         let updated = Set.new<str>()
         // A rejected or expired invitation must not starve another
         // introduction for the same recipient or suppress status updates.
@@ -38,21 +53,38 @@ priv fn peer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
                     continue
                 }
                 if !updated.insert(item.target.clone()) { continue }
-                if !(notify_peer(root, cfg, seed, item.target, .Some(item.clone())) ?? false) {
-                    later.insert(item.id.clone(), std.sys.Clock.now() + 30000000000)
+                let outcome = notify_peer(root, cfg, seed, item.target, .Some(item.clone())) ?? Notification.Failed
+                match outcome {
+                    .Sent => { refresh.insert(item.target.clone(), std.sys.Clock.now() + 30000000000) },
+                    .Contended => {},
+                    .Failed => { later.insert(item.id.clone(), std.sys.Clock.now() + 30000000000) }
                 }
             }
             retry = move later
         }
-        if status == last && (last == "off" || now < refresh) { continue }
-        let .Some(contacts) = quince_store.contacts(root) else { continue }
+        // Retry a busy local destination on the next poll. No route was
+        // tried, so no peer should lose a change or an invitation to local
+        // mail traffic. Only an acknowledged withdrawal clears its marker.
+        let targets = if status == "off" {
+            quince_store.pending_withdrawals(root)
+        } else { quince_store.contacts(root) }
+        let .Some(contacts) = move targets else { continue }
+        let next = Map.new<str, u64>()
         for peer in contacts {
             if !parent_running() { return 0 }
+            let due = refresh.get_cloned(peer).unwrap_or(0)
+            if now < due {
+                next.insert(peer.clone(), due)
+                continue
+            }
             if updated.contains(peer) { continue }
-            let _ = notify_peer(root, cfg, seed, peer, .None) ?? false
+            let outcome = notify_peer(root, cfg, seed, peer, .None) ?? Notification.Failed
+            match outcome {
+                .Contended => {},
+                .Sent | .Failed => { next.insert(peer.clone(), std.sys.Clock.now() + 30000000000) }
+            }
         }
-        last = move status
-        refresh = std.sys.Clock.now() + 30000000000
+        refresh = move next
     }
     0
 }

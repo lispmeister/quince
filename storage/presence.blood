@@ -32,6 +32,10 @@ pub fn valid_status(status: str) -> bool {
 pub fn local_status(root: str) -> str needs { std.os.Libc } {
     let .Ok(base) = try locked(root) else { return "off" }
     defer std.os.DirFd.close_quiet(move base)
+    status_locked(base)
+}
+
+priv fn status_locked(base: std.os.DirFd) -> str needs { std.os.Libc } {
     let .Ok(raw) = try load(base, "status", 16) else { return "off" }
     let .Ok(status) = try raw.to_str() else { return "off" }
     if valid_status(status) { move status } else { "off" }
@@ -58,6 +62,57 @@ priv fn current_presence(dir: std.os.DirFd, key: str) -> Presence needs { std.os
 // user status. Discovery, attempted connections and keepalives prove neither.
 priv fn recent(time: u64, now: u64) -> bool {
     time != 0 && now >= time && now - time < 90000
+}
+
+// Record the recipient before transmitting an enabled status, including
+// replies to another peer's update. A lost response or process death can
+// then leave a redundant withdrawal, but cannot lose a necessary one.
+pub fn announcement(root: str, key: str) -> Option<str> needs { std.os.Libc, std.sys.Random } {
+    let .Some(peer) = canonical_key(key) else { return .None }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, peer) { return .None }
+    let status = status_locked(base)
+    if status != "off" {
+        let .Ok(dir) = try folder(base, "presence-out") else { return .None }
+        defer std.os.DirFd.close_quiet(move dir)
+        if (try persist(dir, peer, [], true)).is_err() { return .None }
+    }
+    .Some(move status)
+}
+
+// A fresh account with presence off never dials to advertise this fact.
+// The marker's modification time tracks the last possible disclosure.
+// Once the peer would have expired it, stop attempting withdrawal.
+pub fn pending_withdrawals(root: str) -> Option<Vec<str>> needs { std.os.Libc, std.sys.Clock } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    if status_locked(base) != "off" { return .None }
+    let .Ok(keys) = try marker_keys(base, "presence-out") else { return .None }
+    let .Ok(dir) = try folder(base, "presence-out") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let now = presence_ms()
+    let pending: Vec<str> = []
+    for key in keys {
+        let .Ok(st) = try dir.fstatat(key, std.os.AT_SYMLINK_NOFOLLOW) else { return .None }
+        let time = std.sys.stat_mtime(st)
+        let ms = time.sec.to_u64().saturating_mul(1000).saturating_add(time.nsec.to_u64() / 1000000)
+        if granted_locked(base, key) && recent(ms, now) { pending.push(key.clone()) }
+        else { unlink_quiet(dir, key) }
+    }
+    .Some(move pending)
+}
+
+pub fn confirm_withdrawal(root: str, key: str) needs { std.os.Libc } {
+    let .Some(peer) = canonical_key(key) else { return }
+    let .Ok(base) = try locked(root) else { return }
+    defer std.os.DirFd.close_quiet(move base)
+    if status_locked(base) != "off" { return }
+    let .Ok(dir) = try folder(base, "presence-out") else { return }
+    defer std.os.DirFd.close_quiet(move dir)
+    if exists(dir, peer) != .Some(true) || (try dir.unlink_at(peer, 0)).is_err() { return }
+    // A replay after a failed sync is harmless.
+    if (try dir.sync()).is_err() { return }
 }
 
 priv fn expire_presence(move record: Presence, now: u64) -> Presence {

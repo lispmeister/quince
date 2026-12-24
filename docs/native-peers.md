@@ -77,14 +77,18 @@ Use the bearer credential from `quince ROOT token` on loopback. Send JSON for re
 by default. Use `quince ROOT presence available`, `busy`, `away` or `off`
 to change it. With a configured route, the service sends a change and
 refreshes an enabled status about every 30 seconds. Turning it off sends
-a final update. A peer can still observe sessions where you exchange mail,
-files or introductions. Only allowed peers receive status or capabilities.
+a final update to allowed peers who may still see a recent status. If a
+mail or file session is using the connection, the worker retries after it
+is free. Unacknowledged withdrawals survive restart until the 90-second
+status lifetime ends. A peer can still observe sessions where you exchange
+mail, files or introductions. Only allowed peers receive status or capabilities.
 
 Authenticated HTTP clients use `GET /api/presence` or
 `POST /api/presence` with a body such as `{"status":"busy"}`. Inspect
 `presence` in the peer record. `lastContact` and `updated` are local Unix
-timestamps in milliseconds. Zero means no observation. A recent exchange
-sets `reachable` to true. False means reachability is unknown. An observed
+timestamps in milliseconds. Zero means no observation. A successful manual
+or automatic mail or file session refreshes `lastContact` and sets
+`reachable` to true. False means reachability is unknown. An observed
 status expires to `unknown` after 90 seconds, even if newer mail arrived.
 The last advertised `capabilities` describe supported message types
 (`*` allows custom types), file protocol versions, chunk size and byte

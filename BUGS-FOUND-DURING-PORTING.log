@@ -702,3 +702,23 @@ directories during removal. The test process then waited for timeout.
 2026-12-24 | qui-s7r6 | interop/agent/search.mjs | resolved
 Stop the current agents before removing the review accounts, including
 the one started after registering cleanup. All nine agent checks passed.
+
+2026-12-24 | qui-ciy9 | 0548373 app/peer_service.blood | observed
+With two private accounts, announce busy and wait for the other account
+to see it. Hold the destination lock as a normal file or mail session
+would, set presence off, release and restart. The other account kept
+showing busy. The worker remembered a failed update as successful. The
+same local contention could delay a short-lived introduction by 30 s.
+
+2026-12-24 | qui-ciy9 | 0548373 app/outgoing.blood and delivery/files.blood | observed
+After a successful manual send with --file and a manual fetch, the sender
+still showed lastContact zero. The recipient still showed the timestamp
+of the original mail. Both missed the authenticated file session.
+
+2026-12-24 | qui-ciy9 | storage/presence.blood, app and delivery | resolved
+Remember recent active announcements privately per allowed key before
+transmitting. Retry contended notifications on the next poll. Stop
+withdrawing on acknowledgement, revocation or expiry. Manual delivery
+and successful file sessions now record contact independently of user
+status. interop/app/peering.py covers quiet defaults, lock contention,
+restart, expiry, short-lived introductions and both contact timestamps.
