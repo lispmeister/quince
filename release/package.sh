@@ -41,9 +41,13 @@ mkdir -p "$tree/bin" "$tree/licenses/blood"
 cp "$binary" "$tree/bin/quince"
 cd "$root"
 cp LICENSE "$tree/"
-for name in app storage agent; do
+revision=$(git rev-parse --verify HEAD)
+source_url="https://github.com/lispmeister/quince/blob/$revision"
+for name in app storage agent mail; do
   mkdir "$tree/$name"
-  cp "$name/README.md" "$tree/$name/"
+  # Keep the user guides local. Development references live at the tested commit.
+  sed -E "s@]\\(\\.\\./(interop|src|\\.github)/@]($source_url/\\1/@g" \
+    "$name/README.md" > "$tree/$name/README.md"
 done
 for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
   cp "$tools/$name" "$tree/licenses/blood/"
@@ -51,7 +55,6 @@ done
 cp release/USAGE.md "$tree/README.md"
 
 sha256_file() { shasum -a 256 < "$1" | awk '{ print $1 }'; }
-revision=$(git rev-parse --verify HEAD)
 state=clean
 if ! git diff --quiet HEAD -- || [[ -n $(git ls-files --others --exclude-standard) ]]; then state=modified; fi
 binary_digest=$(sha256_file "$tree/bin/quince")

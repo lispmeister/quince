@@ -194,3 +194,10 @@ The seed now matches the outstanding transaction, caller, target, command
 and registered host. The provisional reply port expires in four seconds.
 Setup requests still go only to the signed registration. Both JS roles,
 wrong echoes and changed-source rejection passed through both seed types.
+
+2026-12-24 | qui-oiv8 | release/package.sh | corrected in release packaging
+Extract the native archive built at fc37c00 and follow the agent guide's
+mail link or the CLI guide's development references. Their targets were
+outside the archive. The package now includes the mail guide and resolves
+development links against the exact Git revision. The installer smoke test
+also checks the local links in all five guides.

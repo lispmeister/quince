@@ -38,6 +38,18 @@ test -x "$bin"
 tar -xzf "$archive"
 (cd quince && shasum -a 256 -c SHA256SUMS >/dev/null)
 cmp "$bin" quince/bin/quince
+for guide in quince/README.md quince/{agent,app,mail,storage}/README.md; do
+  test -s "$guide"
+  # Check the local file target of every Markdown link in the user guides.
+  while IFS= read -r link; do
+    target=${link:2}
+    target=${target%\)}
+    case "$target" in
+      https://*|'#'*) continue ;;
+    esac
+    test -f "${guide%/*}/${target%%#*}" || { echo "Broken link in $guide: $target" >&2; exit 1; }
+  done < <(grep -Eo '][(][^)]+[)]' "$guide")
+done
 for notice in "$root"/deps/*/LICENSE* "$root"/deps/*/NOTICE*; do
   if [[ -f $notice ]]; then cmp "$notice" "quince/licenses/${notice#"$root"/}"; fi
 done

@@ -2,6 +2,10 @@
 
 **24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
+Build the [native application](app/README.md), [run two accounts with a private bootstrap node](app/README.md#host-a-private-bootstrap-node) or [install a tested archive](release/README.md). The executable supplies the account service, private discovery node and relay. JavaScript and C peers are retained for development and interoperability checks.
+
+### Plan 001 milestones
+
 **M1 accepted.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
 
 **M2 accepted.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI.
@@ -53,7 +57,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-0bm6
+tk show qui-oiv8
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -72,6 +76,7 @@ blood check
 blood lint
 interop/compact-encoding/runner/run.sh
 npm ci --ignore-scripts --no-audit --no-fund
+interop/utilities/run.sh
 interop/crypto/run.sh
 interop/noise/run.sh
 interop/udx/run.sh
@@ -81,7 +86,11 @@ interop/mail/run.sh
 blood build quince.main --release -o /tmp/quince
 node interop/app/verify.mjs /tmp/quince
 node interop/app/discover.mjs /tmp/quince
+node interop/app/service.mjs /tmp/quince
 node interop/agent/verify.mjs /tmp/quince
+out=$(mktemp -d)
+release/package.sh /tmp/quince "$out"
+release/smoke.sh "$out"/quince-*.tar.gz
 ```
 
 On a Linux host with the required namespace support, run the signed mail test across both gateways.
@@ -91,7 +100,22 @@ blood build nat_peer.main -o /tmp/nat-peer
 interop/nat/run.sh /tmp/nat-peer /tmp/quince
 ```
 
-### Native verification on 24 December 2026
+### Integrated application and networking
+
+The [Linux x86-64 and macOS ARM64 workflow](https://github.com/lispmeister/quince/actions/runs/51583337890) passed at `fc37c00` with Blood 0.0.22. A fresh recursive Linux checkout verified the ten pinned forks, passed 248 tests on each engine, returned clean check and lint results and passed all eight interoperability runners. The installed binary exchanged signed mail directly and by key with JavaScript absent from PATH. The hosted Linux runner skipped the namespace lab. All five scenarios passed locally in isolated namespaces. The original application passed 429 reference tests under Node 26.15.1.
+
+| Area | How to verify it |
+|---|---|
+| Keys and encoding | [Utility checks](interop/utilities/verify.mjs) exercise z-base-32, bitfields, network addresses and NAT sampling against the locked references. |
+| UDX | [Shared socket tests](interop/udx/README.md) transfer simultaneous streams under packet loss, delay changes, an MTU ceiling and address migration. |
+| Peer discovery | [Maintained registrations](interop/dht/README.md#maintained-registrations) cover renewal, withdrawal, stale routes and encrypted hole punching. Stock firewalled HyperDHT clients and servers run through both JS and Blood seed nodes. |
+| Delivery by key | [Supervised accounts](interop/app/service.mjs) check offline defaults, alias resolution, SMTP submission, signed attachments, retries, revocation and discovery without JavaScript infrastructure. |
+| NAT and relay | [Five gateway scenarios](interop/nat/README.md) check direct delivery, automatic fallback and successive messages in opposite directions through both native and JS blind relays. |
+| Distribution | [Release checks](.tickets/qui-oiv8.md) record Linux x86-64 and macOS ARM64 builds. The [installer test](release/smoke.sh) checks archive integrity, a corrupt update, identity persistence and direct and key-based delivery without JavaScript in PATH. |
+
+The network stack uses IPv4. The supervised receiver handles one incoming stream at a time. The native relay handles one pair at a time and resets its state between pairs. A private seed keeps signed registrations in memory and expires them after 20 minutes without refresh. Network delivery defaults to off. Public DHT participation requires explicit opt-in and has no live-network verification. Keep account data private and use disposable keys pending independent security review.
+
+### Earlier milestone verification on 24 December 2026
 
 [Linux x86-64 and macOS ARM64 CI](https://github.com/lispmeister/quince/actions/runs/51573582646) passed at `931dbb3` with the latest stable Blood 0.0.22. The hosted Linux runner lacked the capabilities for the optional namespace lab. The [local lab](interop/nat/README.md) verified that path. The [porting log](BUGS-FOUND-DURING-PORTING.log) records the macOS UDP timing failure and its resolution.
 
@@ -103,8 +127,6 @@ The clean recursive checkout of `5d4db0c` built Quince in release mode with Bloo
 | Durability | 109 [filesystem and process checks](interop/store/verify.mjs), including concurrent delivery, restart and retry |
 | Native mail | Five [CLI cases](interop/app/verify.mjs) and two [discovery cases](interop/app/discover.mjs) with an isolated JS bootstrap node |
 | Agent | [Authenticated loopback session](interop/agent/verify.mjs) with HTTP, SSE, POP3 and mailbox changes from independent processes |
-
-The native listener handles one connection at a time. Discovery uses explicit IPv4 seeds. A signed registration lasts until replacement or expiry at the seed. The NAT case uses stable mappings. Relay ports and a fresh pairing token are configured by the peers. The live relay service currently requires Blood peers for its socket handoff and inner IK exchange. Public-network churn, arbitrary NAT behavior and production readiness remain unverified.
 
 ### Earlier Linux checkpoints
 
