@@ -1,0 +1,99 @@
+namespace noise_session
+
+// Test-only subprocess protocol. The outer four-byte length never travels on
+// the peer connection. Each invocation generates its own disposable identity.
+priv fn put(data: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_le(data.len().to_u32())
+    packet.push_bytes(data)
+    std.sys.Stdio.write_out(packet)?
+    packet.zeroize()
+}
+
+priv fn read_n(n: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < n {
+        let count = n - data.len()
+        if std.sys.Stdio.read_in_max(mut data, count)? == 0 { return .None }
+    }
+    .Some(move data)
+}
+
+priv fn get() -> Option<std.bytes.Bytes> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(header) = read_n(4)? else { return .None }
+    let n = std.bytes.load_u32_le(header, 0).to_u64()
+    if n > 1024 * 1024 { return .None }
+    read_n(n)?
+}
+
+priv fn transmit(mut session: hyperdht.Noise, id: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let payload = hyperdht.NoisePayload.new(0, 1)
+    payload.udx = .Some(hyperdht.UdxInfo { version: 1, reusable_socket: true, id, seq: 4 })
+    payload.secret_stream = .Some(hyperdht.SecretStreamInfo { version: 1 })
+    let .Some(message) = session.send(payload) else { return false }
+    put(message)?
+    true
+}
+
+priv fn accept_flight(mut session: hyperdht.Noise, expected: u64) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(message) = get()? else { return false }
+    let .Some(payload) = session.recv(message) else { return false }
+    let .Some(info) = payload.udx else { return false }
+    let .Some(stream) = payload.secret_stream else { return false }
+    payload.error == 0 && payload.firewall == 1 && stream.version == 1
+        && info.id == expected && info.seq == 4 && info.reusable_socket
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    if args.len() != 1 || (args[0] != "initiator" && args[0] != "responder") { return 2 }
+    let initiator = args[0] == "initiator"
+    let seed = std.crypto.ed25519_keygen()?
+    defer std.mem.volatile_zero(mut seed)
+    put(std.crypto.ed25519_public(seed))?
+    let known: Option<[u8; 32]> = .None
+    if initiator {
+        let .Some(remote) = get()? else { return 1 }
+        if remote.len() != 32 { return 1 }
+        let peer: [u8; 32] = [0; 32]
+        let _ = std.slice.copy_bytes(mut peer, remote)
+        known = .Some(peer)
+    }
+    let session = hyperdht.Noise.start(seed, known)?
+    defer hyperdht.Noise.wipe(move session)
+    if initiator {
+        if !transmit(mut session, 1001)? || !accept_flight(mut session, 1002)? { return 1 }
+    } else {
+        if !accept_flight(mut session, 1001)? || !transmit(mut session, 1002)? { return 1 }
+    }
+    let .Some(peer) = session.peer() else { return 1 }
+    let tx: [u8; 32] = [0; 32]
+    let rx: [u8; 32] = [0; 32]
+    let secret: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut tx)
+    defer std.mem.volatile_zero(mut rx)
+    defer std.mem.volatile_zero(mut secret)
+    let .Some((hash, id)) = session.finish(mut tx, mut rx, mut secret)? else { return 1 }
+    // Only the test harness receives these values for transcript comparison.
+    put(peer)?
+    put(hash)?
+    put(tx)?
+    put(rx)?
+    put(secret)?
+    put(id)?
+    let wire = std.bytes.Bytes.new()
+    let stream = hyperswarm_secret_stream.open(initiator, tx, rx, hash, mut wire)?
+    defer hyperswarm_secret_stream.wipe(move stream)
+    let .Some(plain) = get()? else { return 1 }
+    if !hyperswarm_secret_stream.write(mut stream, plain, mut wire) { return 1 }
+    if !hyperswarm_secret_stream.shutdown(mut stream) { return 1 }
+    put(wire)?
+    let .Some(other) = get()? else { return 1 }
+    let messages: Vec<Vec<u8>> = []
+    if !hyperswarm_secret_stream.feed(mut stream, other, mut messages) { return 1 }
+    if !hyperswarm_secret_stream.finish(mut stream) || messages.len() != 1 { return 1 }
+    put(messages[0])?
+    0
+}

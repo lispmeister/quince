@@ -1,0 +1,8 @@
+Package {
+    name: "noise_session"
+    entry: "noise_session.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "hyperswarm_secret_stream", source: .Path { path: "../../../deps/hyperswarm-secret-stream" } }
+    ]
+}

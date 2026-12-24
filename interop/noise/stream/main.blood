@@ -1,0 +1,69 @@
+namespace noise_stream
+
+// Test-only adapter. Hex fields carry disposable external handshake material.
+@derive(std.Json)
+priv struct Input {
+    initiator: bool
+    tx: str
+    rx: str
+    hash: str
+    messages: Vec<str>
+    datagrams: Vec<str>
+    wire: str
+    packets: Vec<str>
+    fragment: u64
+}
+
+@derive(std.Json)
+priv struct Output {
+    wire: str
+    packets: Vec<str>
+    messages: Vec<str>
+    datagrams: Vec<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Stdio.read_all_bytes(8 * 1024 * 1024)?
+    let req = std.json.decode_bytes<Input>(raw)?
+    let tx: [u8; 32] = [0; 32]
+    let rx: [u8; 32] = [0; 32]
+    let hash: [u8; 64] = [0; 64]
+    if std.enc.hex_decode(req.tx, mut tx)? != 32 || std.enc.hex_decode(req.rx, mut rx)? != 32 ||
+       std.enc.hex_decode(req.hash, mut hash)? != 64 { return 2 }
+    let bytes = std.bytes.Bytes.new()
+    let s = hyperswarm_secret_stream.open(req.initiator, tx, rx, hash, mut bytes)?
+    defer hyperswarm_secret_stream.wipe(move s)
+    let packets: Vec<str> = []
+    for msg in req.messages {
+        let plain = std.enc.hex_decode_vec(msg)?
+        if !hyperswarm_secret_stream.write(mut s, plain, mut bytes) { return 1 }
+    }
+    for msg in req.datagrams {
+        let plain = std.enc.hex_decode_vec(msg)?
+        let .Some(packet) = hyperswarm_secret_stream.send(mut s, plain) else { return 1 }
+        packets.push(std.enc.hex_str(packet))
+    }
+    if !hyperswarm_secret_stream.shutdown(mut s) { return 1 }
+    let output = Output {
+        wire: std.enc.hex_str(bytes), packets: move packets, messages: [], datagrams: []
+    }
+    let received: Vec<Vec<u8>> = []
+    let wire = std.enc.hex_decode_vec(req.wire)?
+    let at: u64 = 0
+    while at < wire.len() {
+        let size = if req.fragment == 0 { wire.len() } else { req.fragment }
+        let end = at + std.num.min(size, wire.len() - at)
+        if !hyperswarm_secret_stream.feed(mut s, wire.view_of()[at..end], mut received) { return 1 }
+        at = end
+    }
+    for msg in received { output.messages.push(std.enc.hex_str(msg)) }
+    for data in req.packets {
+        let packet = std.enc.hex_decode_vec(data)?
+        if hyperswarm_secret_stream.receive(s, packet) is .Some(plain) {
+            output.datagrams.push(std.enc.hex_str(plain))
+        }
+    }
+    if !hyperswarm_secret_stream.finish(mut s) { return 1 }
+    std.sys.Stdio.write_out(std.json.encode(output))?
+    0
+}

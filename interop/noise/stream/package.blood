@@ -1,0 +1,7 @@
+Package {
+    name: "noise_stream"
+    entry: "noise_stream.main"
+    deps: [
+        Dep { name: "hyperswarm_secret_stream", source: .Path { path: "../../../deps/hyperswarm-secret-stream" } }
+    ]
+}

@@ -14,3 +14,11 @@
 	path = deps/noise-curve-ed
 	url = https://github.com/lispmeister/noise-curve-ed.git
 	branch = blood-port
+[submodule "deps/hyperswarm-secret-stream"]
+	path = deps/hyperswarm-secret-stream
+	url = https://github.com/lispmeister/hyperswarm-secret-stream.git
+	branch = blood-port
+[submodule "deps/hyperdht"]
+	path = deps/hyperdht
+	url = https://github.com/lispmeister/hyperdht.git
+	branch = blood-port

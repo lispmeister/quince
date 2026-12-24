@@ -4,7 +4,9 @@
 
 **M1 accepted.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
 
-**M2 integration.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI. The next protocol check is HyperDHT Noise IK with JavaScript in both roles.
+**M2 accepted.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI.
+
+**M3 integration.** The [Noise runner](interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). UDX delivery has a separate test matrix.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -37,7 +39,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-wqyj
+tk show qui-bnlv
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -57,6 +59,7 @@ blood lint
 interop/compact-encoding/runner/run.sh
 npm ci --ignore-scripts --no-audit --no-fund
 interop/crypto/run.sh
+interop/noise/run.sh
 ```
 
 ### Linux verification on 24 December 2026

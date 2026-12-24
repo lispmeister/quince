@@ -1,0 +1,31 @@
+namespace noise_payload
+
+@derive(std.Json)
+priv struct Decoded {
+    value: hyperdht.NoisePayload
+    offset: u64
+}
+
+// Encode a JSON value to wire bytes, or decode a payload at a given offset.
+// The final cursor includes the prefix and excludes any unread suffix.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    if args.len() == 1 && args[0] == "encode" {
+        let .Ok(value) = try std.json.decode_bytes<hyperdht.NoisePayload>(input) else { return 1 }
+        let size = hyperdht.noise_payload_size(value)
+        let out = std.bytes.Bytes.with_capacity(size)
+        if !hyperdht.noise_payload_encode(mut out, value) || out.len() != size { return 1 }
+        std.sys.Stdio.write_out(out)?
+    } else if args.len() == 2 && args[0] == "decode" {
+        let start: Option<u64> = try std.num.parse_u64(args[1])
+        let .Some(pos) = start else { return 1 }
+        let reader = std.bytes.Reader.new(input)
+        if reader.seek(pos).is_none() { return 1 }
+        let .Some(value) = hyperdht.noise_payload_decode(mut reader) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(Decoded { value: move value, offset: reader.pos() }))?
+    } else {
+        return 2
+    }
+    0
+}

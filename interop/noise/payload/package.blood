@@ -1,0 +1,7 @@
+Package {
+    name: "noise_payload"
+    entry: "noise_payload.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } }
+    ]
+}
