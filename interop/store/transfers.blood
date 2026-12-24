@@ -46,6 +46,8 @@ priv fn files(root: str, args: [str]) -> u8
     } else if op == "missing" {
         let .Some(rows) = quince_store.missing(root, args[1], args[2]) else { return 1 }
         std.sys.Stdio.write_out(std.json.encode(rows))?
+    } else if op == "verify" {
+        if !quince_store.verify_file(root, args[1], args[2]) { return 1 }
     } else if op == "publish" {
         if !quince_store.publish_file(root, args[1], args[2]) { return 1 }
     } else if op == "receipt" {

@@ -20,6 +20,7 @@ priv struct Checkpoint {
     proof: str
     bits: str
     stamp: str = ""
+    checked: str = ""
     worker: u32 = 0
     target: str = ""
 }
@@ -312,6 +313,7 @@ pub fn control_transfer(root: str, id: str, action: str) -> bool needs { std.os.
     if action != "resume" || cp.item.state == "cancelled" || !cleared(base, counterpart(cp.item)) ||
        manifest(dir, cp).is_none() { return false }
     cp.item.state = "pending"
+    cp.checked = ""
     cp.worker = 0
     save_checkpoint(dir, cp, true)
 }

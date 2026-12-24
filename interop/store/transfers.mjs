@@ -144,6 +144,17 @@ try {
   register(offer)
   assert.deepEqual(missing(id), [])
   media(offer.name, 1)
+  // Final approval comes after verification. Both an intervening change
+  // to the pinned file and a local revocation must still veto publication.
+  file(b, 'verify', [id, alice])
+  const touched = openSync(part(b, id), 'r+')
+  writeSync(touched, Buffer.from([pieces[2][0] ^ 1]), 0, 1, 2 * chunk)
+  closeSync(touched)
+  file(b, 'publish', [id, alice], '', 1)
+  assert.deepEqual(missing(id), [2])
+  file(b, 'put', [id, alice, 2], pieces[2])
+  file(b, 'verify', [id, alice])
+  file(b, 'verify', [id, alice])
   run(['disallow', b, alice])
   file(b, 'publish', [id, alice], '', 1)
   run(['allow', b, alice])

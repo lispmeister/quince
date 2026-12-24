@@ -82,6 +82,7 @@ priv fn commit_chunk(root: str, prior: Checkpoint, index: u64, fd: std.os.Fd) ->
     let .Ok(current) = try dir.fstatat("$id.part", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
     if !private_mode(saved, false) || stamp(saved) != stamp(current) { return false }
     cp.stamp = stamp(saved)
+    cp.checked = ""
     cp.worker = std.os.current_pid()
     advance(dir, mut cp, index)
 }
@@ -138,6 +139,7 @@ priv fn save_recovery(root: str, prior: Checkpoint, bits: [u8], verified: u64, t
        cp.bits != prior.bits || !cp.target.is_empty() { return false }
     let .Ok(st) = try dir.fstatat("$id.part", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
     if !private_mode(st, false) || stamp(st) != token { return false }
+    if cp.stamp != token || verified != cp.item.verified { cp.checked = "" }
     cp.bits = std.enc.hex_str(bits)
     cp.item.verified = verified
     cp.worker = std.os.current_pid()
