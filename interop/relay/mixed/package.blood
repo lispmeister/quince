@@ -1,0 +1,10 @@
+Package {
+    name: "relay_mixed"
+    entry: "relay_mixed.main"
+    deps: [
+        Dep { name: "blind_relay", source: .Path { path: "../../../deps/blind-relay" } },
+        Dep { name: "protomux", source: .Path { path: "../../../deps/protomux" } },
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "dht_rpc", source: .Path { path: "../../../deps/dht-rpc" } }
+    ]
+}

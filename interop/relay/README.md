@@ -4,4 +4,10 @@ Run `interop/relay/run.sh` after installing the locked JS references. The pairin
 
 The clients authenticate one another again inside the paired stream and each verifies 65,537 bytes. The relay counts datagrams and waits for both FIN acknowledgments. A second test requires different tokens to fail before data forwarding. All fixture identities and tokens are public test values.
 
-The [native service](../../deps/blind-relay/BLOOD.md) handles one pair at a time. Automatic relay selection and the JavaScript HyperDHT relay negotiation are outside the live test. The pairing messages interoperate with JS. The two-port socket handoff and framed inner IK exchange currently require Blood peers.
+The [mixed suite](mixed/verify.mjs) runs JavaScript and native endpoints
+through both kinds of relay. It exchanges the initial peer IK flights over
+fixture pipes. Live authenticated relay control and paired data streams then
+share UDP sockets. The [native service](../../deps/blind-relay/BLOOD.md)
+accepts one pair using two ports. A JavaScript relay uses one port.
+The [NAT lab](../nat/README.md) negotiates the pairing credential inside
+the encrypted DHT handshake and verifies automatic fallback for signed mail.

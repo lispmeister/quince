@@ -15,3 +15,13 @@ The direct adapter exercises both a pinned IPv4 endpoint and a server known only
 ## SMTP by public key
 
 Build `quince.main` and run `node interop/app/discover.mjs PATH_TO_QUINCE`. A native receiver signs a self announcement on one explicit JavaScript bootstrap node. The test verifies that the node learned the correct public key and UDP port. The sender receives only the seed address and expected key. The receiver checks the routed client address and identity before accepting the authenticated SMTP session. A second run denies an unknown sender and verifies the message remains queued.
+
+## Maintained registrations
+
+The [maintained driver](maintained/verify.mjs) verifies iterative lookups,
+cycles and filtered referrals, silent seeds, lost packets, renewal, port
+replacement and withdrawal. Both peers retain their UDP mapping while
+negotiating the route. A JavaScript bootstrap node forwards the messages.
+Independent JS NoiseWrap and SecurePayload peers check encrypted
+PEER_HOLEPUNCH payloads, token echo and rejection of changed sources.
+The driver never bootstraps onto the public network.

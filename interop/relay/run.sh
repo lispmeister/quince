@@ -13,7 +13,7 @@ check_relay_port() {
 }
 check_relay_port protomux 821a22a9f648c89717980add795af7cf01e9da34
 check_relay_port blind-relay 14f3673be76469e69908f1517aa6648a1dcccb79
-for family in pairing live; do
+for family in pairing live mixed; do
   blood build "relay_$family.main" -o "$work/$family"
   node "interop/relay/$family/verify.mjs" "$work/$family"
 done

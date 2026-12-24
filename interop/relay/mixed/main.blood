@@ -1,0 +1,153 @@
+namespace relay_mixed
+
+// Public deterministic identities for loopback fixtures only. The driver
+// passes each opaque IK flight over a pipe. UDX data never uses that pipe.
+priv fn local(port: u16) -> dht_rpc.Peer {
+    dht_rpc.Peer { host: "127.0.0.1", port }
+}
+
+priv fn allowed(key: [u8; 32]) -> bool {
+    std.crypto.ct_eq_fixed(key, std.crypto.ed25519_public([1; 32])) ||
+        std.crypto.ct_eq_fixed(key, std.crypto.ed25519_public([2; 32]))
+}
+
+priv fn listeners() -> (hyperdht.DirectListener, hyperdht.DirectListener)
+    needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let first = hyperdht.direct_listen(local(0))?
+    errdefer hyperdht.direct_listener_close(move first)
+    let second = hyperdht.direct_listen(local(0))?
+    errdefer hyperdht.direct_listener_close(move second)
+    std.sys.Stdio.write_out("${first.port} ${second.port}\n")?
+    (move first, move second)
+}
+
+priv fn payload(id: u8, index: u64) -> Vec<u8> {
+    Vec.from_fn(32769) { i => ((i * 13 + id.to_u64() * 31 + index * 3) & 255).to_u8() }
+}
+
+priv fn exchange(mut client: hyperdht.DirectClient, id: u8, deadline: u64) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let sent: u64 = 0
+    let received: u64 = 0
+    let ended = false
+    loop {
+        while sent < 12 && hyperdht.direct_write(mut client, payload(id, sent)) { sent += 1 }
+        if sent == 12 && !ended {
+            if !hyperdht.direct_end(mut client) { return 3 }
+            ended = true
+        }
+        let messages: Vec<Vec<u8>> = []
+        let progress = hyperdht.direct_pump(mut client, mut messages, deadline)?
+        for message in messages {
+            if received >= 12 || message != payload(3 - id, received) { return 4 }
+            received += 1
+        }
+        match progress {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+    }
+    if received != 12 || !ended { return 5 }
+    std.sys.Stdio.write_out("verified ${received * 32769}\n")?
+    0
+}
+
+priv fn offer(mut session: hyperdht.Noise, id: u32, owner: bool) needs { std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let message = hyperdht.NoisePayload.new(0, 2)
+    message.udx = .Some(hyperdht.UdxInfo { version: 1, reusable_socket: false, id: id.to_u64(), seq: 0 })
+    message.secret_stream = .Some(hyperdht.SecretStreamInfo { version: 1 })
+    if owner {
+        message.relay_through = .Some(hyperdht.RelayThroughInfo {
+            version: 1, public_key: std.slice.to_vec(std.crypto.ed25519_public([3; 32])), token: std.slice.to_vec([7u8; 32])
+        })
+    }
+    let .Some(wire) = session.send(message) else { fail .Rejected }
+    std.sys.Stdio.write_out("${std.enc.hex_str(wire)}\n")?
+}
+
+priv fn receive(mut session: hyperdht.Noise, remote: [u8; 32], owner: bool) needs { std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let wire = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut wire)? != 0 {
+        if wire.len() > 4096 { fail .Rejected }
+    }
+    let .Some(peer) = session.recv(wire) else { fail .Rejected }
+    if peer.error != 0 || peer.udx.is_none() || peer.secret_stream.is_none() || session.peer() != .Some(remote) {
+        fail .Rejected
+    }
+    if peer.relay_through is .Some(route) {
+        if owner || route.version != 1 || route.public_key.view_of() != std.crypto.ed25519_public([3; 32])[..] ||
+            route.token.view_of() != [7u8; 32][..] { fail .Rejected }
+    } else if !owner { fail .Rejected }
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    if args.len() == 2 && args[0] == "mux" { return mux_test(args[1])? }
+    let deadline = std.sys.Clock.now() + 8000000000
+    if args.is_empty() {
+        let (one, two) = listeners()?
+        let stats = blind_relay.serve_live(move one, move two, [3; 32], deadline,
+            { peer => peer.host == "127.0.0.1" }, allowed)?
+        std.sys.Stdio.write_out("${stats.up} ${stats.down} ${stats.packets}\n")?
+        return 0
+    }
+    if args.len() < 3 { return 2 }
+    let id: u8 = if args[0] == "1" { 1 } else { 2 }
+    let port = std.num.parse_u64(args[1]) ?? 0
+    if port == 0 || port > 65535 { return 2 }
+    let owner = args[2] == "owner"
+    let local_id = 4000 + id.to_u32()
+    let remote = std.crypto.ed25519_public([3 - id; 32])
+    let relay = std.crypto.ed25519_public([3; 32])
+    let session = hyperdht.Noise.start([id; 32], if id == 1 { .Some(remote) } else { .None })?
+    defer hyperdht.Noise.wipe(move session)
+    if id == 1 { offer(mut session, local_id, owner)? }
+    receive(mut session, remote, owner)?
+    if id == 2 { offer(mut session, local_id, owner)? }
+    let token: [u8; 32] = if args.len() == 4 { [8; 32] } else { [7; 32] }
+    let (control, remote_id) = blind_relay.negotiate([id; 32], relay, local(port.to_u16()), token, owner, local_id, deadline)?
+    let client = hyperdht.relay_open(move control, remote_id, mut session, id == 1, local_id, deadline)?
+    defer hyperdht.direct_close(move client)
+    if client.remote_key != remote { return 6 }
+    exchange(mut client, id, deadline)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    run(std.os.args()) catch {
+        hyperdht.DirectError.TimedOut => 10,
+        hyperdht.DirectError.Rejected => 11,
+        hyperdht.DirectError.InvalidEndpoint => 12,
+        hyperdht.DirectError.Disconnected => 13,
+        hyperdht.DirectError.BadRecord => 14,
+        _ => ?
+    }
+}
+
+// Opposite local channel orders force dispatch through the negotiated IDs.
+// Return a single corked batch to the actual JavaScript Protomux consumer.
+priv fn mux_test(arg: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let mux = protomux.Mux.new(32768)
+    let .Some(a) = mux.open("quince-a", [], [7u8]) else { return 7 }
+    let .Some(b) = mux.open("quince-b", [3u8], [8u8]) else { return 7 }
+    let .Ok(input) = try std.enc.hex_decode_vec(arg) else { return 7 }
+    let .Some(notices) = mux.recv(input) else { return 7 }
+    let reply: Vec<protomux.Frame> = []
+    for notice in notices {
+        if notice.event is .Message(frame) {
+            reply.push(protomux.Frame { channel: notice.local, kind: frame.kind, payload: frame.payload.clone() })
+        }
+    }
+    if !mux.is_open(a) || !mux.is_open(b) || !mux.send_batch(reply) || !mux.close(a) || !mux.close(b) { return 7 }
+    while mux.take_write() is .Some(out) { std.sys.Stdio.write_out("${std.enc.hex_str(out)}\n")? }
+    0
+}

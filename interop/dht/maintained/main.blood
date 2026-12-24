@@ -1,0 +1,123 @@
+namespace dht_maintained
+
+// Public deterministic identities for the isolated loopback fixture only.
+priv fn local(peer: dht_rpc.Peer) -> bool { peer.host == "127.0.0.1" && peer.port != 0 }
+
+priv fn exchange(
+    move socket: std.os.Fd, move offer: hyperdht.Negotiated, deadline: u64
+) -> std.os.Fd needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let initiator = offer.initiator
+    let endpoint = std.sys.SocketAddr.localhost(offer.endpoint.port)
+    let stream = {
+        errdefer std.sys.Net.close_quiet(move socket)
+        errdefer hyperdht.negotiated_wipe(move offer)
+        if !local(offer.endpoint) || !local(offer.observed) || !local(offer.relay) {
+            fail hyperdht.DirectError.InvalidEndpoint
+        }
+        let local_key = if initiator { std.crypto.ed25519_public([42; 32]) } else {
+            std.crypto.ed25519_public([41; 32])
+        }
+        if !hyperdht.coordinated_punch(socket, offer, local_key, 499, deadline)? {
+            fail hyperdht.DirectError.Disconnected
+        }
+        let port = std.sys.Net.local_port(socket)?
+        std.sys.Stdio.write_out("route $port ${offer.observed.port} ${offer.endpoint.port} ${offer.relay.port}\n")?
+        (move socket, move offer)
+    }
+    let (fd, h) = move stream
+    let client = hyperdht.negotiated_open(move fd, move h, endpoint, deadline)?
+    errdefer hyperdht.direct_close(move client)
+    let request = if initiator { b"question" } else { b"response" }
+    let expected = if initiator { b"response" } else { b"question" }
+    if !hyperdht.direct_write(mut client, request) || !hyperdht.direct_end(mut client) {
+        fail hyperdht.DirectError.Disconnected
+    }
+    let messages: Vec<Vec<u8>> = []
+    loop {
+        match hyperdht.direct_pump(mut client, mut messages, deadline)? {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+    }
+    if messages.len() != 1 || messages[0].view_of() != expected { fail hyperdht.DirectError.BadRecord }
+    hyperdht.direct_release(move client)
+}
+
+priv fn run(
+    role: str, seeds: [dht_rpc.Peer]
+) -> u8 needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let deadline = std.sys.Clock.now() + 12000000000
+    let server: [u8; 32] = [41; 32]
+    let client: [u8; 32] = [42; 32]
+    let key = std.crypto.ed25519_public(server)
+    let authorized = std.crypto.ed25519_public(client)
+    if role == "dial" || role == "denied" || role == "restricted" {
+        let seed: [u8; 32] = if role == "dial" { client } else { [43; 32] }
+        let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        let offer = {
+            errdefer std.sys.Net.close_quiet(move socket)
+            hyperdht.negotiate(socket, seed, key, seeds, hyperdht.NoisePayload.new(0, 2), deadline, { peer =>
+                local(peer) && (role != "restricted" || peer.port == seeds[0].port)
+            })?
+        }
+        let released = exchange(move socket, move offer, deadline)?
+        std.sys.Net.close_quiet(move released)
+        return 0
+    }
+    if role != "serve" && role != "replace" && role != "probe" { return 2 }
+    let reg = hyperdht.Registry.new(seeds, key, 250000000)
+    if role == "replace" {
+        let first = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move first)
+        if !reg.refresh(first, server, deadline, local)? { return 1 }
+        let port = std.sys.Net.local_port(first)?
+        std.sys.Stdio.write_out("first $port\n")?
+    }
+    let socket = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    let offer = {
+        errdefer std.sys.Net.close_quiet(move socket)
+        if !reg.refresh(socket, server, deadline, local)? { fail hyperdht.DirectError.Rejected }
+        let port = std.sys.Net.local_port(socket)?
+        std.sys.Stdio.write_out("ready $port ${std.enc.hex_str(key)} ${reg.relays.len()}\n")?
+        let payload = hyperdht.NoisePayload.new(0, 2)
+        payload.holepunch = .Some(hyperdht.HolepunchInfo { id: 499, relays: [] })
+        reg.accept(socket, server, move payload, deadline, local, { peer => peer == authorized })?
+    }
+    if role == "probe" {
+        defer hyperdht.negotiated_wipe(move offer)
+        defer std.sys.Net.close_quiet(move socket)
+        let success = hyperdht.coordinated_punch(socket, offer, key, 499, std.sys.Clock.now() + 2000000000)?
+        if !reg.withdraw(socket, server, deadline)? { return 1 }
+        return if success { 0 } else { 5 }
+    }
+    let released = exchange(move socket, move offer, deadline)?
+    defer std.sys.Net.close_quiet(move released)
+    if !reg.withdraw(released, server, deadline)? { return 1 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    if args.len() < 2 { return 2 }
+    let seeds: Vec<dht_rpc.Peer> = []
+    for i in 1..args.len() {
+        let port = std.num.parse_u64(args[i]) ?? 0
+        if port == 0 || port > 65535 { return 2 }
+        seeds.push(dht_rpc.Peer { host: "127.0.0.1", port: port.to_u16() })
+    }
+    run(args[0], seeds) catch {
+        hyperdht.DirectError.TimedOut => 3,
+        hyperdht.DirectError.Rejected => 4,
+        hyperdht.DirectError.InvalidEndpoint => 2,
+        hyperdht.DirectError.Disconnected => 5,
+        hyperdht.DirectError.BadRecord => 6,
+        _ => ?
+    }
+}

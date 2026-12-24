@@ -104,3 +104,34 @@ In Node, z32.decode('y'.repeat(51) + 'b') equals z32.decode('y'.repeat(52)).
 Nonzero padding is ignored, giving the same public key multiple textual
 identities. The Blood parser rejects noncanonical padding and impossible
 lengths, then stores accepted public keys in lowercase hex. Upstream unchanged.
+
+2026-12-24 | qui-2vg5 | blind-relay 1.4.0 index.js:188-198,221-234 | upstream open
+On paired EventEmitter pipes, start client.pair(true, token, {id:5}), call
+session.end(), then client.unpair(token). The last pairing disappears but
+session.closed stays false until destroy(). _onunpair omits _endMaybe and
+server.close() can hang. Blood bounds pairing by deadline and ends on unpair.
+
+2026-12-24 | qui-jaj9 | udx-native 1.19.2 lib/stream.js:208-233,467-468 | upstream open
+On a drained stream, changeRemote(socket, id, port, host).then(...) throws
+when the native completion callback runs synchronously and clears
+_remoteChanging before the method returns it. README:281 also omits the
+required socket argument. interop/udx/advanced/verify.mjs listens for the
+event before migration and accepts synchronous or promised completion.
+
+2026-12-24 | qui-hm8r | HyperDHT registry.blood | resolved in 957f752
+Keep replacing rendezvous nodes while dropping every ANNOUNCE acknowledgement.
+The first implementation retained every attempted destination indefinitely
+because cleanup followed the successful response path. Cap this history
+on insertion even after failed refreshes. The new registry test covers it.
+
+2026-12-24 | qui-jk02 | interop/nat/verify.py | resolved during integration
+Launching the full service in the original lab left peer loopback interfaces
+down. Local TCP listeners exited despite a successful UDP registration.
+Bring up lo in each disposable peer namespace. All three routing scenarios
+passed with the same daemon used by the local client tests.
+
+2026-12-24 | qui-oiv8 | install.sh and .github/workflows/ci.yml at 95de824 | resolved
+Legacy tag packaging named an archive quince-vVERSION.tar.gz with a nested
+quince-vVERSION directory. The installer requested quince-VERSION.tar.gz
+and expected bin and dist at the root. The new native tarballs and installer
+share a naming convention and path, exercised in release/smoke.sh.

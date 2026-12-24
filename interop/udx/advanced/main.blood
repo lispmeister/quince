@@ -1,0 +1,98 @@
+namespace udx_advanced
+
+priv const HALF: u64 = 384 * 1024
+
+@derive(std.Json)
+priv struct Summary {
+    received: u64
+    blocked: u64
+    hash: str
+    mtu: u64
+    retries: u64
+    rack: u64
+    failed_probes: u64
+    rounds: u64
+    pacing_delays: u64
+}
+
+pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let args = std.os.args()
+    if args.len() != 2 { return 2 }
+    let old = std.num.parse_u64(args[0]) ?? 0
+    let fresh = std.num.parse_u64(args[1]) ?? 0
+    if old == 0 || old > 65535 || fresh == 0 || fresh > 65535 || old == fresh { return 2 }
+    let before = std.sys.SocketAddr.localhost(old.to_u16())
+    let after = std.sys.SocketAddr.localhost(fresh.to_u16())
+    let mux = libudx.Mux.bind(std.sys.SocketAddr.localhost(0))?
+    defer libudx.Mux.close(move mux)
+    for i in 0..2 {
+        if !mux.routes.add(before, libudx.stream_new(i.to_u32() + 101, i.to_u32() + 201, 0, 0)) { return 1 }
+    }
+    let port = mux.port()?
+    std.sys.Stdio.write_out("$port\n")?
+    let sent: [u64; 2] = [0; 2]
+    let blocked: [u64; 2] = [0; 2]
+    let ended: [bool; 2] = [false; 2]
+    let received = [std.bytes.Bytes.new(), std.bytes.Bytes.new()]
+    let data = Vec.from_fn(2) { i =>
+        Vec.from_fn(2 * HALF) { j => ((i * 97 + j * 13 + (j >> 8)) & 255).to_u8() }
+    }
+    let started = false
+    let start = std.sys.Clock.now()
+    loop {
+        let now = (std.sys.Clock.now() - start) / 1000000
+        if now >= 20000 { return 3 }
+        let progress = mux.pump(now)?
+        let closed: u64 = 0
+        for i in 0..2 {
+            let id = i.to_u32() + 101
+            if mux.routes.read(id) is .Some(chunk) {
+                received[i].push_bytes(chunk)
+                if received[i].len() > 2 * HALF { return 1 }
+            }
+            let .Some(s) = mux.routes.stream(id) else { return 1 }
+            if libudx.stream_failed(s) { return 4 }
+            if libudx.stream_closed(s) { closed += 1; continue }
+            if i == 0 && !started && sent[0] == HALF && received[0].len() == HALF && libudx.stream_flushed(s) {
+                if !mux.routes.migrate(id, after, 201, now)? { return 5 }
+                started = true
+            }
+            let moved = mux.routes.peer(id) == .Some(after)
+            if i == 0 && started && !moved && !mux.routes.migrating(id) { return 6 }
+            if received[i].is_empty() { continue }
+            let limit = if i == 0 && !moved { HALF } else { 2 * HALF }
+            while sent[i] < limit {
+                let end = std.num.min(limit, sent[i] + 16384)
+                if !mux.routes.write(id, data[i].view_of()[sent[i]..end]) {
+                    blocked[i] += 1
+                    break
+                }
+                sent[i] = end
+            }
+            if sent[i] == 2 * HALF && !ended[i] {
+                if !mux.routes.end(id) { return 1 }
+                ended[i] = true
+            }
+        }
+        if closed == 2 && !progress.more { break }
+        if progress.blocked || (progress.sent == 0 && progress.received == 0) { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    if mux.routes.peer(101) != .Some(after) || mux.routes.peer(102) != .Some(before) { return 1 }
+    for i in 0..2 {
+        let .Some(s) = mux.routes.stream(i.to_u32() + 101) else { return 1 }
+        if !libudx.stream_eof(s) || !libudx.stream_flushed(s) { return 1 }
+        let stats = libudx.stream_metrics(s)
+        let hash = std.crypto.Sha256.new()
+        hash.update(received[i])
+        let summary = Summary {
+            received: received[i].len(), blocked: blocked[i], hash: std.enc.hex_str(hash.finish()),
+            mtu: stats.mtu, retries: libudx.stream_retransmissions(s), rack: stats.rack_retransmissions,
+            failed_probes: stats.failed_probes, rounds: stats.rounds, pacing_delays: stats.pacing_delays
+        }
+        std.sys.Stdio.write_out(std.json.encode(summary))?
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}

@@ -13,4 +13,10 @@ interop/udx/run.sh
 
 The [packet driver](packets/verify.mjs) compares data, messages and selective acknowledgements across sequence wrap with a real JavaScript endpoint. The [stream driver](streams/verify.mjs) runs independent UDP endpoints on ephemeral loopback ports. A local relay drops one DATA packet in each direction, swaps two more and duplicates a packet. It checks recovery and transfers 393,247 bytes in each direction with JavaScript and Blood each acting as either endpoint. Successful tests require matching SHA-256 digests, write backpressure, retransmission by the native endpoints and graceful termination. Deadlines prevent a lost packet from hanging the suite.
 
-The Blood VM tests cover protocol logic. The native binaries perform socket I/O. Each transport wrapper binds one UDP socket to one remote endpoint. The stream engine provides bounded queues, slow start, additive increase and multiplicative decrease, selective recovery and adaptive retransmission timers. It assumes a fixed 1,200-byte path MTU. Pacing, dynamic MTU discovery, multipath migration and the upstream BBR and RACK algorithms are not implemented. These loopback tests establish reliable exchange under the injected conditions. They do not measure throughput on a WAN or establish NAT traversal.
+The [shared socket driver](advanced/verify.mjs) transfers 786,432 bytes
+per stream in each direction on two simultaneous streams. It introduces
+loss, latency changes, an MTU ceiling and a live move to a new JavaScript
+socket. One stream migrates while the other continues on its original path.
+The [transport notes](../../deps/libudx/BLOOD.md) explain the BBR and RACK
+implementation, pacing, path probes and migration limits. These are local
+correctness tests. Throughput over the public internet remains unmeasured.
