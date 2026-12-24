@@ -289,3 +289,87 @@ test('endpoint policy blocks a referral before any packet is sent to it', { time
   assert(a.trace.some(e => e.command === 2))
   assert(!b.trace.some(e => e.command === 2))
 })
+
+test('skip an earlier stale registration and try a fresh forwarding node', { timeout }, async t => {
+  const stale = await seed(t)
+  const fresh = await seed(t)
+  const unused = await bind()
+  t.after(() => unused.close())
+  const server = start(t, 'serve', fresh)
+  const [port, key] = await server.line('ready')
+  const target = HyperDHT.hash(Buffer.from(key, 'hex'))
+  const { record } = fresh.dht._router.get(target)
+  stale.dht._router.set(target, {
+    relay: { host, port: unused.address().port }, record, onconnect: null, onholepunch: null
+  })
+  // Suppress the fresh seed's first FIND_PEER result to force the stale
+  // route to win. The repeated lookup must still consider the fresh one.
+  const inbound = fresh.dht.onrequest.bind(fresh.dht)
+  let dropped = false
+  fresh.dht.onrequest = req => {
+    if (!dropped && req.command === 2 && req.from.port !== Number(port)) {
+      dropped = true
+      return
+    }
+    return inbound(req)
+  }
+  await exchange(t, server, [stale, fresh], fresh)
+  assert(dropped)
+  assert(stale.trace.some(e => e.command === 0))
+  assert(fresh.trace.some(e => e.command === 0))
+})
+
+async function stockPeer(t) {
+  // The upstream NAT analyzer needs at least three consistent observations.
+  const seeds = []
+  for (let i = 0; i < 4; i++) seeds.push(await seed(t))
+  const nodes = seeds.map(({ host, port }) => ({ host, port }))
+  const dht = new HyperDHT({
+    host, port: [0, 0], bootstrap: nodes, nodes, firewalled: true,
+    ephemeral: true, connectionKeepAlive: false
+  })
+  t.after(() => dht.destroy())
+  await dht.fullyBootstrapped()
+  assert.equal(dht.bootstrapNodes.length, nodes.length)
+  assert.equal(dht.io.serverSocket.address().host, host)
+  assert.equal(dht.io.clientSocket.address().host, host)
+  assert.equal(dht.remoteAddress(), null)
+  return { dht, seeds }
+}
+
+async function stockExchange(stream, initiator) {
+  const expected = initiator ? 'response' : 'question'
+  const received = []
+  stream.on('data', data => received.push(Buffer.from(data)))
+  const ended = once(stream, 'end')
+  stream.end(initiator ? 'question' : 'response')
+  await ended
+  assert.equal(Buffer.concat(received).toString(), expected)
+}
+
+test('native initiator connects to a stock firewalled HyperDHT server', { timeout }, async t => {
+  const { dht, seeds } = await stockPeer(t)
+  const server = dht.createServer({ shareLocalAddress: false })
+  const connected = once(server, 'connection')
+  await server.listen(HyperDHT.keyPair(Buffer.alloc(32, 41)))
+  const client = start(t, 'dial', ...seeds)
+  const transfer = connected.then(([s]) => stockExchange(s, false))
+  const [[, , remote]] = await Promise.all([client.line('route'), transfer, client.exit()])
+  assert.notEqual(Number(remote), dht.io.clientSocket.address().port)
+  await server.close()
+  assert(seeds.some(s => s.trace.some(e => e.command === 1)))
+})
+
+test('stock firewalled HyperDHT initiator uses a separate authenticated punch port', { timeout }, async t => {
+  const { dht, seeds } = await stockPeer(t)
+  const server = start(t, 'serve', seeds[0])
+  const [, key] = await server.line('ready')
+  const stream = dht.connect(Buffer.from(key, 'hex'), {
+    keyPair: HyperDHT.keyPair(Buffer.alloc(32, 42)), localConnection: false,
+    relayAddresses: [{ host, port: seeds[0].port }]
+  })
+  const transfer = stockExchange(stream, true)
+  const [[, , remote]] = await Promise.all([server.line('route'), transfer, server.exit()])
+  assert.notEqual(Number(remote), dht.io.clientSocket.address().port)
+  assert(seeds[0].trace.some(e => e.command === 1))
+})

@@ -40,7 +40,7 @@ interop/nat/run.sh /tmp/nat-peer /tmp/quince
 
 The full run also needs Node and the locked JS packages for two isolated
 HyperDHT bootstrap nodes. In fresh accounts on the private networks it
-starts two supervised native services and an authorized native blind relay.
+starts two supervised native services and an authorized blind relay.
 The sender queues by recipient key. The services receive no prearranged
 peer UDP ports or pairing credentials. The lab checks the inbox signature
 header, message ID, durable receipt, empty queue and selected route.
@@ -51,6 +51,16 @@ header, message ID, durable receipt, empty queue and selected route.
 | Stable SNAT and established responses only | Direct encrypted UDX after authenticated punching |
 | All peer traffic blocked | Relay after the direct deadline |
 | Disjoint randomized SNAT port ranges per rendezvous destination | Relay after mapping classification |
+| All peer traffic blocked, stock JavaScript relay | Signed delivery in both directions via one relay port |
+
+The first four scenarios use a native relay. The final scenario runs
+`blind-relay` 1.4.0 with HyperDHT 6.29.0 on the isolated bridge. Its
+firewall admits each test key only from the corresponding gateway.
+The same supervised accounts send a message each way. The relay checks
+that each receiver supplied the selected pairing token, that the two
+deliveries used distinct tokens and that the paired UDX streams reused
+the authenticated control endpoints. It checks traffic on both legs
+and verifies that all control sessions close after delivery.
 
 The checks use only the disposable IPv4 topology. No external traffic,
 public DHT nodes or production credentials are involved.

@@ -25,3 +25,8 @@ negotiating the route. A JavaScript bootstrap node forwards the messages.
 Independent JS NoiseWrap and SecurePayload peers check encrypted
 PEER_HOLEPUNCH payloads, token echo and rejection of changed sources.
 The driver never bootstraps onto the public network.
+
+Stock firewalled JavaScript clients and servers use dedicated UDP punch
+sockets. The driver also connects using the upstream `dht.connect` and
+`dht.createServer` APIs, checks confirmed port changes and exercises
+failover when the first matching node has a stale registration.

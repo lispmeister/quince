@@ -1,6 +1,6 @@
 ---
 id: qui-jk02
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T11:41:07Z
@@ -26,3 +26,7 @@ Added bogon classification and rolling NAT sampling to dht-rpc 3b0e451. Both eng
 **2026-12-24T12:05:18Z**
 
 Verified automatic direct delivery on stable NAT plus automatic encrypted relay on one-way, fully blocked and randomized mappings in four disposable Linux topologies. HyperDHT d58ede1 requires encrypted mutual confirmation for paired native routes.
+
+**2026-12-24T12:10:17Z**
+
+Added full stock JS blind-relay integration on the isolated bridge. All five gateway cases passed for native mail, including bidirectional blocked-path delivery on the same JavaScript relay port. Each direction used a distinct token selected by the receiver.

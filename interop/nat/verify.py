@@ -184,7 +184,7 @@ def deliver_mail(stack, cli, peers, endpoints):
 def automatic_rules(side, router, scenario):
     private = f"10.71.{side}.2"
     outside = f"192.0.2.{side + 1}"
-    blocked = scenario == "blocked"
+    blocked = scenario in ("blocked", "blocked-js")
     one_way = 'iifname "wan0" ip saddr 192.0.2.3 drop' if scenario == "one-way" and side == 1 else ""
     random = scenario == "random"
     # Two distinct ranges guarantee destination-dependent mappings. Only
@@ -246,17 +246,25 @@ def automatic(stack, cli, peers, routers, scenario):
 
     keys = {i: command(*invoke(i, "init")).strip() for i in SIDES}
     host = RENDEZVOUS[0]
-    relay_root = os.path.join(base, "relay")
-    relay_key = command(cli, relay_root, "init").strip()
-    for i in SIDES:
-        command(cli, relay_root, "allow", keys[i])
-    relay = subprocess.Popen([cli, relay_root, "relay-live", host, "0", "0"], stdout=subprocess.PIPE)
-    stack.callback(stop, relay)
-    port, owner = map(int, expect_line(relay, "")[0].split())
+    if scenario == "blocked-js":
+        fixture = str(Path(__file__).with_name("relay.mjs"))
+        relay = subprocess.Popen(["node", fixture, keys[1], keys[2]], stdout=subprocess.PIPE)
+        stack.callback(stop, relay)
+        _, port, relay_key = expect_line(relay, "ready ")[0].split()
+        route = {"host": host, "port": int(port), "publicKey": relay_key}
+    else:
+        relay_root = os.path.join(base, "relay")
+        relay_key = command(cli, relay_root, "init").strip()
+        for i in SIDES:
+            command(cli, relay_root, "allow", keys[i])
+        relay = subprocess.Popen([cli, relay_root, "relay-live", host, "0", "0"], stdout=subprocess.PIPE)
+        stack.callback(stop, relay)
+        port, owner = map(int, expect_line(relay, "")[0].split())
+        route = {"host": host, "port": port, "ownerPort": owner, "publicKey": relay_key}
     config = {
         "bootstrap": [{"host": host, "port": p} for p in (41101, 41102)],
         "allowedHosts": ["192.0.2.2", "192.0.2.3"],
-        "relay": {"host": host, "port": port, "ownerPort": owner, "publicKey": relay_key},
+        "relay": route,
         "smtpPort": 0, "httpPort": 0, "pop3Port": 0,
     }
     services = {}
@@ -267,21 +275,33 @@ def automatic(stack, cli, peers, routers, scenario):
         stack.callback(stop, child)
         expect_line(child, "registered ")
         services[i] = child
-    receipt = command(*invoke(1, "enqueue", keys[2], scenario, "automatic route")).strip()
-    message_id = receipt.split()[1]
-    sent = expect_line(services[1], "sent " + message_id, 18)
     expected = "direct" if scenario == "stable" else "relay"
-    require("route " + expected in sent, f"unexpected route for {scenario}: {sent}")
-    require(command(*invoke(2, "inbox")).strip() == message_id, "missing automatic mail")
-    mime = command(*invoke(2, "read", message_id))
-    require("X-Quince-Signature:" in mime and "automatic route" in mime, "missing signed content")
-    require(not command(*invoke(1, "queue")), "delivered mail still queued")
+    # Reverse the JS delivery to check both token-owner roles and require
+    # fresh credentials on the same pair of long-running native services.
+    for sender in SIDES if scenario == "blocked-js" else (1,):
+        recipient = 3 - sender
+        body = f"automatic route {sender} to {recipient}"
+        receipt = command(*invoke(sender, "enqueue", keys[recipient], scenario, body)).strip()
+        message_id = receipt.split()[1]
+        sent = expect_line(services[sender], "sent " + message_id, 18)
+        require("route " + expected in sent, f"unexpected route for {scenario}: {sent}")
+        require(command(*invoke(recipient, "inbox")).strip() == message_id, "missing automatic mail")
+        mime = command(*invoke(recipient, "read", message_id))
+        require("X-Quince-Signature:" in mime and body in mime
+                and f"From: user@{keys[sender]}.quincemail.com" in mime
+                and f"To: user@{keys[recipient]}.quincemail.com" in mime, "missing signed content")
+        require(not command(*invoke(sender, "queue")), "delivered mail still queued")
+        if expected == "relay":
+            forwarded = expect_line(relay, "forwarded ")[-1].split()
+            require(int(forwarded[1]) > 0, "no encrypted traffic forwarded")
+            if scenario == "blocked-js":
+                require(int(forwarded[2]) == recipient, "the receiver should own the selected token")
+        else:
+            require(relay.poll() is None, "direct delivery used the relay")
+    if scenario == "blocked-js":
+        relay.terminate()
     if expected == "relay":
-        forwarded = expect_line(relay, "forwarded ")
-        require(int(forwarded[0].split()[1]) > 0, "no encrypted traffic forwarded")
         require(relay.wait(timeout=3) == 0, "relay failed")
-    else:
-        require(relay.poll() is None, "direct delivery used the relay")
     for child in services.values():
         child.terminate()
     for child in services.values():
@@ -327,7 +347,7 @@ def run(adapter, parent_net, cli=None):
             seeds = subprocess.Popen(["node", str(Path(__file__).with_name("seeds.mjs"))], stdout=subprocess.PIPE)
             stack.callback(stop, seeds)
             expect_line(seeds, "ready")
-            for scenario in ("one-way", "stable", "blocked", "random"):
+            for scenario in ("one-way", "stable", "blocked", "random", "blocked-js"):
                 with ExitStack() as active:
                     automatic(active, cli, peers, routers, scenario)
 

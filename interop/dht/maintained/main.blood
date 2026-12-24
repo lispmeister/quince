@@ -9,7 +9,6 @@ priv fn exchange(
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let initiator = offer.initiator
-    let endpoint = std.sys.SocketAddr.localhost(offer.endpoint.port)
     let stream = {
         errdefer std.sys.Net.close_quiet(move socket)
         errdefer hyperdht.negotiated_wipe(move offer)
@@ -19,14 +18,13 @@ priv fn exchange(
         let local_key = if initiator { std.crypto.ed25519_public([42; 32]) } else {
             std.crypto.ed25519_public([41; 32])
         }
-        if !hyperdht.coordinated_punch(socket, offer, local_key, 499, deadline)? {
-            fail hyperdht.DirectError.Disconnected
-        }
+        let .Some(endpoint) = hyperdht.coordinated_destination(socket, offer, local_key, 499, deadline, local)?
+            else { fail hyperdht.DirectError.Disconnected }
         let port = std.sys.Net.local_port(socket)?
-        std.sys.Stdio.write_out("route $port ${offer.observed.port} ${offer.endpoint.port} ${offer.relay.port}\n")?
-        (move socket, move offer)
+        std.sys.Stdio.write_out("route $port ${offer.observed.port} ${endpoint.port()} ${offer.relay.port}\n")?
+        (move socket, move offer, endpoint)
     }
-    let (fd, h) = move stream
+    let (fd, h, endpoint) = move stream
     let client = hyperdht.negotiated_open(move fd, move h, endpoint, deadline)?
     errdefer hyperdht.direct_close(move client)
     let request = if initiator { b"question" } else { b"response" }

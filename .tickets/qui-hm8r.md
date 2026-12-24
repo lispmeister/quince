@@ -1,6 +1,6 @@
 ---
 id: qui-hm8r
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T11:41:07Z
@@ -38,3 +38,11 @@ Integrated final HyperDHT pin 957f752. All DHT runners passed including 8 mainta
 **2026-12-24T12:01:44Z**
 
 Reopened to verify unmodified JS firewalled endpoints and avoid stale rendezvous routes monopolizing retries.
+
+**2026-12-24T12:08:17Z**
+
+Follow-up fix in private HyperDHT 70ab704. A silent stale forwarding record no longer blocks later candidates. UNKNOWN peers can complete encrypted sampling from a dedicated same-host port via coordinated_destination with endpoint filtering. Supplied pairing tokens, plaintext Noise buffers and peer tokens are wiped on release. 11/11 isolated maintained tests passed, including both stock hyperdht 6.29.0 firewalled directions via dht.connect and dht.createServer, plus stale-first failover. 31/31 HyperDHT VM and native tests passed. No public traffic.
+
+**2026-12-24T12:10:17Z**
+
+Integrated 003cb52 and reran all 11 maintained tests including stock JS peers and a stale forwarding route. 31/31 HyperDHT tests on both engines. Release service passed key-based delivery, revocation, MIME and all five NAT scenarios.

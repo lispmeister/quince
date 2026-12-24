@@ -88,8 +88,8 @@ priv fn fallback(
     let .Some(public) = key(spec.publicKey) else { fail .InvalidEndpoint }
     let token = local_token
     defer std.mem.volatile_zero(mut token)
-    let owner = !h.initiator
-    if h.initiator {
+    let owner = !h.initiator || h.payload.relay_through.is_none()
+    if !owner {
         let .Some(remote) = h.payload.relay_through else { fail .TimedOut }
         if remote.version != 1 || remote.token.len() != 32 || !std.crypto.ct_eq(public, remote.public_key) {
             fail .Rejected
@@ -113,6 +113,10 @@ priv fn select_direct(
     if h.payload.holepunch.is_none() && h.payload.firewall == 1 { return .Some(destination) }
     if firewall == 3 && h.payload.firewall == 3 { return .None }
     let public = std.crypto.ed25519_public(seed)
+    if h.payload.firewall == 0 {
+        return hyperdht.coordinated_destination(socket, h, public, id, std.sys.Clock.now() + PUNCH_NS,
+            { p => allowed_route(cfg, p) })?
+    }
     if hyperdht.coordinated_punch(socket, h, public, id, std.sys.Clock.now() + PUNCH_NS)? {
         if cfg.relay.is_some() && h.payload.relay_through.is_some() {
             if h.payload.relay_addresses is .Some(routes) {

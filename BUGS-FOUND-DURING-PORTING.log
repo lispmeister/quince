@@ -169,3 +169,18 @@ The initiator-only OPEN check made an open JS client wait passively while
 the server waited for a holepunch request. Accept a validated OPEN endpoint
 in either role. Missing PING samples also disabled probing even after a
 successful FIND_PEER. Use the observed rendezvous mapping in that case.
+
+2026-12-24 | qui-hm8r | HyperDHT negotiated.blood and punch.blood | resolved in 003cb52
+Connect a native peer to stock HyperDHT 6.29.0 with firewalled peers in
+both roles. The first implementation rejected UNKNOWN and required an
+advertised addresses4 mapping. Stock JS may advertise relays instead,
+then send encrypted rounds from a separate same-host socket. It can start
+UDX immediately after a probe. The port now verifies the observed relay
+mapping, authenticated echoes and allowed endpoint, including port changes.
+Both stock JS connection directions passed.
+
+2026-12-24 | qui-hm8r | HyperDHT referrals.blood | resolved in 003cb52
+Use a fast stale registration and a second working forwarding node.
+The first match consumed the entire connection deadline. Timeouts now
+permit up to three distinct routes in that budget. An authenticated
+rejection still terminates the attempt. The stale-first regression passed.
