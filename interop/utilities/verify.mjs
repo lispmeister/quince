@@ -5,6 +5,8 @@ import b4a from 'b4a'
 import c from 'compact-encoding'
 import net from 'compact-encoding-net'
 import bitfield from 'compact-encoding-bitfield'
+import bogon from 'bogon'
+import NatSampler from 'nat-sampler'
 import z32 from 'z32'
 
 const input = []
@@ -48,6 +50,23 @@ for (const host of ['0.0.0.0', '127.0.0.1', '192.0.2.3', '255.255.255.255', '::'
 }
 compare('ip 65536 127.0.0.1', 'invalid')
 compare('ip 1 256.0.0.1', 'invalid')
+function scope(host) {
+  return bogon.isPrivate(host) ? 'private' : bogon.isReserved(host) ? 'reserved' : 'public'
+}
+for (const host of ['::', '::1', '::ffff:7f00:1', '100::1', '2001:10::', '2001:2f::1',
+  '2001:db8::1', '2001:db9::1', 'fc00::', 'fe80::', 'ff00::1', '127.0.0.1',
+  '172.15.0.0', '172.16.0.0', '192.168.0.1', '192.0.2.1', '203.0.113.1',
+  '198.51.100.0', '169.254.0.0', '198.19.1.1', '100.63.0.0', '100.64.1.1',
+  '100.128.0.0', '10.0.0.1', '224.0.0.1', '0.0.0.0', '255.255.255.255']) {
+  compare('nat 0 ' + host, scope(host))
+}
+const sample = new NatSampler()
+for (let i = 0; i < 400; i++) {
+  const host = '192.0.2.' + (1 + (i % 41 < 22 ? 0 : i % 7))
+  const port = i % 70 > 40 ? 10000 + (i % 29) : 9000
+  const hits = sample.add(host, port)
+  compare('nat ' + port + ' ' + host, [scope(host), hits, sample.host ?? '-', sample.port, sample.size].join(' '))
+}
 const result = spawnSync(process.argv[2], [], { input: input.join('\n'), encoding: 'utf8' })
 assert.equal(result.status, 0, result.stderr)
 const actual = result.stdout.split('\n')

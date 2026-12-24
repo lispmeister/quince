@@ -2,6 +2,7 @@ Package {
     name: "wire_utilities"
     entry: "wire_utilities.main"
     deps: [
+        Dep { name: "dht_rpc", source: .Path { path: "../../deps/dht-rpc" } },
         Dep { name: "compact_encoding", source: .Path { path: "../../deps/compact-encoding" } }
     ]
 }

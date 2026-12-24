@@ -34,8 +34,11 @@ priv fn transform(parts: [str]) -> Option<str> {
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let data = std.sys.Stdio.read_all_bytes(1024 * 1024)?
     let .Ok(text) = try data.to_str() else { return 1 }
+    let sample = dht_rpc.NatSampler.new()
     for line in text.lines() {
-        let result = transform(line.split(" ")).unwrap_or("invalid")
+        let parts = line.split(" ")
+        let output = if line.starts_with("nat ") { observe(mut sample, parts) } else { transform(parts) }
+        let result = output.unwrap_or("invalid")
         std.sys.Stdio.write_out("$result\n")?
     }
     0

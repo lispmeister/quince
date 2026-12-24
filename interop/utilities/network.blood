@@ -1,0 +1,14 @@
+namespace wire_utilities
+
+priv fn observe(mut sample: dht_rpc.NatSampler, parts: [str]) -> Option<str> {
+    if parts.len() != 3 { return .None }
+    let host = parts[2]
+    let scope = match dht_rpc.classify(host) {
+        .Public => "public", .Private => "private", .Reserved => "reserved", .Invalid => "invalid"
+    }
+    let port = std.num.parse_u64(parts[1]) ?? 0
+    if port == 0 || port > 65535 { return .Some(scope) }
+    let hits = sample.add(dht_rpc.Peer { host: host.clone(), port: port.to_u16() })
+    let name = if sample.host is .Some(value) { value.clone() } else { "-" }
+    .Some("$scope $hits $name ${sample.port} ${sample.size()}")
+}

@@ -1,0 +1,24 @@
+---
+id: qui-jk02
+status: in_progress
+deps: []
+links: []
+created: 2026-12-24T11:41:07Z
+type: task
+priority: 1
+assignee: lispmeister
+---
+# P2 — Discover NAT mappings and negotiate direct or relayed mail by key
+
+Implement address classification and sampling, trusted bootstrap and public network configuration, automatic rendezvous, coordinated NAT punching, negotiated fallback with private pairing credentials and no manually shared ports or tokens.
+
+## Acceptance Criteria
+
+Two independent native accounts deliver signed mail by recipient key across isolated gateways. Test stable and unfavorable mappings and automatic encrypted fallback. Verify reference interoperability and limits.
+
+
+## Notes
+
+**2026-12-24T11:52:14Z**
+
+Added bogon classification and rolling NAT sampling to dht-rpc 3b0e451. Both engines pass all 29 DHT tests with zero lint findings. Utility runner now verifies 799 cases against locked modules, including all 400 consecutive sampler transitions.
