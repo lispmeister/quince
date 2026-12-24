@@ -1,6 +1,6 @@
 ---
 id: qui-br7u
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T11:01:34Z
@@ -30,3 +30,7 @@ Appended further confirmed HyperDHT header, JS identity replacement, queue/index
 **2026-12-24T11:14:18Z**
 
 Added the native invalid-command identity creation bug and regression test under qui-svlw.
+
+**2026-12-24T11:24:02Z**
+
+Appended both pre-fix macOS observations and verified resolution of the UDP probe race on both platforms. This establishes the log and preserves the standing rule in AGENTS.md to append future issues.

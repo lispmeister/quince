@@ -18,9 +18,9 @@
 
 **M8 accepted.** The [relay runner](interop/relay/README.md) compares JS pairing and forwards encrypted UDX between two native peers through a third process. See [the data plane](.tickets/qui-tglw.md).
 
-**M9 integration.** The [native application](app/README.md) sends signed MIME over authenticated SMTP. The [delivery probe](interop/delivery/README.md) covers storage acknowledgement, failures and duplicate handling. See [the CLI ticket](.tickets/qui-34sm.md).
+**M9 accepted.** The [native application](app/README.md) sends signed MIME over authenticated SMTP. The [delivery probe](interop/delivery/README.md) covers storage acknowledgement, failures and duplicate handling. See [the CLI ticket](.tickets/qui-34sm.md).
 
-**M10 integration.** The [private store](storage/README.md) and [agent interface](agent/README.md) share a durable queue and inbox across processes. See [agent verification](.tickets/qui-jtgc.md) and [platform checks](.tickets/qui-0bm6.md).
+**M10 accepted.** The [private store](storage/README.md) and [agent interface](agent/README.md) share a durable queue and inbox across processes. See [agent verification](.tickets/qui-jtgc.md) and [platform checks](.tickets/qui-0bm6.md).
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -45,7 +45,7 @@ The [original dependency assessment](spec/BLOOD-DEPENDENCIES.md) is useful for s
 
 RocksDB entered through the [file transfer manager](src/transfer/manager.ts), which uses Hyperdrive and Corestore. Hypercore's default storage reaches `rocksdb-native` through `hypercore-storage`. The [inbox](src/inbox.ts) and [outbound queue](src/queue/queue.ts) already use files. Removing replicated file storage leaves SMTP, MIME attachments and the P2P transport as separate concerns.
 
-## Where to resume
+## Reproducing the checkout
 
 Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across sessions. Create tickets for work on `blood-rewrite` as it begins.
 
@@ -59,7 +59,7 @@ blood --version
 gh auth status --hostname github.com
 ```
 
-M2 uses the [cryptography inventory](interop/crypto/README.md) to compare Blood with the locked JavaScript and sodium versions. Work on primitive compatibility independently of encrypted session tests. Keep test keys disposable.
+Use disposable test keys and private data directories. All integration tests use local peers with explicit endpoints. The NAT lab needs a Linux kernel with unprivileged user and network namespaces and nftables.
 
 Select an available ticket with `tk ready`, inspect it with `tk show <id>` and run `tk start <id>`. Use separate checkouts for parallel workers. Keep family changes in their assigned modules and tests. The integration owner merges the commits on `blood-port` and updates the Quince pin after testing.
 
@@ -76,7 +76,6 @@ interop/crypto/run.sh
 interop/noise/run.sh
 interop/udx/run.sh
 interop/dht/run.sh
-interop/nat/run.sh
 interop/relay/run.sh
 interop/mail/run.sh
 blood build quince.main --release -o /tmp/quince
@@ -85,7 +84,29 @@ node interop/app/discover.mjs /tmp/quince
 node interop/agent/verify.mjs /tmp/quince
 ```
 
-### Linux verification on 24 December 2026
+On a Linux host with the required namespace support, run the signed mail test across both gateways.
+
+```sh
+blood build nat_peer.main -o /tmp/nat-peer
+interop/nat/run.sh /tmp/nat-peer /tmp/quince
+```
+
+### Native verification on 24 December 2026
+
+[Linux x86-64 and macOS ARM64 CI](https://github.com/lispmeister/quince/actions/runs/51573582646) passed at `931dbb3` with the latest stable Blood 0.0.22. The hosted Linux runner lacked the capabilities for the optional namespace lab. The [local lab](interop/nat/README.md) verified that path. The [porting log](BUGS-FOUND-DURING-PORTING.log) records the macOS UDP timing failure and its resolution.
+
+The clean recursive checkout of `5d4db0c` built Quince in release mode with Blood 0.0.22, passed 209 tests on the VM and 209 on the native engine, and passed checking, linting and each interoperability runner. The Linux namespace lab delivered signed mail after both gateways blocked unsolicited traffic. The original JavaScript suite passed all 429 tests under Node 26.15.1 after building the reference app.
+
+| Application check | Evidence |
+|---|---|
+| MIME and SMTP | Five [JavaScript comparisons](interop/mail/codec/verify.mjs) and six [encrypted delivery cases](interop/delivery/README.md) |
+| Durability | 109 [filesystem and process checks](interop/store/verify.mjs), including concurrent delivery, restart and retry |
+| Native mail | Five [CLI cases](interop/app/verify.mjs) and two [discovery cases](interop/app/discover.mjs) with an isolated JS bootstrap node |
+| Agent | [Authenticated loopback session](interop/agent/verify.mjs) with HTTP, SSE, POP3 and mailbox changes from independent processes |
+
+The native listener handles one connection at a time. Discovery uses explicit IPv4 seeds. A signed registration lasts until replacement or expiry at the seed. The NAT case uses stable mappings. Relay ports and a fresh pairing token are configured by the peers. The live relay service currently requires Blood peers for its socket handoff and inner IK exchange. Public-network churn, arbitrary NAT behavior and production readiness remain unverified.
+
+### Earlier Linux checkpoints
 
 With the fork at `566882d` and Blood 0.0.22, each engine passed 92 workspace tests. All 48 original JavaScript groups, seven uint reference tests and 73 interoperability tests passed. The [lexint notes](interop/compact-encoding/lexint/README.md) describe precision loss and a range of values that cannot be decoded in isolation. Blood rejects truncated array buffers where the JavaScript reference can silently zero-fill missing bytes.
 
@@ -134,7 +155,7 @@ Use the Blood skill and the installed `blood guide packages` and `blood guide te
 
 For each milestone, record the upstream and fork commits, test commands, results, unresolved compatibility questions and next reproducible step in the corresponding ticket. Follow the repository's closeout instructions, push work in each affected repository and verify the remote branches. Keep durable decisions and interoperability evidence in Git so a fresh clone can resume even without the local tracker.
 
-## Later milestones and decisions
+## Milestone criteria and decisions
 
 | Milestones | Evidence required by Plan 001 |
 |---|---|

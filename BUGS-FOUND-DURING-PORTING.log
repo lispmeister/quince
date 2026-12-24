@@ -88,3 +88,13 @@ It expected a matching reply from the very first nonblocking poll after a
 UDP send. The test did not allow for delivery latency. It now waits up to
 one second for each expected datagram with the simulated RPC clock frozen.
 Source and transaction ID checks remain in force.
+
+2026-12-24 | qui-bziu | additional evidence for the nonblocking UDP test
+The pre-fix macOS ARM64 run 51573213282 at 5d4db0c exited 1 at the first
+request poll instead of 3 at the reply poll. Both checks now allow bounded
+delivery time. The corrected probe passed 50 consecutive Linux runs and
+the complete DHT runner from a clean checkout updated to 931dbb3.
+
+2026-12-24 | qui-bziu | resolved in 931dbb3
+The bounded polling probe and complete DHT suite passed on macOS ARM64
+and Linux x86-64 in https://github.com/lispmeister/quince/actions/runs/51573582646.
