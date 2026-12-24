@@ -1,0 +1,8 @@
+Package {
+    name: "dht_server"
+    entry: "dht_server.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "dht_rpc", source: .Path { path: "../../../deps/dht-rpc" } }
+    ]
+}

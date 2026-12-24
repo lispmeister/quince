@@ -1,0 +1,72 @@
+namespace dht_server
+
+priv fn loopback(peer: dht_rpc.Peer) -> bool {
+    peer.host == "127.0.0.1" && peer.port != 0
+}
+
+priv fn serve(
+    seed: [u8; 32], port: u16, deadline_ns: u64, expected: str
+) -> u16 needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let listener = hyperdht.direct_listen(dht_rpc.Peer { host: "127.0.0.1", port })?
+    let bound = listener.port
+    let public = std.enc.hex_str(std.crypto.ed25519_public(seed))
+    let announced = try std.sys.Stdio.write_out("$bound $public\n")
+    if move announced is .Err(err) {
+        hyperdht.direct_listener_close(move listener)
+        fail move err
+    }
+    let stream = hyperdht.direct_accept(move listener, seed, deadline_ns, loopback, { key =>
+        expected == "any" || std.enc.hex_str(key) == expected
+    })?
+    defer hyperdht.direct_close(move stream)
+    let messages: Vec<Vec<u8>> = []
+    let replied = false
+    loop {
+        let state = hyperdht.direct_pump(mut stream, mut messages, deadline_ns)?
+        if messages.len() > 1 { return 0 }
+        if !replied && messages.len() == 1 {
+            let response = std.bytes.Bytes.new()
+            response.push_str("ACK ")
+            response.push_bytes(messages[0])
+            if !hyperdht.direct_write(mut stream, response) || !hyperdht.direct_end(mut stream) { return 0 }
+            replied = true
+        }
+        match state {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+    }
+    if !replied || !hyperdht.direct_eof(stream) { return 0 }
+    let key = std.enc.hex_str(stream.remote_key)
+    std.sys.Stdio.write_out("$key ${stream.local_id} ${stream.remote_id}\n")?
+    bound
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    if args.len() != 3 { return 2 }
+    let timeout = std.num.parse_u64(args[0]) ?? 0
+    let count = std.num.parse_u64(args[1]) ?? 0
+    if timeout == 0 || timeout > 10000 || count == 0 || count > 4 { return 2 }
+    let seed = std.crypto.ed25519_keygen()?
+    defer std.mem.volatile_zero(mut seed)
+    let port: u16 = 0
+    let deadline_ns = std.sys.Clock.now() + timeout * 1000000
+    for _ in 0..count {
+        port = serve(seed, port, deadline_ns, args[2]) catch {
+            hyperdht.DirectError.TimedOut => return 3,
+            hyperdht.DirectError.Rejected => return 4,
+            hyperdht.DirectError.InvalidEndpoint => return 2,
+            hyperdht.DirectError.Disconnected => return 5,
+            hyperdht.DirectError.BadRecord => return 6,
+            _ => ?
+        }
+        if port == 0 { return 1 }
+    }
+    0
+}

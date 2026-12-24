@@ -1,0 +1,94 @@
+namespace relay_pairing
+
+// Replay a deterministic two-session trace. JSON is confined to this adapter.
+@derive(std.Json)
+priv struct Step {
+    side: u64
+    action: str
+    hex: str
+    role: bool
+    id: u32
+}
+
+priv fn emit(mut events: Vec<Step>, side: u64, action: str, data: [u8]) {
+    events.push(Step { side, action: action.clone(), hex: std.enc.hex_str(data), role: false, id: 0 })
+}
+
+priv fn replay(client: bool, a: [u8], b: [u8], steps: [Step]) -> Option<Vec<Step>> {
+    let sessions: [blind_relay.Session; 2] = if client {
+        [blind_relay.Session.client(a), blind_relay.Session.client(b)]
+    } else {
+        [blind_relay.Session.server(a), blind_relay.Session.server(b)]
+    }
+    let server = blind_relay.Server.new(8)
+    let events = Vec.new<Step>()
+    for step in steps {
+        let i = step.side
+        if i >= 2 { return .None }
+        let .Ok(data) = try std.enc.hex_decode_vec(step.hex) else { return .None }
+        if step.action != "recv" {
+            let frame = match step.action {
+                "open" => sessions[i].open_with_handshake(data),
+                "pair" => sessions[i].pair(step.role, data, step.id),
+                "unpair" => sessions[i].unpair(data),
+                "close" => sessions[i].close(),
+                _ => return .None
+            }
+            let .Some(out) = frame else { return .None }
+            emit(mut events, i, "write", out)
+            continue
+        }
+        let .Some(received) = sessions[i].recv(data) else { return .None }
+        for event in received {
+            match event {
+                .Open => emit(mut events, i, "open", sessions[i].handshake),
+                .Send(out) => emit(mut events, i, "write", out),
+                .Close => {
+                    server.disconnect(i)
+                    emit(mut events, i, "close", [])
+                },
+                .Refused => {
+                    server.disconnect(i)
+                    emit(mut events, i, "refused", [])
+                },
+                .Unpair(token) => {
+                    let matched = server.unpair(i, token)
+                    emit(mut events, i, if matched { "unpair" } else { "unknown" }, token)
+                },
+                .Pair(pair) => {
+                    events.push(Step {
+                        side: i, action: "pair", hex: std.enc.hex_str(pair.token),
+                        role: pair.is_initiator, id: pair.id
+                    })
+                    if !client && server.pair(i, pair) is .Some(link) {
+                        let r = link.responder.session
+                        let initiator = link.initiator.session
+                        let .Some(first) = sessions[r].pair(false, link.token, 3) else { return .None }
+                        let .Some(second) = sessions[initiator].pair(true, link.token, 4) else { return .None }
+                        emit(mut events, r, "write", first)
+                        emit(mut events, initiator, "write", second)
+                    }
+                }
+            }
+        }
+    }
+    .Some(move events)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    if args.len() == 1 && args[0] == "batch" {
+        let .Some(frames) = protomux.decode(input) else { return 1 }
+        let .Some(encoded) = protomux.batch(frames) else { return 1 }
+        std.sys.Stdio.write_out(encoded)?
+        return 0
+    }
+    if args.len() != 3 || (args[0] != "client" && args[0] != "server") { return 2 }
+    let .Ok(a) = try std.enc.hex_decode_vec(args[1]) else { return 1 }
+    let .Ok(b) = try std.enc.hex_decode_vec(args[2]) else { return 1 }
+    let .Ok(steps) = try std.json.decode_bytes<Vec<Step>>(input) else { return 1 }
+    let .Some(events) = replay(args[0] == "client", a, b, steps) else { return 1 }
+    std.sys.Stdio.write_out(std.json.encode(events))?
+    0
+}

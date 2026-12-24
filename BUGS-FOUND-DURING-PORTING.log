@@ -1,0 +1,44 @@
+2026-12-24 | qui-br7u | compact-encoding 2.19.0 | lexint.js | open upstream
+Encoding 4294967296 through 4294967546 emits a second ff marker. Standalone
+decoding throws "Out of bounds" and a stream can consume the following field.
+9007199254740991 and 9007199254740992 both encode to ff140fffffffffff and
+decode as 9007199254740731. Reproduced by the cases in interop/compact-encoding/lexint.
+Blood preserves the JS wire format and documents the unsafe range.
+
+2026-12-24 | qui-br7u | compact-encoding 2.19.0 | index.js arraybuffer | open upstream
+Decode the two bytes 03 7b with state.end = 2. JS returned 7b 00 00 and
+advanced state.start to 4, past the end of the frame. Blood rejects the
+truncated input before allocating. See interop/compact-encoding/runner/README.md.
+
+2026-12-24 | qui-br7u | compact-encoding 2.19.0 | index.js date | open upstream
+Round-tripping new Date(-4503599627370497) produced +4503599627370496 ms.
+Dates earlier than -2^52 ms can lose their sign. The native port preserves
+these wire bytes. See interop/compact-encoding/date/cases.mjs.
+
+2026-12-24 | qui-0v6c | dht-rpc 6.26.2 | lib/io.js lines 106–120 | open upstream
+JS matches outstanding replies by transaction ID alone. A reply with a
+matching ID from a different UDP endpoint can settle the wrong request.
+The Blood socket also checks the observed source address and port.
+The three-socket case in interop/dht/socket/main.blood exercises both paths.
+
+2026-12-24 | qui-fmgn | hyperdht 6.29.0 | lib/persistent.js lines 100–112, 279 | open upstream
+Pass onannounce a refresh-only m.announce with valid target, token and node
+ID. annSignable encodes the null peer before dispatching to _onrefresh.
+Reproduced TypeError reading relayAddresses in lib/messages.js line 301.
+interop/dht/records/verify.mjs tests the codec and JS refresh handler
+separately. The Blood cache processes the peerless refresh directly.
+
+2026-12-24 | qui-aw9d | Quince 0.1.2 | src/smtp/session.ts lines 154–161 and src/index.ts lines 600–626
+A rejected async onMessage still yields SMTP 250. Incoming P2P delivery
+also sends an ACK before storeMessage or file transfer completion. A failed
+write can therefore leave a sender believing delivery succeeded. The Blood
+server requires an explicit storage result before acknowledging DATA.
+The JS reference remains unchanged.
+
+2026-12-24 | qui-aw9d | Quince 0.1.2 | src/crypto.ts and src/index.ts lines 594–626
+Modifying From or To on signed mail leaves JS verifyMessage valid because
+only the body is signed. A changed body produces an invalid signature, but
+the original receiver still acknowledges and stores it as unverified. See
+interop/mail/codec/verify.mjs for the assertion cases. Blood rejects invalid
+signatures and binds the sender and recipient to authenticated keys. Subject
+and Message-ID remain outside the compatible body signature.

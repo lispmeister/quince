@@ -1,0 +1,24 @@
+---
+id: qui-br7u
+status: in_progress
+deps: []
+links: []
+created: 2026-12-24T11:01:34Z
+type: task
+priority: 1
+assignee: lispmeister
+---
+# Maintain the porting bug log
+
+Append confirmed bugs and JS reference issues observed while implementing Plan 001 to BUGS-FOUND-DURING-PORTING.log. Include previous findings supported by evidence.
+
+## Acceptance Criteria
+
+Track component, version or path, reproduction, effect and status for each issue without rewriting prior entries. Record the append-only convention for subsequent work.
+
+
+## Notes
+
+**2026-12-24T11:02:34Z**
+
+Recorded earlier encoding, RPC, HyperDHT, SMTP and signature findings with reproducible cases or reference code paths. Added append-only guidance to AGENTS.md.

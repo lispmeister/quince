@@ -1,0 +1,8 @@
+Package {
+    name: "relay_pairing"
+    entry: "relay_pairing.main"
+    deps: [
+        Dep { name: "blind_relay", source: .Path { path: "../../../deps/blind-relay" } },
+        Dep { name: "protomux", source: .Path { path: "../../../deps/protomux" } }
+    ]
+}

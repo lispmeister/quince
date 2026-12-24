@@ -88,3 +88,6 @@ jobs:
             if [[ $status != 77 ]]; then exit "$status"; fi
             echo "::warning::NAT lab skipped because the runner lacks tools or unprivileged namespaces"
           }
+
+      - name: Verify Protomux pairing and encrypted UDX through a blind relay
+        run: interop/relay/run.sh

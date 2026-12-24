@@ -30,3 +30,11 @@
 	path = deps/dht-rpc
 	url = https://github.com/lispmeister/dht-rpc.git
 	branch = blood-port
+[submodule "deps/protomux"]
+	path = deps/protomux
+	url = https://github.com/lispmeister/protomux.git
+	branch = blood-port
+[submodule "deps/blind-relay"]
+	path = deps/blind-relay
+	url = https://github.com/lispmeister/blind-relay.git
+	branch = blood-port

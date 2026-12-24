@@ -25,3 +25,5 @@ for family in rpc records network direct; do
   blood build "$name.main" -o "$work/$family"
   node "interop/dht/$family/verify.mjs" "$work/$family"
 done
+blood build dht_server.main -o "$work/server"
+node interop/dht/server/verify.mjs "$work/server" "$work/direct"

@@ -1,6 +1,6 @@
 ---
 id: qui-ox0d
-status: in_progress
+status: closed
 deps: [qui-bnlv]
 links: []
 created: 2026-12-24T10:47:29Z
@@ -26,3 +26,7 @@ Implemented discovery_connect with one absolute deadline, filtered bootstrap, bo
 **2026-12-24T10:55:44Z**
 
 Published 53bb78c and 42c361e in hyperdht. The isolated direct driver passed 8/8, including successful key-only discovery, a missing peer and a silent seed meeting the overall deadline. All 23 integrated HyperDHT tests passed VM and native with clean check and lint.
+
+**2026-12-24T10:59:09Z**
+
+CI passed the direct and discovery driver on af9684b https://github.com/lispmeister/quince/actions/runs/51570161399. The optional NAT lab reported unsupported runner capabilities. Local namespace verification is recorded separately in qui-dxcg.

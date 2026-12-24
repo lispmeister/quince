@@ -96,3 +96,11 @@ the entry.
   for control events.
 
 
+
+## Porting bugs
+
+Append confirmed JavaScript issues and other bugs found during the port to
+`BUGS-FOUND-DURING-PORTING.log`. Include the date, related ticket, component
+and version or source path, reproduction, impact and current status. Append
+corrections and resolutions as new entries. Keep private keys, live tokens
+and user mail out of the log.
