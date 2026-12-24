@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import HyperDHT from 'hyperdht'
+import Noise from 'hyperdht/lib/noise-wrap.js'
 import { verifyMessage } from '../../src/crypto.ts'
 
 const cli = resolve(process.argv[2])
@@ -88,9 +90,10 @@ test('direct authenticated SMTP delivers binary attachments and dot-only lines',
 
 test('revocation blocks delivery and a restarted worker retries the durable job', async t => {
   const { a, b, alice, bob } = await setup(t)
-  execute(b, ['disallow', alice])
   const server = start(t, b, ['receive', host, '0'])
-  const result = execute(a, ['send', bob, host, await server.next(), 'retry', 'survives restart'], 75)
+  const port = await server.next()
+  execute(b, ['disallow', alice])
+  const result = execute(a, ['send', bob, host, port, 'retry', 'survives restart'], 75)
   assert.equal(await server.status, 1)
   const id = execute(a, ['queue'])
   assert.match(id, idPattern)
@@ -113,9 +116,9 @@ test('a silent direct route falls back to an authorized encrypted relay', async 
   const { a, b, alice, bob, base } = await setup(t)
   const relay = join(base, 'relay')
   const key = execute(relay, ['init'])
-  for (const peer of [alice, bob]) execute(relay, ['allow', peer])
   const service = start(t, relay, ['relay', host, '0', '0'])
   const [first, second] = (await service.next()).split(' ')
+  for (const peer of [alice, bob]) execute(relay, ['allow', peer])
   const config = {
     QUINCE_RELAY_KEY: key, QUINCE_RELAY_HOST: host,
     QUINCE_RELAY_TOKEN: execute(a, ['pair-token'])
@@ -134,6 +137,32 @@ test('a silent direct route falls back to an authorized encrypted relay', async 
   assert.equal(execute(relay, ['inbox']), '')
 })
 
+test('a live relay checks each control key when it arrives', { timeout: 10000 }, async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'quince-relay-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const key = Buffer.from(execute(root, ['init']), 'hex')
+  const first = HyperDHT.keyPair()
+  const second = HyperDHT.keyPair()
+  execute(root, ['allow', second.publicKey.toString('hex')])
+  const service = start(t, root, ['relay-serve', host, '0', '0'])
+  const [a, b] = (await service.next()).split(' ').map(Number)
+  const dht = new HyperDHT({ host, port: [0, 0], bootstrap: [], nodes: [], ephemeral: true })
+  t.after(() => dht.destroy())
+  await dht.fullyBootstrapped()
+  // Inspect the authenticated decision itself. A subsequent SMTP refusal
+  // or a timeout would not prove the control handshake was denied.
+  async function handshake(pair, port) {
+    const wrap = new Noise(pair, key)
+    const noise = wrap.send({ error: 0, firewall: 2, udx: { id: 101, seq: 0 }, secretStream: {} })
+    const reply = await dht._router.peerHandshake(HyperDHT.hash(key), { noise }, { host, port })
+    return wrap.recv(reply.noise).error
+  }
+  execute(root, ['allow', first.publicKey.toString('hex')])
+  assert.equal(await handshake(first, a), 0)
+  execute(root, ['disallow', second.publicKey.toString('hex')])
+  assert.equal(await handshake(second, b), 1)
+})
+
 test('help and invalid commands leave no account or private keys behind', async t => {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-invalid-'))
   t.after(() => rm(base, { recursive: true, force: true }))
@@ -146,7 +175,7 @@ test('help and invalid commands leave no account or private keys behind', async 
   }
 })
 
-test('one server receives sequential queued jobs and refreshes the whitelist', async t => {
+test('an idle server accepts the first send after a grant and refreshes between jobs', async t => {
   const { a, b, alice, bob } = await setup(t)
   const reserve = createSocket('udp4')
   reserve.bind(0, host)
@@ -154,8 +183,10 @@ test('one server receives sequential queued jobs and refreshes the whitelist', a
   const port = String(reserve.address().port)
   reserve.close()
   await once(reserve, 'close')
+  execute(b, ['disallow', alice])
   const server = start(t, b, ['serve', host, port])
   assert.equal(await server.next(), port)
+  execute(b, ['allow', alice])
   const ids = ['one', 'two'].map(text =>
     execute(a, ['enqueue', bob, 'Queued', text]).split(' ')[1])
   const sent = execute(a, ['flush', bob, host, port])

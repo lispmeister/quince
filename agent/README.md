@@ -19,6 +19,10 @@ For peer, presence and introduction endpoints see the [peer API](../docs/native-
 Every request requires `Authorization: Bearer TOKEN`. Use HTTP/1.1 with
 one request per connection. Send JSON bodies with an explicit Content-Length.
 Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are rejected.
+While receiving a request or writing a response, the agent closes a connection
+after 15 seconds without progress. The complete request, including headers and
+body, must arrive within two minutes of acceptance. This two-minute limit
+excludes file staging, response downloads and event streams.
 
 | Method and path | Result |
 | --- | --- |
@@ -75,9 +79,10 @@ brackets. For example, the other user can send this reply.
 | --- | --- |
 | `contentType` | MIME type of the body, including a type such as `text/html` or `application/json`. The default is UTF-8 plain text. An optional charset parameter must specify UTF-8. Quince builds the multipart wrapper for attachments. |
 | `messageType` | A single ASCII token up to 127 bytes, stored as `X-Quince-Message-Type`. |
-| `inReplyTo` | A single bracketed Message-ID. Also appended to References when absent. |
-| `references` | An optional array of bracketed Message-IDs, up to 32 entries including the parent. When omitted, a reply to the original sender inherits the ancestor chain from the local inbox. |
+| `inReplyTo` | A single bracketed Message-ID, including external dot-atom IDs such as `<topic=abc@example.net>`. Quince appends this parent to References if missing. |
+| `references` | An optional array of bracketed Message-IDs, up to 32 entries including the parent. When omitted, a reply to the original sender inherits the ancestor chain from the local inbox. A supplied array replaces that chain. Send `[]` to include only the direct parent. |
 
+Each Message-ID may be up to 256 bytes including the brackets.
 Unsupported or repeated JSON fields return 400. Unsafe header values are
 rejected before enqueue. Outer message headers can help organize mail.
 The signature authenticates the MIME body only. Check the authenticated
@@ -132,6 +137,12 @@ milliseconds, `inFlight` and `reason`. HTTP returns these entries in a
 to check an individual ID even after it leaves the queue. Its `state` is
 `queued`, `sent` or `cancelled`. A sent message has a peer acknowledgement.
 Associated file transfers can still be in progress.
+
+The last failed attempt reports `connection timed out`, `connection rejected`,
+`transport error` or `delivery not acknowledged`. The last category means
+the sender lacks a positive mail acknowledgement. A local block or an
+unsupported file protocol takes precedence. Manual retry clears the previous
+failure. Fresh jobs and older records without a saved reason show an empty string.
 
 Use `quince ROOT queue retry ID` to make a permitted job eligible immediately.
 Automatic retries wait one second, then double up to a five-minute cap.
@@ -201,8 +212,12 @@ the applicable peer permission restored before it can resume.
 
 The SSE type `transfer.updated` reports a file's `id`, associated `message`,
 `sender`, `recipient`, `name`, `outgoing`, `state`, `verified` bytes, `total`
-bytes and `receipt` flag. For completed incoming transfers `path` is relative
-to the account. Prepend `/` and use the authenticated GET endpoint to
+bytes, `receipt` and `senderCancelled` flags. A sender cancellation stops
+automatic attempts and leaves already published files intact.
+For completed incoming transfers `path` is relative to the account.
+An empty path means no file is available at its original publication.
+After copying an account, run `quince ROOT transfers restore` with the service
+stopped. For a nonempty path, prepend `/` and use the authenticated GET endpoint to
 retrieve its bytes. Always use the returned name because a collision
 can change the published path. Refresh `GET /api/transfers?all=true` after
 a reconnect hint or service restart.

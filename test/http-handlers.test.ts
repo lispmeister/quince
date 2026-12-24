@@ -190,8 +190,9 @@ function makeContext(overrides: Partial<HttpContext> = {}): HttpContext {
   }
 }
 
-beforeEach(() => {
+beforeEach(t => {
   testMediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quince-media-test-'))
+  t.after(() => fs.rmSync(testMediaDir, { recursive: true, force: true }))
 })
 
 // --- Inbox ---

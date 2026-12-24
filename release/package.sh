@@ -22,7 +22,7 @@ cp "$binary" "$tree/bin/quince"
 cp "$binary.build" "$tmp/receipt"
 cd "$root"
 source release/manifest.sh
-record_inputs > "$tree/MANIFEST.txt"
+record_inputs distribution > "$tree/MANIFEST.txt"
 record_binary "$tree/bin/quince" >> "$tree/MANIFEST.txt"
 [[ ${3:-$platform} == "$platform" ]] || { echo "Platform mismatch: $platform" >&2; exit 1; }
 cmp -s "$tmp/receipt" "$tree/MANIFEST.txt" || {

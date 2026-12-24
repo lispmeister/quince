@@ -54,7 +54,7 @@ export interface HttpContext {
   getGateRule: (id: string) => GateRule | undefined
   updateGateRule: (id: string, action: RuleAction, conditions: RuleConditions) => GateRule | null
   removeGateRule: (id: string) => boolean
-  reorderGateRules: (ids: string[]) => GateRule[]
+  reorderGateRules: (ids: string[]) => GateRule[] | null
   sseManager?: SseManager
 }
 
@@ -619,10 +619,11 @@ export function handleReorderGateRules(req: HttpRequest, _params: RouteParams, c
     return errorResponse(400, 'Invalid JSON body')
   }
 
-  if (!Array.isArray(payload.ids)) {
-    return errorResponse(400, 'Missing or invalid field: ids (must be an array)')
+  if (!Array.isArray(payload?.ids) || payload.ids.some(id => typeof id !== 'string')) {
+    return errorResponse(400, 'Missing or invalid field: ids (must be an array of strings)')
   }
 
   const rules = ctx.reorderGateRules(payload.ids)
+  if (!rules) return errorResponse(400, 'Rule IDs must be distinct and refer to existing rules')
   return jsonResponse({ rules })
 }

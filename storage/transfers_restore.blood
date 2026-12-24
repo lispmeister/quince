@@ -1,0 +1,68 @@
+namespace quince_store
+
+@derive(std.Json)
+pub struct RestoreReport {
+    pub verified: u64 = 0
+    pub missing: u64 = 0
+    pub invalid: u64 = 0
+    pub rejected: Vec<str> = []
+}
+
+priv fn restore_source(root: str, item: Transfer) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    open_media(base, item.offer.sender, item.path)?
+}
+
+// Copying an account changes inode and ctime. Only an explicit local
+// restore may rebind a completed record. Hash outside the account lock,
+// then check the name, generation and checkpoint again under the lock.
+priv fn restore_one(root: str, prior: Checkpoint, fd: std.os.Fd) -> bool needs { std.os.Libc, std.sys.Random } {
+    let offer = prior.item.offer
+    let .Ok(st) = try fd.fstat() else { return false }
+    if std.sys.stat_size(st) != offer.size.to_i64() || !digest_matches(fd, offer) { return false }
+    let token = stamp(st)
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, offer.id) else { return false }
+    if cp.item.outgoing || cp.item.state != "complete" || cp.proof != prior.proof ||
+       cp.item.path != prior.item.path || cp.item.offer.digest != offer.digest ||
+       !mine(base, offer.recipient) || !current_media(base, cp.item, token) { return false }
+    if cp.stamp == token { return true }
+    cp.stamp = move token
+    save_checkpoint(dir, cp, true)
+}
+
+/// Missing names are normal after archival. Leave changed content
+/// unavailable and identify the affected records for the operator.
+pub fn restore_media(root: str) -> Option<RestoreReport> needs { std.os.Libc, std.sys.Random } {
+    let .Ok(dir) = try transfer_dir(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(ids) = transfer_ids(dir) else { return .None }
+    let report = RestoreReport {}
+    for id in ids {
+        let .Some(cp) = checkpoint(dir, id) else { return .None }
+        if cp.item.outgoing || cp.item.state != "complete" { continue }
+        let fd = restore_source(root, cp.item) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT {
+                    report.missing += 1
+                } else {
+                    report.invalid += 1
+                    report.rejected.push(id.clone())
+                }
+                continue
+            }
+        }
+        defer std.os.close_quiet(move fd)
+        if restore_one(root, cp, fd) {
+            report.verified += 1
+        } else {
+            report.invalid += 1
+            report.rejected.push(id.clone())
+        }
+    }
+    .Some(move report)
+}

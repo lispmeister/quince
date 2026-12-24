@@ -44,6 +44,31 @@ test "agent HTTP: optional message fields and explicit public-key recipients" {
     assert entry.body.is_none()
 }
 
+test "agent HTTP: idle and total read limits are independent" {
+    let request = test_session()
+    request.accepted_ms = 100
+    request.active_ms = 100
+    assert !expired(request, 15100) && expired(request, 15101)
+    request.active_ms = 15000
+    assert !expired(request, 15101)
+    request.active_ms = 120000
+    assert !expired(request, 120100) && expired(request, 120101)
+    request.closing = true
+    assert !expired(request, 120101) && expired(request, 135001)
+    request.protocol = .Events
+    assert !expired(request, 135001)
+}
+
+test "agent HTTP: omitted reply references can inherit, explicit arrays override" {
+    let omitted = std.json.decode<Send>("{\"to\":\"bob\"}")?
+    let empty = std.json.decode<Send>("{\"to\":\"bob\",\"references\":[]}")?
+    let custom = std.json.decode<Send>("{\"to\":\"bob\",\"references\":[\"<a@b>\"]}")?
+    assert omitted.references.is_none()
+    assert empty.references.get()?.is_empty()
+    assert custom.references.get()?[0] == "<a@b>"
+    assert !local_fields("{\"to\":\"bob\",\"references\":null}", false)
+}
+
 test "agent events: bounded replay, filter and keepalive" {
     let events = events_new()
     for i in 0..130 { publish(mut events, "message.received", "$i") }

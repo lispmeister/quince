@@ -44,9 +44,12 @@ pub fn inbox_rows(root: str) -> Option<Vec<InboxRow>> needs { std.os.Libc } {
 
 // Cache version, generation, inode and mutation times prevent reuse after
 // deletion, replacement or a parser upgrade. The digest catches torn data.
-priv const SEARCH_LIMIT: u64 = 12 * 1024 * 1024
+// I3 packs UTF-8 directly. Allow three bytes per source byte for charset
+// conversion, another copy of attachment Content-Type (which may include
+// the filename), and space for the 64 KiB outer headers and derived fields.
+priv const SEARCH_LIMIT: u64 = 4 * quince_mail.MAX_MAIL_BYTES + 1024 * 1024
 
-@derive(std.Json)
+@derive(bind.Pack)
 priv struct Cached {
     id: str
     generation: str
@@ -64,11 +67,14 @@ priv fn cached_bytes(root: str, id: str) -> Option<std.bytes.Bytes> needs { std.
 
 priv fn cached_view(root: str, entry: InboxRow) -> Option<quince_mail.Parsed> needs { std.os.Libc } {
     let .Some(data) = cached_bytes(root, entry.id) else { return .None }
-    if data.len() <= 66 || !std.bytes.starts_with(data, "I2") { return .None }
+    if data.len() <= 66 || !std.bytes.starts_with(data, "I3") { return .None }
     let bytes = data.view_of()[66..]
     let .Ok(hash) = try data.to_str_range(2, 66) else { return .None }
     if hash != fingerprint(bytes) { return .None }
-    let .Ok(cache) = try std.json.decode_bytes<Cached>(bytes) else { return .None }
+    let .Ok(reader) = try bind.reader_with_limit(bytes, SEARCH_LIMIT) else { return .None }
+    let decoded: Option<Cached> = try bind.Pack.unpack(bytes, mut reader)
+    let .Some(cache) = decoded else { return .None }
+    if (try bind.finished(bytes, reader)).is_err() { return .None }
     if cache.id != entry.id || cache.generation != entry.receipt.generation ||
        cache.revision != entry.revision { return .None }
     .Some(move cache.view)
@@ -77,13 +83,16 @@ priv fn cached_view(root: str, entry: InboxRow) -> Option<quince_mail.Parsed> ne
 priv fn cache_view(root: str, entry: InboxRow, view: quince_mail.Parsed) -> bool
     needs { std.os.Libc, std.sys.Random }
 {
-    let json = std.json.encode(Cached {
+    let encoded = std.buf.filled<u8>(66, 0)
+    bind.Pack.pack(Cached {
         id: entry.id.clone(), generation: entry.receipt.generation.clone(),
         revision: entry.revision.clone(), view: view.clone()
-    })
-    if json.len() + 66 > SEARCH_LIMIT { return false }
-    let encoded = "I2${fingerprint(json)}"
-    encoded.push(json)
+    }, mut encoded)
+    if encoded.len() > SEARCH_LIMIT { return false }
+    let hash = fingerprint(encoded.view_of()[66..])
+    if hash.len() != 64 { return false }
+    encoded.copy_from_str(0, "I3", 0, 2)
+    encoded.copy_from_str(2, hash, 0, 64)
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "inbox") else { return false }
@@ -94,7 +103,7 @@ priv fn cache_view(root: str, entry: InboxRow, view: quince_mail.Parsed) -> bool
     defer std.os.DirFd.close_quiet(move index)
     let name = "${entry.id}.idx"
     if exists(index, name).is_none() { return false }
-    (try persist(index, name, encoded, true)).is_ok()
+    (try persist(index, name, encoded.view_of(), true)).is_ok()
 }
 
 /// Decode one message at a time. Never require index writes to read mail.

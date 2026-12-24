@@ -68,6 +68,22 @@ priv fn finish_target(base: std.os.DirFd, dir: std.os.DirFd, mut cp: Checkpoint)
     save_checkpoint(dir, cp, true)
 }
 
+// An old email or saved URL can outlive the file on disk. A completed
+// transfer owns its name permanently, even after the user archives it.
+// Also reserve pending publication intents until crash recovery runs.
+priv fn unused_name(dir: std.os.DirFd, dest: std.os.DirFd, sender: str, name: str) -> bool needs { std.os.Libc } {
+    if !available(dest, name) { return false }
+    let .Some(ids) = transfer_ids(dir) else { return false }
+    let folded = std.text.ascii_lower_str(name)
+    for id in ids {
+        let .Some(cp) = checkpoint(dir, id) else { return false }
+        if cp.item.outgoing || cp.item.offer.sender != sender { continue }
+        if std.text.ascii_lower_str(cp.item.path) == folded ||
+           std.text.ascii_lower_str(cp.target) == folded { return false }
+    }
+    true
+}
+
 @derive(Copy)
 priv enum FinalStep { Verify, Publish }
 
@@ -93,10 +109,10 @@ priv fn commit_target(root: str, prior: Checkpoint, token: str, step: FinalStep)
     let .Ok(dest) = try destination(base, offer.sender) else { return false }
     defer std.os.DirFd.close_quiet(move dest)
     cp.target = offer.name.clone()
-    if !available(dest, cp.target) {
+    if !unused_name(dir, dest, offer.sender, cp.target) {
         let alternate = "$id-${offer.name}"
         cp.target = if quince_mail.media_name(alternate) { move alternate } else { id.clone() }
-        if !available(dest, cp.target) { return false }
+        if !unused_name(dir, dest, offer.sender, cp.target) { return false }
     }
     cp.stamp = link_stamp(st)
     if !save_checkpoint(dir, cp, true) ||
@@ -120,15 +136,19 @@ pub fn verify_file(root: str, id: str, peer: str) -> bool needs { std.os.Libc, s
     let .Ok(st) = try fd.fstat() else { return false }
     if std.sys.stat_size(st) != offer.size.to_i64() { return false }
     if cp.checked == stamp(st) { return true }
+    for i in 0..chunks(offer) { if !has_chunk(bits, i) { return false } }
+    digest_matches(fd, offer) && commit_target(root, cp, stamp(st), .Verify)
+}
+
+priv fn digest_matches(fd: std.os.Fd, offer: quince_mail.Offer) -> bool needs { std.os.Libc } {
     let .Ok(hash) = try std.crypto.Blake2b.new_with_len(32) else { return false }
     for i in 0..chunks(offer) {
-        if !has_chunk(bits, i) { return false }
         let .Some(data) = read_at(fd, i * offer.chunk, chunk_size(offer, i)) else { return false }
         hash.update(data)
     }
     let digest: [u8; 32] = [0; 32]
     hash.finish_into(mut digest)
-    std.enc.hex_str(digest) == offer.digest && commit_target(root, cp, stamp(st), .Verify)
+    std.enc.hex_str(digest) == offer.digest
 }
 
 /// Check the local grant, checkpoint and verified descriptor generation
@@ -146,12 +166,32 @@ pub fn publish_file(root: str, id: str, peer: str) -> bool needs { std.os.Libc, 
 
 priv fn published(dir: std.os.DirFd, peer: str, name: str, token: str) -> bool needs { std.os.Libc } {
     let .Some(ids) = transfer_ids(dir) else { return false }
+    let matched = false
     for id in ids {
         let .Some(cp) = checkpoint(dir, id) else { return false }
-        if !cp.item.outgoing && cp.item.state == "complete" && cp.item.offer.sender == peer &&
-           cp.item.path == name && cp.stamp == token { return true }
+        if !cp.item.outgoing && cp.item.state == "complete" && cp.item.offer.sender == peer && cp.item.path == name {
+            // A pre-upgrade account can already have an ambiguous URL.
+            if matched || cp.stamp != token { return false }
+            matched = true
+        }
     }
-    false
+    matched
+}
+
+priv fn open_media(base: std.os.DirFd, peer: str, name: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let media = folder(base, "media")?
+    defer std.os.DirFd.close_quiet(move media)
+    let dest = media.open_dir_at_nofollow(peer)?
+    defer std.os.DirFd.close_quiet(move dest)
+    if !private_mode(dest.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
+    open_private(dest, name, std.os.O_RDONLY)?
+}
+
+priv fn current_media(base: std.os.DirFd, item: Transfer, token: str) -> bool needs { std.os.Libc } {
+    let .Ok(fd) = try open_media(base, item.offer.sender, item.path) else { return false }
+    defer std.os.close_quiet(move fd)
+    let .Ok(st) = try fd.fstat() else { return false }
+    stamp(st) == token
 }
 
 priv fn confirmed_media(root: str, peer: str, name: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
@@ -162,12 +202,7 @@ priv fn confirmed_media(root: str, peer: str, name: str) -> std.os.Fd needs { st
     defer std.os.DirFd.close_quiet(move base)
     let dir = folder(base, "transfers")?
     defer std.os.DirFd.close_quiet(move dir)
-    let media = folder(base, "media")?
-    defer std.os.DirFd.close_quiet(move media)
-    let dest = media.open_dir_at_nofollow(peer)?
-    defer std.os.DirFd.close_quiet(move dest)
-    if !private_mode(dest.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
-    let fd = open_private(dest, name, std.os.O_RDONLY)?
+    let fd = open_media(base, peer, name)?
     errdefer std.os.close_quiet(move fd)
     if !published(dir, peer, name, stamp(fd.fstat()?)) { fail std.os.Errno { code: std.os.EPERM } }
     move fd

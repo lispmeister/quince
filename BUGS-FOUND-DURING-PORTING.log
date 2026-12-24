@@ -843,3 +843,120 @@ directory. This can stop unrelated services. The script was not run.
 Inspection shows any Message-ID in the newest file passes the delivery
 check. When the expected subject appears, both branches of the count
 check pass. These assertions can miss incorrect delivery or filtering.
+
+2026-12-25 | qui-jqkz | qui-1vmv N01 | storage/transfers_publish.blood and storage/transfers.blood | resolved
+Reserve original and alternate names for the life of each publication. Hide
+moved paths and reject ambiguous historical URLs. The recovery test checks
+that an archived report URL stays unavailable when the same peer sends a
+different report.
+
+2026-12-25 | qui-lytj | qui-1vmv N02 | storage/transfers_restore.blood and app/files.blood | resolved
+Added transfers restore for a stopped account. Rebind the copied file only
+after checking size, digest and generation. A copied 13-byte file counts
+against quota both before and after validation. A same-size edit failed
+verification. Archival released the reservation.
+
+2026-12-25 | qui-t6fc | qui-1vmv N03 | delivery/files.blood and storage/transfers.blood | resolved
+Return an authenticated cancellation separately from a busy lease. The
+receiver retires the pull, preserves mail and any published file, and reports
+senderCancelled. Tests pass before and after mail delivery and during an
+active pull.
+
+2026-12-25 | qui-d8tj | qui-1vmv N04 | storage/grants.blood and storage/transfers_stage.blood | resolved
+Refuse a self-addressed out-of-band attachment before creating a snapshot.
+Direct mail to the same approved key works. The recovery suite confirms both
+stage and enqueue reject this selection without leftover jobs.
+
+2026-12-25 | qui-zhmh | qui-1vmv N05 | app/outgoing.blood | resolved
+Hold the per-destination session lock only while sending. A manual fetch
+succeeded from the same peer while an idle worker continued polling.
+
+2026-12-25 | qui-92xd | qui-1vmv N06 | app/network.blood and app/rendezvous.blood | resolved
+Check the contact marker when each peer authenticates. The first direct send
+after a grant and live relay control decisions passed on loopback.
+
+2026-12-25 | qui-crsh | qui-1vmv N07 | deps/hyperdht 1072aff negotiated.blood and punch.blood | resolved
+Keep the accepted routed reply through the first punch for up to two matching
+retries within one second. The maintained interop case recovered a lost reply
+and ignored unrelated requests. Verified the fork revision on blood-port.
+
+2026-12-25 | qui-oxzo | qui-1vmv N08 | app/bootstrap.blood | resolved
+Pause registry processing on temporary contact lock contention. A
+three-second hold preserved registrations and service resumed on the same
+socket.
+
+2026-12-25 | qui-lxoa | qui-1vmv N09 | mail/metadata.blood and mail/parsed.blood | resolved
+Accept dot-atom characters in external references while checking local IDs
+separately. Both SMTP ancestors survived detail, search and HTTP reply.
+
+2026-12-25 | qui-cfy1 | qui-1vmv N10 | storage/search.blood | resolved
+Pack I3 cache entries as bounded UTF-8 data with the original integrity and
+revision checks. Reindex of the mixed mailbox succeeded and repeated search
+reused the index inode for the 53,300-line table.
+
+2026-12-25 | qui-y9os | qui-1vmv N11 | storage/transfers.blood and delivery/files.blood | resolved
+Lease each active transfer on the receiving side too. The 1 GiB restart test
+observed interrupted on the receiver before revocation, with 359137280
+verified bytes retained.
+
+2026-12-25 | qui-0zpu | qui-1vmv N12 | agent/routes.blood | resolved
+Preserve whether references was supplied. SMTP and HTTP round trips verify
+omission inherits ancestors, an empty list keeps only the direct parent, and
+explicit references replace the inherited list.
+
+2026-12-25 | qui-h21s | qui-1vmv N13 | agent/server.blood | resolved
+Refresh the idle clock on HTTP reads and bound total request reception at two
+minutes. The 16-second submission queued once and a stalled connection
+closed.
+
+2026-12-25 | qui-ps6t | qui-1vmv N14 | storage/queue.blood, app/outgoing.blood and app/rendezvous.blood | resolved
+Persist the last failure category in the high byte of the attempt word. Keep
+the 80-byte prefix and original MIME. A timeout survived process restart,
+explicit retry cleared it and a rejected connection recorded the second
+failure.
+
+2026-12-25 | qui-yx0k | qui-1vmv J01 | src/queue/queue.ts and src/index.ts | resolved
+Rearm the retry timer on load and after every outcome. Exclude active
+attempts from timer and peer-triggered retries. Compiled production queue
+tests cover restart, success, failure and expiry.
+
+2026-12-25 | qui-ttrj | qui-1vmv J02 | src/http/server.ts | resolved
+Read headers and Content-Length as bytes, then decode the complete body once.
+A split UTF-8 character reached the real send callback intact.
+
+2026-12-25 | qui-p9ja | qui-1vmv J03 | src/inbox.ts | resolved
+Parse and unfold only the original header block. Production inbox tests keep
+body text out of stored metadata.
+
+2026-12-25 | qui-poro | qui-1vmv J04 | src/gate-rules.ts and src/http/handlers.ts | resolved
+Reject unknown or duplicate IDs before saving. Partial reorders preserve the
+relative order of remaining rules and invalid HTTP requests return 400.
+
+2026-12-25 | qui-8gsc | qui-1vmv T01 | test/run-tests.sh and test/loopback.mjs | resolved
+Use a private temporary home, ephemeral ports, a loopback discovery network
+and tracked children. All six unrelated listeners on the former ports
+survived the 37-check shell run.
+
+2026-12-25 | qui-sfdu | qui-1vmv T02 | test/check-mail.mjs and test/shell-harness.test.ts | resolved
+Match exact sent and received IDs, reply parent and result count. Negative
+fixtures reject the previously accepted wrong message and reply sets.
+
+2026-12-25 | qui-hl42 | qui-1vmv C01 | .github/workflows/blood.yml and interop/app/transfers.py | resolved
+Run the required bidirectional delivery checks on a 1 GiB file independently
+of optional NAT tooling. Both messages arrived before completion in the local
+test.
+
+2026-12-25 | qui-2m1o | qui-1vmv C02 | .github/workflows/blood.yml | resolved
+Run native CI on main and master pushes and pull requests while keeping
+blood-rewrite and version tags.
+
+2026-12-25 | qui-0882 | qui-1vmv C03 | release/manifest.sh and release/package.sh | resolved
+Distribution requires a clean tree and matching submodule pins. A private Git
+index reproduced the stable pin mismatch and packaging rejected it. A clean
+candidate built, packaged and passed installation smoke tests.
+
+2026-12-25 | qui-8gsc | test/http-handlers.test.ts | reproduced and resolved
+With a fresh TMPDIR, running the archived test suite left 74
+quince-media-test-* fixture directories behind. Remove each fixture
+on teardown and keep nested harness files under its private directory.
+The isolated rerun left no test directories.

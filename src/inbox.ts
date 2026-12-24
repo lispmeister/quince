@@ -37,10 +37,17 @@ function ensureInboxDir(): void {
   }
 }
 
-function extractHeader(mime: string, name: string): string {
-  const pattern = new RegExp(`^${name}:\\s*(.*)$`, 'mi')
-  const match = mime.match(pattern)
-  return match ? match[1]!.trim() : ''
+function parseHeaders(mime: string): Map<string, string> {
+  const end = mime.search(/(?:^|\r?\n)\r?\n/)
+  const block = end < 0 ? mime : mime.slice(0, end)
+  const headers = new Map<string, string>()
+  for (const line of block.replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/)) {
+    const colon = line.indexOf(':')
+    if (colon < 1) continue
+    const name = line.slice(0, colon).toLowerCase()
+    if (!headers.has(name)) headers.set(name, line.slice(colon + 1).trim())
+  }
+  return headers
 }
 
 function loadIndex(): InboxEntry[] {
@@ -81,27 +88,28 @@ export function storeMessage(
   fs.writeFileSync(filepath, mime)
 
   // Extract metadata from headers
+  const headers = parseHeaders(mime)
   const entry: InboxEntry = {
     id,
     file: filename,
-    from: extractHeader(mime, 'From'),
-    to: extractHeader(mime, 'To'),
-    subject: extractHeader(mime, 'Subject'),
+    from: headers.get('from') ?? '',
+    to: headers.get('to') ?? '',
+    subject: headers.get('subject') ?? '',
     senderPubkey,
     signatureValid,
     receivedAt
   }
 
   // Extract optional headers (only set if present)
-  const contentType = extractHeader(mime, 'Content-Type')
+  const contentType = headers.get('content-type')
   if (contentType) entry.contentType = contentType
-  const messageType = extractHeader(mime, 'X-Quince-Message-Type')
+  const messageType = headers.get('x-quince-message-type')
   if (messageType) entry.messageType = messageType
-  const messageId = extractHeader(mime, 'Message-ID')
+  const messageId = headers.get('message-id')
   if (messageId) entry.messageId = messageId
-  const inReplyTo = extractHeader(mime, 'In-Reply-To')
+  const inReplyTo = headers.get('in-reply-to')
   if (inReplyTo) entry.inReplyTo = inReplyTo
-  const references = extractHeader(mime, 'References')
+  const references = headers.get('references')
   if (references) entry.references = references
 
   // Append to index

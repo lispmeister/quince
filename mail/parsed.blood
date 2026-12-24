@@ -1,19 +1,19 @@
 namespace quince_mail
 
-@derive(std.Json)
+@derive(std.Json, bind.Pack)
 pub struct Header {
     pub name: str
     pub value: str
 }
 
-@derive(std.Json)
+@derive(std.Json, bind.Pack)
 pub struct AttachmentInfo {
     pub name: str
     pub contentType: str
 }
 
 /// A disposable view. Never serialize this back into a signed message.
-@derive(std.Json)
+@derive(std.Json, bind.Pack)
 pub struct Parsed {
     pub from: str = ""
     pub to: str = ""

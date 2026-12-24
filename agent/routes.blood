@@ -60,7 +60,7 @@ priv struct Send {
     contentType: str = "text/plain; charset=utf-8"
     messageType: str = ""
     inReplyTo: str = ""
-    references: Vec<str> = []
+    references: Option<Vec<str>> = .None
     attachments: Vec<File> = []
     files: Vec<str> = []
     inline: Vec<str> = []
@@ -71,9 +71,12 @@ priv struct Send {
 priv fn metadata(root: str, mail: Send, recipient: str) -> quince_mail.Metadata needs { std.os.Libc } {
     let tags = quince_mail.Metadata {
         content_type: mail.contentType.clone(), message_type: mail.messageType.clone(),
-        parent: mail.inReplyTo.clone(), references: mail.references.clone()
+        parent: mail.inReplyTo.clone()
     }
-    if !tags.references.is_empty() { return move tags }
+    if mail.references is .Some(chain) {
+        tags.references = chain.clone()
+        return move tags
+    }
     let .Some(id) = quince_mail.local_reference(mail.inReplyTo) else { return move tags }
     let .Some(entry) = quince_store.read_entry(root, id, .None) else { return move tags }
     if entry.receipt.sender != recipient { return move tags }

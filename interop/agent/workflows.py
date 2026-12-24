@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
@@ -385,6 +386,90 @@ def retrieve(pop, account, n, message):
     return BytesParser(policy=policy.default).parsebytes(raw)
 
 
+def http_progress(base, cli, stack):
+    a, b = [Client(base, name, cli, stack) for name in ("upload", "destination")]
+    a.run("allow", b.key)
+    a.local()
+    body = json.dumps({"to": b.key, "body": "progress" * 20000}).encode()
+    with closing(a.connection()) as idle, closing(a.connection()) as slow:
+        for conn in [idle, slow]:
+            conn.putrequest("POST", "/api/send")
+            conn.putheader("Authorization", a.headers["Authorization"])
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body[:1000])
+        # Both sockets outlive the 15 s idle deadline. Only one keeps making
+        # progress. The partial idle request must never enter the queue.
+        time.sleep(8)
+        slow.send(body[1000:80000])
+        assert not a.api("queue")["messages"]
+        time.sleep(8)
+        slow.send(body[80000:])
+        response = slow.getresponse()
+        assert response.status == 202
+        queued = json.loads(response.read())
+        idle.sock.settimeout(3)
+        assert idle.sock.recv(1) == b""
+        assert a.run("queue") == queued["id"]
+    a.stop()
+    print("PASS HTTP submission with progress across the idle deadline and stalled connection cleanup", flush=True)
+
+
+def search_cases(a, b):
+    def submit(mime):
+        with closing(Events(b, "message.received")) as received:
+            with smtplib.SMTP(HOST, a.ports["smtp_port"], timeout=30) as smtp:
+                smtp.login(a.root.name, a.token)
+                assert smtp.sendmail("alice@local.test", "bob@" + b.key + ".quincemail.com", mime) == {}
+            return received.next("message.received")["id"]
+
+    def search(account, **filters):
+        query = urlencode(filters)
+        page = account.api("inbox?" + query)
+        assert json.loads(account.run("search", query)) == page
+        return {item["id"] for item in page["messages"]}
+
+    ancestors = ["<topic=abc@example.net>", "<parent@example.net>"]
+    original = submit(("References: " + " ".join(ancestors) + "\r\n\r\nPlease reply\r\n").encode())
+    detail = b.api("inbox/" + original)
+    assert detail["references"] == ancestors
+    parent = detail["messageId"]
+    for ancestor in ancestors:
+        assert search(b, thread=ancestor) == {original}
+
+    def reply(in_reply_to, expected, **options):
+        result = b.api("send", 202, post=True, body={
+            "to": a.key, "body": "Reply", "inReplyTo": in_reply_to, **options
+        })
+        ident = result["id"]
+        wait(lambda: ident in a.run("inbox").splitlines())
+        parsed = a.api("inbox/" + ident)
+        assert parsed["inReplyTo"] == in_reply_to and parsed["references"] == expected
+        return ident
+
+    inherited = reply(parent, [*ancestors, parent])
+    empty = reply(parent, [parent], references=[])
+    custom = "<custom+ref@example.net>"
+    explicit = reply(parent, [custom, parent], references=[custom])
+    assert search(a, thread=parent) == {inherited, empty, explicit}
+    assert search(a, thread=custom) == {explicit}
+    for ancestor in ancestors:
+        direct = reply(ancestor, [ancestor])
+        assert search(a, thread=ancestor) == {inherited, direct}
+    print("PASS external SMTP references, thread search and omitted, empty and populated reply chains", flush=True)
+
+    # This fits the signed mail limit but its JSON-escaped text alone exceeds
+    # 12 MiB. Keep the index inode open to detect replacement on warm reads.
+    large = submit(b"Subject: table\r\n\r\n" + (b"id" + b"\t" * 126 + b"\r\n") * 53300)
+    assert b.run("reindex") == "Indexed 2 messages."
+    index = b.root / "index" / (large + ".idx")
+    with index.open("rb") as cached:
+        assert search(b, q="id") == {large}
+        assert search(b, q="please") == {original}
+        assert os.path.samestat(os.fstat(cached.fileno()), index.stat())
+    print("PASS mixed SMTP mailbox reindex and warm search of tab-separated text", flush=True)
+
+
 def mail_clients(base, cli, stack):
     seed, a, b = [Client(base, name, cli, stack) for name in ("seed", "alice", "bob")]
     for account in (a, b):
@@ -477,6 +562,7 @@ def mail_clients(base, cli, stack):
         b.run("remove", second)
         deleted.next("message.deleted", second)
     print("PASS ordinary SMTP and POP3, Unicode, dot lines, both file modes, raw byte equality, restart and deletion")
+    search_cases(a, b)
 
 
 if __name__ == "__main__":
@@ -488,4 +574,5 @@ if __name__ == "__main__":
         interrupted_selections(root, args.cli.resolve(), stack)
         grant_handoff(root, args.cli.resolve(), stack)
         queue_actions(root, args.cli.resolve(), stack)
+        http_progress(root, args.cli.resolve(), stack)
         mail_clients(root, args.cli.resolve(), stack)

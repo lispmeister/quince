@@ -2,10 +2,10 @@ name: Blood
 
 on:
   push:
-    branches: [blood-rewrite]
+    branches: [blood-rewrite, main, master]
     tags: ["v*"]
   pull_request:
-    branches: [blood-rewrite]
+    branches: [blood-rewrite, main, master]
 
 permissions:
   contents: read
@@ -98,7 +98,9 @@ jobs:
           python3 -I -B interop/agent/workflows.py "$RUNNER_TEMP/quince"
           node interop/delivery/peer.mjs "$RUNNER_TEMP/quince"
           node interop/delivery/files.mjs "$RUNNER_TEMP/quince"
-          python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince"
+          python3 -I -B interop/app/recovery.py "$RUNNER_TEMP/quince"
+          # Both directions must deliver mail before the file completes.
+          python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince" --mib 1024
           interop/mail/run.sh
 
       - name: Verify Noise IK and encrypted stream interoperability
@@ -125,6 +127,7 @@ jobs:
 
       - name: Package native Quince and verify installation without JavaScript
         run: |
+          release/verify-pins.sh "$RUNNER_TEMP/quince"
           cp "$RUNNER_TEMP/quince" "$RUNNER_TEMP/stale"
           cp "$RUNNER_TEMP/quince.build" "$RUNNER_TEMP/stale.build"
           printf 'changed' >> "$RUNNER_TEMP/stale"

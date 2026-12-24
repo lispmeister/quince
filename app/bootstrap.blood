@@ -6,7 +6,7 @@ priv fn bootstrap(root: str, bind: dht_rpc.Peer) -> u8
     needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio }
     fails { std.sys.IoError, std.os.Errno }
 {
-    let .Some(contacts) = quince_store.contacts(root) else { return 1 }
+    let contacts = quince_store.load_contacts(root)?
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { if (try watch.close()).is_err() {} }
     let node = hyperdht.Node.bind(bind)?
@@ -16,8 +16,14 @@ priv fn bootstrap(root: str, bind: dht_rpc.Peer) -> u8
     loop {
         if std.sys.Signals.try_recv(watch)?.is_some() { return 0 }
         if std.sys.Clock.now() >= next {
-            let .Some(updated) = quince_store.contacts(root) else { return 1 }
-            contacts = move updated
+            contacts = quince_store.load_contacts(root) catch {
+                std.os.Errno { code } => {
+                    // Retry the overdue refresh before servicing another
+                    // datagram. The bound node retains its registrations.
+                    if code == std.os.EAGAIN { continue }
+                    fail std.os.Errno { code }
+                }
+            }
             next = std.sys.Clock.now() + 250000000
         }
         if !node.service({ k => authorized(contacts, k) })? { std.sys.Clock.sleep(std.time.millis(1)) }

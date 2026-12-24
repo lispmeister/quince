@@ -10,6 +10,7 @@ pub struct Transfer {
     pub verified: u64
     pub path: str
     pub receipt: bool
+    pub senderCancelled: bool = false
 }
 
 // The signed offer's (potentially large) hash table is immutable and kept
@@ -126,8 +127,8 @@ priv fn manifest(dir: std.os.DirFd, cp: Checkpoint) -> Option<quince_mail.Offer>
 }
 
 // Hold an exclusive lease on the immutable hash table for the entire
-// sending session. A dead worker releases its lease even after SIGKILL.
-priv fn sender_lease(base: std.os.DirFd, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+// session on each end. A dead worker releases its lease even after SIGKILL.
+priv fn session_lease(base: std.os.DirFd, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
     if !file_id(id) { fail std.os.Errno { code: std.os.EINVAL } }
     let dir = folder(base, "transfers")?
     defer std.os.DirFd.close_quiet(move dir)
@@ -137,16 +138,19 @@ priv fn sender_lease(base: std.os.DirFd, id: str) -> std.os.Fd needs { std.os.Li
     move fd
 }
 
-pub fn file_sender(root: str, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+pub fn file_session(root: str, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
     let base = locked(root)?
     defer std.os.DirFd.close_quiet(move base)
-    sender_lease(base, id)?
+    session_lease(base, id)?
 }
 
-priv fn show_transfer(base: std.os.DirFd, move item: Transfer) -> Transfer needs { std.os.Libc } {
+priv fn show_transfer(base: std.os.DirFd, move item: Transfer, token: str) -> Transfer needs { std.os.Libc } {
     if !terminal(item.state) && !cleared(base, counterpart(item)) { item.state = "blocked" }
-    if item.outgoing && item.state == "active" {
-        if (try sender_lease(base, item.offer.id)) is .Ok(lease) {
+    if !item.outgoing && item.state == "complete" && !current_media(base, item, token) {
+        item.path = ""
+    }
+    if item.state == "active" {
+        if (try session_lease(base, item.offer.id)) is .Ok(lease) {
             std.os.close_quiet(move lease)
             item.state = "interrupted"
         }
@@ -164,7 +168,7 @@ priv fn find_transfer(root: str, id: str, full: bool) -> Option<Transfer> needs 
         let .Some(offer) = manifest(dir, cp) else { return .None }
         cp.item.offer = move offer
     }
-    .Some(show_transfer(base, move cp.item))
+    .Some(show_transfer(base, move cp.item, cp.stamp))
 }
 
 pub fn transfer(root: str, id: str) -> Option<Transfer> needs { std.os.Libc } {
@@ -196,7 +200,7 @@ priv fn record_ids(dir: std.os.DirFd, suffix: str) -> Option<Vec<str>> needs { s
 }
 
 priv fn compacted(item: Transfer) -> bool {
-    item.state == "cancelled" || item.receipt
+    item.state == "cancelled" || item.receipt || item.senderCancelled
 }
 
 pub fn transfers(root: str) -> Option<Vec<Transfer>> needs { std.os.Libc } {
@@ -227,7 +231,7 @@ priv fn scan_transfers(root: str, work: bool) -> Option<Vec<Transfer>> needs { s
             }
             if work { continue }
         }
-        rows.push(show_transfer(base, move cp.item))
+        rows.push(show_transfer(base, move cp.item, cp.stamp))
     }
     .Some(move rows)
 }
@@ -245,10 +249,9 @@ priv fn retained(base: std.os.DirFd, dir: std.os.DirFd, cp: Checkpoint) -> bool 
         return !available(media, cp.item.offer.sender)
     }
     defer std.os.DirFd.close_quiet(move dest)
-    let .Ok(st) = try dest.fstatat(cp.item.path, std.os.AT_SYMLINK_NOFOLLOW) else {
-        return !available(dest, cp.item.path)
-    }
-    stamp(st) == cp.stamp
+    // A restore changes the inode. Keep charging the reservation until
+    // this name is actually removed, even before digest revalidation.
+    !available(dest, cp.item.path)
 }
 
 priv fn capacity(base: std.os.DirFd, dir: std.os.DirFd, count: u64, size: u64) -> bool needs { std.os.Libc } {
@@ -367,6 +370,21 @@ pub fn control_transfer(root: str, id: str, action: str) -> bool needs { std.os.
     cp.checked = ""
     cp.worker = 0
     save_checkpoint(dir, cp, true)
+}
+
+/// Only an authenticated cancellation of this exact offer can retire a
+/// pull. A published file always survives, even if its receipt was lost.
+pub fn sender_cancelled(root: str, id: str, peer: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if cp.item.outgoing || cp.item.offer.sender != peer || cp.item.receipt { return false }
+    if !cp.target.is_empty() && !finish_target(base, dir, mut cp) { return false }
+    cp.item.senderCancelled = true
+    if cp.item.state != "complete" { cp.item.state = "cancelled" }
+    save_checkpoint(dir, cp, true) && remove_part(dir, id)
 }
 
 /// The receiver records the return ACK only after publication. An already

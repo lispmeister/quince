@@ -2,24 +2,18 @@
 #
 # quince integration test rig
 #
-# Usage: ./test/run-tests.sh
+# Usage: ./test/run-tests.sh (Node, npm, Python 3 and curl)
 #
 
 set -e
 
 # Configuration
-TEST_DIR="/tmp/quince-testrun"
-ALICE_HOME="$TEST_DIR/alice"
-BOB_HOME="$TEST_DIR/bob"
-ALICE_PORT=2525
-BOB_PORT=2526
-ALICE_POP3_PORT=1110
-BOB_POP3_PORT=1111
-ALICE_HTTP_PORT=2580
-BOB_HTTP_PORT=2581
-PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-NODE="node"
+TEST_DIR=""
+CHILD_PIDS=()
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NODE="$(node -p process.execPath)"
 QUINCE="$PROJECT_DIR/dist/index.js"
+LOOPBACK="$PROJECT_DIR/test/loopback.mjs"
 
 # Test results
 TESTS_RUN=0
@@ -57,26 +51,29 @@ fail() {
 }
 
 cleanup() {
-  log "Cleaning up..."
-  # Kill any daemons via PID files
-  stop_daemon "ALICE" "$ALICE_HOME" 2>/dev/null
-  stop_daemon "BOB" "$BOB_HOME" 2>/dev/null
-  # Kill anything still holding our test ports
-  lsof -ti :$ALICE_PORT -ti :$BOB_PORT -ti :$ALICE_POP3_PORT -ti :$BOB_POP3_PORT -ti :$ALICE_HTTP_PORT -ti :$BOB_HTTP_PORT 2>/dev/null | xargs kill 2>/dev/null || true
-  sleep 1
-  rm -rf "$TEST_DIR"
+  stop_all_daemons
+  if [ -n "$TEST_DIR" ]; then
+    rm -rf -- "$TEST_DIR"
+    TEST_DIR=""
+  fi
 }
 
 setup_test_env() {
+  TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/quince-testrun.XXXXXXXX")
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  ALICE_HOME="$TEST_DIR/alice"
+  BOB_HOME="$TEST_DIR/bob"
   log "Setting up test environment in $TEST_DIR"
-  cleanup
-  mkdir -p "$ALICE_HOME/.quince"
-  mkdir -p "$BOB_HOME/.quince"
+  mkdir -p "$ALICE_HOME/.quince" "$BOB_HOME/.quince"
+  export PATH="$(dirname "$NODE"):$PATH" HOME="$TEST_DIR" TMPDIR="$TEST_DIR"
+  export BIND_ADDR=127.0.0.1 SMTP_PORT=0 POP3_PORT=0 HTTP_PORT=0
+  export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 }
 
 build_project() {
   log "Building project..."
-  cd "$PROJECT_DIR"
   if ! npm run build > /dev/null 2>&1; then
     echo "Build failed!"
     exit 1
@@ -88,40 +85,56 @@ get_pubkey() {
   HOME="$home" "$NODE" "$QUINCE" identity 2>/dev/null | grep "Public key:" | head -1 | awk '{print $3}'
 }
 
-start_daemon() {
-  local name=$1
-  local home=$2
-  local port=$3
-  local pop3_port=$4
-  local http_port=$5
-
-  log "Starting $name daemon on port $port (POP3: $pop3_port, HTTP: $http_port)..."
-  HOME="$home" SMTP_PORT="$port" POP3_PORT="$pop3_port" HTTP_PORT="$http_port" "$NODE" "$QUINCE" start > "$home/daemon.log" 2>&1 &
-  echo $! > "$home/daemon.pid"
+start_seed() {
+  local i
+  "$NODE" "$LOOPBACK" seed "$TEST_DIR/seed.port" &
+  CHILD_PIDS+=("$!")
+  for ((i=0; i<100; i++)); do
+    if [ -s "$TEST_DIR/seed.port" ]; then
+      QUINCE_TEST_SEED=$(cat "$TEST_DIR/seed.port")
+      export QUINCE_TEST_SEED
+      return 0
+    fi
+    sleep 0.1
+  done
+  fail "Local discovery network failed to start"
+  return 1
 }
 
-stop_daemon() {
-  local name=$1
-  local home=$2
+start_daemon() {
+  local home=$1
+  HOME="$home" "$NODE" "$LOOPBACK" start > "$home/daemon.log" 2>&1 &
+  CHILD_PIDS+=("$!")
+}
 
-  if [ -f "$home/daemon.pid" ]; then
-    local pid=$(cat "$home/daemon.pid")
-    kill "$pid" 2>/dev/null || true
-    # Wait for process to actually exit
-    local elapsed=0
-    while kill -0 "$pid" 2>/dev/null && [ $elapsed -lt 10 ]; do
-      sleep 1
-      elapsed=$((elapsed + 1))
-    done
-    rm -f "$home/daemon.pid"
-  fi
+child_active() {
+  # jobs -p alone can also report children Bash has already reaped.
+  jobs -pr | grep -Fxq "$1" || jobs -ps | grep -Fxq "$1"
 }
 
 stop_all_daemons() {
-  log "Stopping daemons..."
-  stop_daemon "ALICE" "$ALICE_HOME"
-  stop_daemon "BOB" "$BOB_HOME"
-  sleep 1
+  local i pid elapsed
+  # Stop the clients before the seed, which they need during graceful shutdown.
+  for ((i=${#CHILD_PIDS[@]}-1; i>=0; i--)); do
+    pid=${CHILD_PIDS[i]}
+    if child_active "$pid"; then
+      kill "$pid" 2>/dev/null || true
+      for ((elapsed=0; elapsed<100; elapsed++)); do
+        child_active "$pid" || break
+        sleep 0.1
+      done
+      if child_active "$pid"; then
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+    wait "$pid" 2>/dev/null || true
+  done
+  CHILD_PIDS=()
+}
+
+daemon_port() {
+  # Read the actual socket binding. Reserving and releasing ports races other runs.
+  awk -v service="$2" '$1 == service && $3 == "listening" && $6 > 0 { print $6; exit }' "$1/daemon.log"
 }
 
 wait_for_daemon() {
@@ -146,23 +159,12 @@ send_smtp_message() {
   local subject=$4
   local body=$5
 
-  {
-    sleep 0.3
-    echo "HELO test"
-    sleep 0.2
-    echo "MAIL FROM:<$from>"
-    sleep 0.2
-    echo "RCPT TO:<$to>"
-    sleep 0.2
-    echo "DATA"
-    sleep 0.2
-    echo "Subject: $subject"
-    echo ""
-    echo "$body"
-    echo "."
-    sleep 2
-    echo "QUIT"
-  } | nc localhost "$port" 2>/dev/null || true
+  python3 - "$port" "$from" "$to" "$subject" "$body" <<'PYTHON'
+import smtplib, sys
+port, sender, recipient, subject, body = sys.argv[1:]
+with smtplib.SMTP("127.0.0.1", int(port), local_hostname="localhost", timeout=10) as smtp:
+    smtp.sendmail(sender, recipient, f"Subject: {subject}\r\n\r\n{body}")
+PYTHON
 }
 
 check_log_contains() {
@@ -172,21 +174,8 @@ check_log_contains() {
   grep -q "$text" "$logfile" 2>/dev/null
 }
 
-pop3_session() {
-  local port=$1
-  shift
-  # Remaining args are commands to send
-  {
-    sleep 0.3
-    for cmd in "$@"; do
-      echo "$cmd"
-      sleep 0.3
-    done
-  } | nc localhost "$port" 2>/dev/null || true
-}
-
 #
-# Unit tests (bun test)
+# Unit tests (npm test)
 #
 
 run_unit_tests() {
@@ -194,19 +183,10 @@ run_unit_tests() {
   log "Test: Unit tests (npm test)"
 
   local output
-  output=$(cd "$PROJECT_DIR" && npm test 2>&1)
-  local exit_code=$?
-
-  if [ $exit_code -eq 0 ]; then
-    # Extract the summary line (e.g. "16 pass ... Ran 16 tests across 3 files")
-    local summary
-    summary=$(echo "$output" | grep -E "^Ran [0-9]+ tests" || echo "")
-    local pass_count
-    pass_count=$(echo "$output" | grep -oE "^[[:space:]]*[0-9]+ pass" | grep -oE "[0-9]+" || echo "0")
-    pass "Unit tests: ${pass_count} passed${summary:+ — $summary}"
-    return 0
+  if output=$(npm test 2>&1); then
+    pass "Unit tests"
   else
-    fail "Unit tests failed (exit code $exit_code)"
+    fail "Unit tests failed"
     echo "$output" | tail -20
     return 1
   fi
@@ -303,8 +283,9 @@ test_start_daemons() {
   TESTS_RUN=$((TESTS_RUN + 1))
   log "Test: Start ALICE and BOB daemons"
 
-  start_daemon "ALICE" "$ALICE_HOME" "$ALICE_PORT" "$ALICE_POP3_PORT" "$ALICE_HTTP_PORT"
-  start_daemon "BOB" "$BOB_HOME" "$BOB_PORT" "$BOB_POP3_PORT" "$BOB_HTTP_PORT"
+  start_seed
+  start_daemon "$ALICE_HOME"
+  start_daemon "$BOB_HOME"
 
   # Wait for both daemons to be ready
   local alice_ready=false
@@ -319,6 +300,14 @@ test_start_daemons() {
   fi
 
   if $alice_ready && $bob_ready; then
+    ALICE_PORT=$(daemon_port "$ALICE_HOME" SMTP)
+    BOB_PORT=$(daemon_port "$BOB_HOME" SMTP)
+    ALICE_HTTP_PORT=$(daemon_port "$ALICE_HOME" HTTP)
+    BOB_HTTP_PORT=$(daemon_port "$BOB_HOME" HTTP)
+    if [ -z "$ALICE_PORT" ] || [ -z "$BOB_PORT" ] || [ -z "$ALICE_HTTP_PORT" ] || [ -z "$BOB_HTTP_PORT" ]; then
+      fail "Could not determine daemon ports"
+      return 1
+    fi
     pass "Both daemons started successfully"
     return 0
   else
@@ -383,20 +372,24 @@ test_bad_permissions_refuses_start() {
   # Set overly permissive mode on ALICE's private key
   chmod 644 "$ALICE_HOME/.quince/id"
 
-  # Try to start the daemon — should exit immediately with an error
-  local output
-  output=$(HOME="$ALICE_HOME" SMTP_PORT="$ALICE_PORT" POP3_PORT="$ALICE_POP3_PORT" \
-    "$NODE" "$QUINCE" start 2>&1 || true)
+  # Track this child too, in case the permission check regresses.
+  local pid elapsed
+  start_daemon "$ALICE_HOME"
+  pid=$!
+  for ((elapsed=0; elapsed<100; elapsed++)); do
+    child_active "$pid" || break
+    sleep 0.1
+  done
 
   # Restore correct permissions for any later tests
   chmod 600 "$ALICE_HOME/.quince/id"
 
-  if echo "$output" | grep -q "permissions"; then
+  if ! child_active "$pid" && grep -q "permissions" "$ALICE_HOME/daemon.log"; then
     pass "Daemon refused to start with loose private key permissions"
     return 0
   else
     fail "Daemon did NOT reject loose permissions on private key"
-    echo "Output was: $output"
+    cat "$ALICE_HOME/daemon.log"
     return 1
   fi
 }
@@ -824,96 +817,14 @@ test_http_transfers() {
 # M12/M13 Integration Tests
 #
 
-test_message_id_roundtrip() {
+check_mail() {
   TESTS_RUN=$((TESTS_RUN + 1))
-  log "Test: Message-ID present in HTTP send response and received .eml"
-
-  local to_addr="bob@${BOB_PUBKEY}.quincemail.com"
-  local payload
-  payload=$(cat <<EOF
-{"to":"$to_addr","subject":"MsgID Test","body":"Check Message-ID header"}
-EOF
-)
-
-  local response
-  response=$(curl -s -X POST "http://127.0.0.1:$ALICE_HTTP_PORT/api/send" \
-    -H "Content-Type: application/json" \
-    -d "$payload" 2>/dev/null)
-
-  # Check that response includes messageId field
-  if echo "$response" | grep -q '"messageId"'; then
-    local msg_id
-    msg_id=$(echo "$response" | grep -o '"messageId":"[^"]*"' | sed 's/"messageId":"//;s/"//')
-    if echo "$msg_id" | grep -q '@quincemail.com>'; then
-      pass "HTTP send response includes Message-ID: $msg_id"
-    else
-      fail "Message-ID format unexpected: $msg_id"
-      return 1
-    fi
+  log "Test: $2"
+  if "$NODE" "$PROJECT_DIR/test/check-mail.mjs" "$1" "$ALICE_HTTP_PORT" "$BOB_HTTP_PORT" "$BOB_PUBKEY"; then
+    pass "$2"
   else
-    fail "HTTP send response does not include messageId field"
-    echo "Response: $response"
+    fail "$2"
     return 1
-  fi
-
-  # Wait for delivery
-  sleep 5
-
-  # Check BOB's latest inbox .eml contains Message-ID header
-  TESTS_RUN=$((TESTS_RUN + 1))
-  local eml_file
-  eml_file=$(ls -t "$BOB_HOME/.quince/inbox/"*.eml 2>/dev/null | head -1)
-  if [ -n "$eml_file" ] && grep -q "Message-ID:" "$eml_file"; then
-    pass "Received .eml contains Message-ID header"
-  else
-    fail "Received .eml missing Message-ID header"
-    [ -n "$eml_file" ] && cat "$eml_file"
-  fi
-}
-
-test_in_reply_to_filter() {
-  TESTS_RUN=$((TESTS_RUN + 1))
-  log "Test: ?in-reply-to= filter returns only direct replies"
-
-  # First, send a message and capture its messageId
-  local to_addr="bob@${BOB_PUBKEY}.quincemail.com"
-  local response1
-  response1=$(curl -s -X POST "http://127.0.0.1:$ALICE_HTTP_PORT/api/send" \
-    -H "Content-Type: application/json" \
-    -d '{"to":"'"$to_addr"'","subject":"Thread Parent","body":"Original message"}' 2>/dev/null)
-
-  local parent_msg_id
-  parent_msg_id=$(echo "$response1" | grep -o '"messageId":"[^"]*"' | sed 's/"messageId":"//;s/"//')
-
-  sleep 3
-
-  # Send a reply referencing the parent
-  local response2
-  response2=$(curl -s -X POST "http://127.0.0.1:$ALICE_HTTP_PORT/api/send" \
-    -H "Content-Type: application/json" \
-    -d '{"to":"'"$to_addr"'","subject":"Thread Reply","body":"Reply message","inReplyTo":"'"$parent_msg_id"'"}' 2>/dev/null)
-
-  sleep 5
-
-  # Query BOB's inbox with in-reply-to filter
-  local encoded_id
-  encoded_id=$(python3 -c "import urllib.parse; print(urllib.parse.quote('$parent_msg_id'))" 2>/dev/null || echo "$parent_msg_id")
-  local filter_response
-  filter_response=$(curl -s "http://127.0.0.1:$BOB_HTTP_PORT/api/inbox?in-reply-to=$encoded_id" 2>/dev/null)
-
-  if echo "$filter_response" | grep -q '"Thread Reply"'; then
-    local total
-    total=$(echo "$filter_response" | grep -o '"total":[0-9]*' | grep -o '[0-9]*')
-    if [ "$total" = "1" ]; then
-      pass "in-reply-to filter returns exactly 1 reply"
-    else
-      # May have >1 if test re-runs, but at least reply is present
-      pass "in-reply-to filter returns replies (total: $total)"
-    fi
-  else
-    fail "in-reply-to filter did not return the reply"
-    echo "Parent ID: $parent_msg_id"
-    echo "Response: $filter_response"
   fi
 }
 
@@ -1078,8 +989,9 @@ main() {
   echo ""
 
   # Setup
-  build_project
+  cd "$PROJECT_DIR"
   setup_test_env
+  build_project
 
   # Unit tests first
   run_unit_tests
@@ -1108,8 +1020,8 @@ main() {
   test_http_transfers
 
   # M12/M13 tests
-  test_message_id_roundtrip
-  test_in_reply_to_filter
+  check_mail message-id "Received .eml has the Message-ID returned by send"
+  check_mail reply "in-reply-to filter returns only the expected direct reply"
   test_http_status
   test_http_introductions
 
@@ -1121,16 +1033,7 @@ main() {
 
   # Summary
   print_summary
-  local result=$?
-
-  # Final cleanup
-  cleanup
-
-  exit $result
 }
-
-# Handle script termination
-trap 'stop_all_daemons; cleanup' EXIT
 
 # Run if executed directly
 if [ "${BASH_SOURCE[0]}" == "${0}" ]; then

@@ -1,7 +1,7 @@
 namespace quince
 
 priv fn eligible(item: quince_store.Transfer) -> bool {
-    if item.outgoing || item.receipt { return false }
+    if item.outgoing || item.receipt || item.senderCancelled { return false }
     match item.state {
         "pending" | "active" | "interrupted" | "complete" => true,
         _ => false

@@ -1,5 +1,5 @@
 import net from 'net'
-import { parseRequestHead, formatResponse, errorResponse } from './parser.js'
+import { parseRequestHead, formatResponse, errorResponse, type HttpRequest } from './parser.js'
 import { Router } from './router.js'
 import type { HttpContext } from './handlers.js'
 import type { SseManager } from './sse.js'
@@ -124,39 +124,39 @@ export class HttpServer {
   }
 
   private handleConnection(socket: any): void {
-    let buffer = ''
+    let head = Buffer.alloc(0)
+    let req: HttpRequest | null = null
+    let contentLength = 0
+    const body: Buffer[] = []
+    let received = 0
 
-    socket.on('data', async (chunk: Buffer) => {
-      buffer += chunk.toString()
-
-      // Wait for complete headers
-      const headEnd = buffer.indexOf('\r\n\r\n')
-      if (headEnd < 0) return
-
-      const req = parseRequestHead(buffer)
+    const onData = async (chunk: Buffer) => {
       if (!req) {
-        const res = formatResponse(errorResponse(400, 'Bad Request'))
-        socket.write(res)
-        socket.end()
-        return
+        head = Buffer.concat([head, chunk])
+        const headEnd = head.indexOf('\r\n\r\n')
+        if (headEnd < 0) return
+        req = parseRequestHead(head.toString('utf8', 0, headEnd))
+        const length = req?.headers['content-length'] ?? '0'
+        contentLength = Number(length)
+        if (!req || !/^\d+$/.test(length) || !Number.isSafeInteger(contentLength)) {
+          socket.off('data', onData)
+          socket.write(formatResponse(errorResponse(400, 'Bad Request')))
+          socket.end()
+          return
+        }
+        chunk = head.subarray(headEnd + 4)
       }
 
-      // Check if there's a body to read
-      const contentLength = parseInt(req.headers['content-length'] ?? '0', 10)
-      const bodyStart = headEnd + 4
-      const bodyReceived = Buffer.byteLength(buffer.slice(bodyStart), 'utf8')
-
-      if (bodyReceived < contentLength) {
-        // Need more data — wait for next chunk
-        return
-      }
-
-      // Extract body
-      req.body = buffer.slice(bodyStart, bodyStart + contentLength)
+      // Content-Length counts bytes. A UTF-8 character may span socket reads.
+      const part = chunk.subarray(0, contentLength - received)
+      body.push(part)
+      received += part.length
+      if (received < contentLength) return
+      socket.off('data', onData)
+      req.body = Buffer.concat(body, received).toString('utf8')
 
       // SSE streaming route — hand socket to SseManager, do not end it
       if (req.method === 'GET' && req.path === '/api/events' && this.config.sseManager) {
-        socket.removeAllListeners('data')
         this.config.sseManager.handleConnection(socket, req)
         return
       }
@@ -179,7 +179,9 @@ export class HttpServer {
 
       socket.write(formatResponse(response))
       socket.end()
-    })
+    }
+
+    socket.on('data', onData)
 
     socket.on('error', (err: Error) => {
       // Silently handle — broken connections are normal

@@ -46,3 +46,15 @@ test "queue retries start at one second and never exceed five minutes" {
     assert retry_delay(9) == 300000
     assert retry_delay(std.u64.MAX) == 300000
 }
+
+test "queue failure metadata preserves counts and deadlines in the original prefix" {
+    assert failure_reason(7) == ""
+    let timeout = failed_attempt(5, .Timeout)
+    assert (timeout & ATTEMPT_MASK) == 6
+    assert failure_reason(timeout) == "connection timed out"
+    assert failure_reason(failed_attempt(0, .Rejected)) == "connection rejected"
+    assert failure_reason(failed_attempt(0, .Unconfirmed)) == "delivery not acknowledged"
+    let limited = failed_attempt(ATTEMPT_MASK, .Transport)
+    assert (limited & ATTEMPT_MASK) == ATTEMPT_MASK
+    assert failure_reason(limited) == "transport error"
+}

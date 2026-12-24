@@ -124,7 +124,7 @@ pub fn stage(root: str, file: Selection) -> Option<quince_mail.Offer>
 priv fn stage_snapshot(root: str, file: Selection, id: str) -> Option<quince_mail.Offer>
     needs { std.os.Libc, std.sys.Random }
 {
-    if !file_id(id) || !quince_mail.media_name(file.name) || !valid_id(file.message) { return .None }
+    if file.sender == file.recipient || !file_id(id) || !quince_mail.media_name(file.name) || !valid_id(file.message) { return .None }
     let .Ok(source) = try source_file(root, file) else { return .None }
     defer std.os.close_quiet(move source)
     let .Ok(dir) = try transfer_dir(root) else { return .None }

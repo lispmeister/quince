@@ -42,8 +42,16 @@ record_inputs() {
   while read -r pin path; do
     [[ -e "$path/.git" && -f "$path/package.blood" ]] || { echo "Missing submodule $path" >&2; exit 1; }
     actual=$(git -C "$path" rev-parse --verify HEAD)
+    if [[ ${1:-} == distribution && $actual != "$pin" ]]; then
+      echo "Submodule $path does not match the recorded pin $pin" >&2
+      exit 1
+    fi
     printf '%s.commit=%s\n%s.index=%s\n' "$path" "$actual" "$path" "$pin"
   done <<< "$pins"
+  if [[ ${1:-} == distribution && $state != clean ]]; then
+    echo "Packaging requires a clean checkout, including all pinned submodules" >&2
+    exit 1
+  fi
 }
 
 record_binary() {

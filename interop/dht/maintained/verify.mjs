@@ -173,6 +173,44 @@ test('both endpoints use observed NAT mappings through the real JavaScript relay
   await exchange(t, server, [s], s, true)
 })
 
+test('a maintained receiver repeats a lost handshake reply only for the same routed request', { timeout }, async t => {
+  const s = await seed(t)
+  const server = start(t, 'serve', s)
+  const [port] = await server.line('ready')
+  const inbound = s.dht.onrequest.bind(s.dht)
+  const offers = []
+  const replies = []
+  s.dht.onrequest = req => {
+    if (req.command !== 0) return inbound(req)
+    const packet = { tid: req.tid, value: Buffer.from(req.value), port: req.from.port }
+    if (req.from.port === Number(port)) {
+      replies.push(packet)
+      if (replies.length === 1) return // lose only the first FROM_SERVER
+    } else {
+      offers.push(packet)
+      if (offers.length === 1) {
+        const relay = req.relay.bind(req)
+        req.relay = (value, to) => {
+          relay(value, to)
+          // A changed forwarded client endpoint on the same relay and
+          // transaction must not elicit a reply ahead of the actual retry.
+          const changed = Buffer.from(value)
+          changed[changed.length - 1] ^= 1
+          relay(changed, to)
+          req.tid ^= 1
+          relay(value, to)
+        }
+      }
+    }
+    return inbound(req)
+  }
+  await exchange(t, server, [s], s)
+  assert.equal(offers.length, 2)
+  assert.deepEqual(offers[1], offers[0])
+  assert.equal(replies.length, 2)
+  assert.deepEqual(replies[1], replies[0])
+})
+
 async function nativeSeed(t) {
   const process = start(t, 'seed')
   const [port] = await process.line('seed')

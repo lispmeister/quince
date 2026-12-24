@@ -568,13 +568,15 @@ async function startDaemon(): Promise<void> {
 
     console.log(`Retrying ${msg.id.slice(0, 8)}... (attempt ${msg.retryCount + 1})`)
 
-    const success = await trySendMessage(msg.id, msg.recipientPubkey, display, msg.mime)
-
-    if (success) {
-      queue.remove(msg.id)
-    } else {
-      queue.markRetry(msg.id)
+    try {
+      if (await trySendMessage(msg.id, msg.recipientPubkey, display, msg.mime)) {
+        queue.remove(msg.id)
+        return
+      }
+    } catch (err) {
+      console.error('Queued delivery failed:', err)
     }
+    queue.markRetry(msg.id)
   })
 
   queue.on('message-expired', (msg: QueuedMessage) => {

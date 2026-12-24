@@ -20,8 +20,34 @@ pub struct Pending {
     pub state: str = "queued"
 }
 
-// The outgoing record is a 64-hex recipient, two little-endian u64 fields,
-// then the unmodified MIME. This keeps metadata and content atomic.
+// Keep the original 80-byte prefix and exact MIME. The high byte of
+// the attempt word carries the last failure. Existing counts have code
+// zero. The low 56 bits allow over a billion years of five-minute retries.
+priv const ATTEMPT_MASK: u64 = 0x00ffffffffffffff
+
+@derive(Copy)
+pub enum DeliveryFailure { Unconfirmed, Timeout, Rejected, Transport }
+
+priv fn failed_attempt(attempts: u64, failure: DeliveryFailure) -> u64 {
+    let code: u64 = match failure {
+        .Unconfirmed => 1,
+        .Timeout => 2,
+        .Rejected => 3,
+        .Transport => 4
+    }
+    (code << 56) | std.num.min(ATTEMPT_MASK, attempts.saturating_add(1))
+}
+
+priv fn failure_reason(word: u64) -> str {
+    match word >> 56 {
+        1 => "delivery not acknowledged",
+        2 => "connection timed out",
+        3 => "connection rejected",
+        4 => "transport error",
+        _ => ""
+    }
+}
+
 priv fn save_job(dir: std.os.DirFd, id: str, to: str, mime: str, attempts: u64, next_ms: u64, replace: bool)
     -> bool needs { std.os.Libc, std.sys.Random }
 {
@@ -43,7 +69,7 @@ priv fn load_job(dir: std.os.DirFd, id: str) -> Option<Queued> needs { std.os.Li
     if actual != id { return .None }
     .Some(Queued {
         id: move actual, to: move to, mime: move mime,
-        attempts: std.bytes.load_u64_le(data, 64), next_ms: std.bytes.load_u64_le(data, 72)
+        attempts: std.bytes.load_u64_le(data, 64) & ATTEMPT_MASK, next_ms: std.bytes.load_u64_le(data, 72)
     })
 }
 
@@ -88,12 +114,13 @@ priv fn pending_header(
     let .Ok(to) = try head.to_str_range(0, 64) else { fail std.os.Errno { code: std.os.EIO } }
     if canonical_key(to) != .Some(to.clone()) { fail std.os.Errno { code: std.os.EIO } }
     let next_ms = std.bytes.load_u64_le(head, 72)
+    let word = std.bytes.load_u64_le(head, 64)
     let reason = if !granted_locked(base, to) { "blocked" }
         else if next_ms == std.u64.MAX { "unsupported QFILE/1" }
-        else { "" }
+        else { failure_reason(word) }
     let busy = inspect && in_flight(dir, id)?
     Pending {
-        id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64),
+        id: id.clone(), to: move to, attempts: word & ATTEMPT_MASK,
         next_ms, reason, inFlight: busy
     }
 }
@@ -197,6 +224,12 @@ priv fn retry_delay(attempts: u64) -> u64 {
 /// Retry after 1, 2, 4, ... seconds up to five minutes. Preserve queued
 /// mail until the caller explicitly confirms delivery.
 pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.sys.Random } {
+    retry_after(root, id, now_ms, .Unconfirmed)
+}
+
+pub fn retry_after(root: str, id: str, now_ms: u64, failure: DeliveryFailure) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
     if !valid_id(id) { return false }
     let .Ok(base) = try delivery_base(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
@@ -206,7 +239,7 @@ pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.s
     // A peer without QFILE/1 requires a deliberate user choice. Retain the
     // original signed job for inspection and explicit retry or cancellation.
     let delay = retry_delay(job.attempts)
-    save_job(dir, id, job.to, job.mime, job.attempts.saturating_add(1), now_ms.saturating_add(delay), true)
+    save_job(dir, id, job.to, job.mime, failed_attempt(job.attempts, failure), now_ms.saturating_add(delay), true)
 }
 
 pub fn sent(root: str, id: str) -> bool needs { std.os.Libc } {

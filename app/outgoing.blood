@@ -41,15 +41,22 @@ priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
 {
     if !quince_store.allowed(root, std.enc.hex_str(remote)) { return 1 }
     let unsupported = false
-    let delivered = transmit(root, seed, remote, peer, mime, mut unsupported) ?? false
-    if delivered {
+    let result: Result<bool, quince_store.DeliveryFailure> = try {
+        .Ok(transmit(root, seed, remote, peer, mime, mut unsupported)?)
+    } catch {
+        hyperdht.DirectError.TimedOut => .Err(.Timeout),
+        hyperdht.DirectError.Rejected => .Err(.Rejected),
+        _ => .Err(.Transport)
+    }
+    let failure = result.err().unwrap_or(quince_store.DeliveryFailure.Unconfirmed)
+    if result is .Ok(true) {
         let _ = quince_store.note_contact(root, std.enc.hex_str(remote), "", .None)
         if !quince_store.sent(root, id) { return 1 }
         std.sys.Stdio.write_out("sent $id\n")?
         return 0
     }
     if unsupported { std.sys.Stdio.write_err_bytes("Peer lacks QFILE/1. Cancel the queued job before an explicit inline retry.\n")? }
-    if !quince_store.retry(root, id, if unsupported { std.u64.MAX } else { now_ms() }) { return 1 }
+    if !quince_store.retry_after(root, id, if unsupported { std.u64.MAX } else { now_ms() }, failure) { return 1 }
     std.sys.Stdio.write_out("queued $id\n")?
     75
 }
@@ -93,10 +100,12 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
         return 1
     }
     defer std.os.close_quiet(move manual)
-    let .Ok(lock) = try quince_store.destination_lock(root, remote) else { return 1 }
-    defer std.os.close_quiet(move lock)
     let .Some(peer) = endpoint(args[2], args[3], false) else { return 2 }
-    if args[0] == "send" { return compose(root, seed, remote, peer, args[4..])? }
+    if args[0] == "send" {
+        let .Ok(lock) = try quince_store.destination_lock(root, remote) else { return 1 }
+        defer std.os.close_quiet(move lock)
+        return compose(root, seed, remote, peer, args[4..])?
+    }
     loop {
         if !quince_store.allowed(root, recipient) { return 1 }
         let jobs = quince_store.scheduled(root, now_ms()) catch {
@@ -109,6 +118,15 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
         let status: u8 = 0
         for entry in jobs {
             if entry.to != recipient { continue }
+            // Serialize live sessions, never idle polling. This lets a manual
+            // attachment fetch use the same route between delivery attempts.
+            let lock = quince_store.destination_lock(root, remote) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN && args[0] == "worker" { continue }
+                    return 1
+                }
+            }
+            defer std.os.close_quiet(move lock)
             let guard = quince_store.begin_delivery(root, entry.id) catch {
                 std.os.Errno { code } => {
                     if code == std.os.ENOENT || code == std.os.EAGAIN { continue }

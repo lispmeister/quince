@@ -68,6 +68,27 @@ test "M12: typed parent and media values reject injected or ambiguous headers" {
     assert view.inReplyTo == "<request@quincemail.com>" && view.text == "done\r\n"
 }
 
+test "external Message-ID atoms are preserved without extending storage IDs" {
+    let topic = "<topic=abc@example.net>"
+    let parent = "<parent@example.net>"
+    let raw = "References: $topic\r\n\t$parent\r\n\r\nbody\r\n"
+    let signed = submit("alice", [1; 32], [2; 32], "reply", raw).get()?
+    let parsed = parse_message(signed)
+    assert parsed.references.len() == 2 && parsed.references[0] == topic && parsed.references[1] == parent
+    assert reference_id("<a.!#$%&'*+-/=?^_`{|}~@b.test>")
+    assert reference_id("<x@a=b.test>")
+    for bad in ["<@example.net>", "<a@>", "<a@@b>", "<.a@b>", "<a..b@c>", "<a@b.>",
+        "<a@b..c>", "<a b@c>", "<a@b\t>", "<a@b\r\nTo: other>", "<a<b@c>"] {
+        assert !reference_id(bad)
+    }
+    assert local_reference("<ok-1@quincemail.com>") == .Some("ok-1")
+    for id in ["topic=abc", "nested/path", "other+tag"] {
+        assert reference_id("<$id@quincemail.com>")
+        assert local_reference("<$id@quincemail.com>").is_none()
+        assert message_id("Message-ID: <$id@quincemail.com>\r\n\r\ntext").is_none()
+    }
+}
+
 test "M12: leading encoded character and boundary-like text remain searchable" {
     assert display_header("=?UTF-8?Q?=C3=A9tude?=") == "étude"
     let raw = "Content-Type: multipart/mixed; boundary=part\r\n\r\n--part\r\nContent-Type: text/plain\r\n\r\n"

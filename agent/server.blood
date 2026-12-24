@@ -10,6 +10,7 @@ priv struct Session {
     offset: u64 = 0
     closing: bool = false
     active_ms: u64
+    accepted_ms: u64 = 0
     selection: Option<SelectionJob> = .None
     waiting: bool = false
     queued: Option<str> = .None
@@ -44,7 +45,7 @@ priv fn accept_one(
     if protocol == .Smtp { output.push_str("220 quince.local ESMTP submission\r\n") }
     let state = Session {
         protocol, input: std.bytes.Bytes.new(), output: move output,
-        active_ms: now, pop: Maildrop {}
+        active_ms: now, accepted_ms: now, pop: Maildrop {}
     }
     clients.push_linear(Connection { fd: move fd, state: move state, file: .None })
     true
@@ -54,13 +55,20 @@ priv fn transient(err: std.sys.IoError) -> bool {
     err.kind == .WouldBlock || err.is_interrupted()
 }
 
+// Reset the idle clock on progress, but cap the total time spent receiving
+// one HTTP request. This cap never cuts off a response or an event stream.
+priv fn expired(state: Session, now: u64) -> bool {
+    let idle = now - state.active_ms
+    if state.protocol != .Http { return idle > 120000 }
+    idle > 15000 || (!state.closing && now - state.accepted_ms > 120000)
+}
+
 // One bounded TCP read and write per turn. Partial writes keep their offset,
 // so an idle or slow event consumer cannot block other sockets.
 priv fn service(
     fd: std.os.Fd, file: Option<std.os.Fd>, mut state: Session, root: str, token: str, mut events: Events, now: u64
 ) -> bool needs { std.sys.Net, std.os.Libc, std.sys.Random, std.sys.Clock } {
-    let elapsed = now - state.active_ms
-    if elapsed > 120000 || (state.protocol == .Http && elapsed > 15000) { return false }
+    if expired(state, now) { return false }
     if state.offset < state.output.len() {
         let written = try std.sys.Net.send_from(fd, state.output, state.offset)
         match move written {
@@ -84,7 +92,7 @@ priv fn service(
     match move received {
         .Ok(n) => {
             if n == 0 || state.protocol == .Events { return false }
-            if state.protocol == .Pop || state.protocol == .Smtp { state.active_ms = now }
+            state.active_ms = now
         },
         .Err(err) => {
             if !transient(err) { return false }
@@ -93,7 +101,7 @@ priv fn service(
     }
     match state.protocol {
         .Http => handle_http(mut state, root, token, mut events),
-        .Events => write_events(mut state, events, elapsed),
+        .Events => write_events(mut state, events, now - state.active_ms),
         .Pop => handle_pop(mut state, root, token),
         .Smtp => handle_smtp(mut state, root, token, mut events)
     }

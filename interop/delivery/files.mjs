@@ -84,7 +84,7 @@ async function throughProxy(t, { a, b, bob, id, published }, mode) {
   let clientPort, dropped, releaseAt = 0
   const delayed = new Set()
   let recovered = false, killed = false, bytes = 0, stopped = false
-  const stop = mode === 'revoke' || mode === 'cancel'
+  const stop = mode === 'revoke' || mode === 'cancel' || mode === 'cancel-sender'
   const client = start(t, b, 'fetch', id, host, String(proxy.address().port))
   proxy.on('message', (wire, from) => {
     if (killed || from.address !== host) return
@@ -118,7 +118,7 @@ async function throughProxy(t, { a, b, bob, id, published }, mode) {
         // Hold the packet until revocation or cancellation completes.
         // Neither endpoint should start a third chunk.
         if (mode === 'revoke') local(a, 'disallow', bob)
-        else local(b, 'transfers', 'cancel', id)
+        else local(mode === 'cancel-sender' ? a : b, 'transfers', 'cancel', id)
         stopped = true
       }
       // No new file data is sent after publication. Suppress the receipt
@@ -265,6 +265,17 @@ test('QFILE/1 sender revocation during a resume stops at the current chunk bound
     assert.deepEqual(readFileSync(published), bytes)
     assert.equal(transfer(b).receipt, true)
   })
+
+test('QFILE/1 sender cancellation retires the in-flight pull without removing mail', { timeout: 20000 }, async t => {
+  const pair = await offer(t, randomBytes(3 * chunk + 1))
+  const sent = await throughProxy(t, pair, 'cancel-sender')
+  assert(sent >= 2 * chunk && sent < 2 * chunk + 8192)
+  assert.equal(transfer(pair.a).state, 'cancelled')
+  assert.equal(transfer(pair.b).state, 'cancelled')
+  assert.equal(transfer(pair.b).senderCancelled, true)
+  assert(!existsSync(pair.published))
+  assert.equal(local(pair.b, 'inbox'), pair.message)
+})
 
 test('QFILE/1 recipient cancellation discards the in-flight chunk', { timeout: 20000 }, async t => {
   const pair = await offer(t, randomBytes(3 * chunk + 1))

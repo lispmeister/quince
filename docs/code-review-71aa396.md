@@ -2,7 +2,18 @@
 
 Reviewed 24 December 2026 on `blood-rewrite` under [qui-1vmv](../.tickets/qui-1vmv.md). All line references are to `71aa3969792f01dcf07d6bd69e377e865af9b167` or its pinned dependency commits.
 
-## Release recommendation
+## Resolution on 25 December 2026
+
+All 20 findings and three distribution and CI observations have been addressed on `blood-rewrite`. The [porting log](../BUGS-FOUND-DURING-PORTING.log) records the fixes and regression results. The findings and recommendations below describe the original revision.
+
+| Area | Closed tickets |
+| --- | --- |
+| Native | [N01](../.tickets/qui-jqkz.md), [N02](../.tickets/qui-lytj.md), [N03](../.tickets/qui-t6fc.md), [N04](../.tickets/qui-d8tj.md), [N05](../.tickets/qui-zhmh.md), [N06](../.tickets/qui-92xd.md), [N07](../.tickets/qui-crsh.md), [N08](../.tickets/qui-oxzo.md), [N09](../.tickets/qui-lxoa.md), [N10](../.tickets/qui-cfy1.md), [N11](../.tickets/qui-y9os.md), [N12](../.tickets/qui-0zpu.md), [N13](../.tickets/qui-h21s.md), [N14](../.tickets/qui-ps6t.md) |
+| JavaScript | [J01](../.tickets/qui-yx0k.md), [J02](../.tickets/qui-ttrj.md), [J03](../.tickets/qui-p9ja.md), [J04](../.tickets/qui-poro.md) |
+| Shell harness | [T01](../.tickets/qui-8gsc.md), [T02](../.tickets/qui-sfdu.md) |
+| CI and packaging | [C01](../.tickets/qui-hl42.md), [C02](../.tickets/qui-2m1o.md), [C03](../.tickets/qui-0882.md) |
+
+## Original release recommendation
 
 **Fix N01 before release.** After a user archives a file, an older email can silently open a different attachment. Next, address recovery and delivery failures, especially restored media and transfers that retry indefinitely. **Avoid the archived shell harness until T01 is fixed.** Its cleanup can stop unrelated services.
 

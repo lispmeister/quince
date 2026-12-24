@@ -85,18 +85,19 @@ export function removeRule(id: string): boolean {
   return false
 }
 
-export function reorderRules(orderedIds: string[]): GateRule[] {
+export function reorderRules(orderedIds: string[]): GateRule[] | null {
   const rules = loadRules()
   const byId = new Map(rules.map(r => [r.id, r]))
+  if (byId.size !== rules.length) return null
   const reordered: GateRule[] = []
   for (const id of orderedIds) {
     const rule = byId.get(id)
-    if (rule) reordered.push(rule)
+    if (!rule) return null // unknown or already consumed
+    byId.delete(id)
+    reordered.push(rule)
   }
-  // Append any rules not mentioned in orderedIds at the end
-  for (const rule of rules) {
-    if (!orderedIds.includes(rule.id)) reordered.push(rule)
-  }
+  // Partial reorders keep unlisted rules in their original relative order.
+  for (const rule of byId.values()) reordered.push(rule)
   saveRules(reordered)
   return reordered
 }

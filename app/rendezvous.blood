@@ -205,13 +205,20 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             let .Ok(selected) = try quince_store.claim_contents(root, entry) else { return 1 }
             let .Some(job) = move selected else { continue }
             let unsupported = false
-            let ok = send_by_key(root, cfg, seed, remote, job.mime, mut unsupported) ?? false
-            if ok {
+            let result: Result<bool, quince_store.DeliveryFailure> = try {
+                .Ok(send_by_key(root, cfg, seed, remote, job.mime, mut unsupported)?)
+            } catch {
+                hyperdht.DirectError.TimedOut => .Err(.Timeout),
+                hyperdht.DirectError.Rejected => .Err(.Rejected),
+                _ => .Err(.Transport)
+            }
+            let failure = result.err().unwrap_or(quince_store.DeliveryFailure.Unconfirmed)
+            if result is .Ok(true) {
                 let _ = quince_store.note_contact(root, job.to, "", .None)
                 if !quince_store.sent(root, job.id) { return 1 }
                 std.sys.Stdio.write_out("sent ${job.id}\n")?
             } else {
-                if !quince_store.retry(root, job.id, if unsupported { std.u64.MAX } else { now_ms() }) { return 1 }
+                if !quince_store.retry_after(root, job.id, if unsupported { std.u64.MAX } else { now_ms() }, failure) { return 1 }
                 std.sys.Stdio.write_out("retry ${job.id}\n")?
             }
         }
@@ -241,7 +248,7 @@ priv fn wait_incoming(
             std.sys.Stdio.write_out("registered $port\n")?
             online = true
         }
-        let contacts = quince_store.load_contacts(root) catch {
+        let _ = quince_store.load_contacts(root) catch {
             std.os.Errno { code } => {
                 if code == std.os.EAGAIN { continue }
                 fail std.os.Errno { code }
@@ -253,7 +260,7 @@ priv fn wait_incoming(
         let firewall = receiver_mapping(reg)
         let payload = offer(cfg, firewall, true, id, mut token)?
         let h = reg.accept(socket, seed, move payload, std.sys.Clock.now() + 750000000,
-            { p => allowed_route(cfg, p) }, { k => authorized(contacts, k) }) catch {
+            { p => allowed_route(cfg, p) }, { k => granted(root, k) }) catch {
             hyperdht.DirectError.TimedOut => continue,
             hyperdht.DirectError.Rejected => continue,
             _ => ?

@@ -139,7 +139,7 @@ Run tests:
 
 ```bash
 npm test                  # unit tests (409 tests)
-./test/run-tests.sh       # integration tests (two live daemons over Hyperswarm)
+./test/run-tests.sh       # integration tests (two local daemons, private HyperDHT, Python 3 SMTP client)
 ```
 
 ## OpenClaw Integration

@@ -55,7 +55,9 @@ Restore into a private directory on a trusted host. Keep account directories
 at 0700 and private regular files at 0600 under the service owner. Avoid
 symlinks and shared links. Verify both identity files exist **before**
 running `init` because a fresh empty directory creates a different key.
-Compare the printed public key with your saved value. Review restored
+Compare the printed public key with your saved value. Before starting
+services, run `quince ROOT transfers restore` to [verify copied attachments](../docs/native-files.md#recover-files-from-a-backup)
+and restore HTTP downloads. Review restored
 permissions, queued recipients and grants before resuming `run`. Only one
 copy of a restored identity should be active. A stale backup may contain
 previously delivered jobs or revoked contacts.
@@ -204,10 +206,11 @@ SMTP runs directly over an authenticated HyperDHT Noise IK and SecretStream conn
 | `enqueue KEY_OR_ALIAS SUBJECT BODY [OPTIONS]` | Sign and queue mail. Use a path for MIME, `--inline NAME` for MIME from the media folder or `--file NAME` for a resumable snapshot. |
 | `stage KEY_OR_ALIAS NAME [NAME ...]` | Create a one-use, recipient-bound SMTP grant. |
 | `transfers [--all]`, `transfers resume ID`, `transfers cancel ID` | Inspect verified bytes, resume eligible work or discard a local snapshot or partial. |
+| `transfers restore` | Verify the completed incoming files of a copied account and restore access to matching copies. |
 | `queue [--all]` | List pending IDs. Use `--all` for delivery details in JSON lines. |
 | `queue status ID`, `queue retry ID`, `queue cancel ID` | Inspect, retry with identical signed bytes or cancel an unsent job. |
 | `queue clear --confirm` | Cancel all queued jobs except those in flight. Inspect skipped IDs before trying again. |
-| `fetch ID IP PORT` | Request one bounded file session manually from the sender running `serve`. Repeat until the receipt is confirmed. Use `run` for automatic transfers. |
+| `fetch ID IP PORT` | Request one bounded file session manually from the sender running `serve`. Repeat until the receipt is confirmed or the offer is cancelled. An idle mail worker can share this route. Use `run` for automatic transfers. |
 | `send KEY IP PORT SUBJECT BODY [FILE ...]` | Persist, then attempt immediate delivery. Exit 75 means the job remains queued for retry. |
 | `flush KEY IP PORT` | Attempt currently due jobs for this recipient once. |
 | `worker KEY IP PORT` | Poll the queue until stopped or the recipient is removed from the whitelist. Use one worker per destination. |

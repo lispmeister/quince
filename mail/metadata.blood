@@ -22,17 +22,26 @@ priv fn token(value: str) -> bool {
     true
 }
 
+// RFC 5322 dot-atom-text on either side of an external Message-ID.
+// local_reference additionally requires a safe local storage label.
+priv fn dot_atom(value: str) -> bool {
+    if value.is_empty() || value.starts_with(".") || value.ends_with(".") || value.contains("..") { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if alphanumeric(c) { continue }
+        match c {
+            '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '/' | '=' | '?' |
+            '^' | '_' | '`' | '{' | '|' | '}' | '~' => {},
+            _ => return false
+        }
+    }
+    true
+}
+
 pub fn reference_id(value: str) -> bool {
     if value.len() > 256 || !value.starts_with("<") || !value.ends_with(">") { return false }
     let .Ok(at) = try value.find("@") else { return false }
-    if at < 2 || at + 2 >= value.len() || !valid_label(value[at + 1..value.len() - 1], 128) { return false }
-    let local = value[1..at]
-    if local.starts_with(".") || local.ends_with(".") || local.contains("..") { return false }
-    for i in 0..local.len() {
-        let c = local.byte(i)
-        if !alphanumeric(c) && c != '.' && c != '_' && c != '-' && c != '+' { return false }
-    }
-    true
+    dot_atom(value[1..at]) && dot_atom(value[at + 1..value.len() - 1])
 }
 
 pub fn local_reference(value: str) -> Option<str> {

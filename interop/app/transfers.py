@@ -136,7 +136,9 @@ def exercise(base, cli, size, stack):
     first = wait(lambda: (n if (n := b.items()[name]["verified"]) >= size * 1024**2 // 3 else None), 150)
     b.crash()
     a.crash()
-    checkpoint = b.items()[name]["verified"]
+    interrupted = b.items()[name]
+    assert interrupted["state"] == "interrupted", interrupted
+    checkpoint = interrupted["verified"]
     assert 0 < first <= checkpoint < size * 1024**2, checkpoint
     print(f"interrupted at {checkpoint} verified bytes in {time.monotonic() - start:.2f}s", flush=True)
     b.run("disallow", a.key)

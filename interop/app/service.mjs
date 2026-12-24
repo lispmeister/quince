@@ -24,6 +24,16 @@ function invoke(root, args, expected = 0, input) {
   return args[0] === 'read' ? cmd.stdout : cmd.stdout.trimEnd()
 }
 
+function holdAccountLock(root) {
+  const lock = spawnSync('python3', ['-c', [
+    'import fcntl, os, sys, time',
+    'fd = os.open(sys.argv[1], os.O_RDONLY)',
+    'fcntl.flock(fd, fcntl.LOCK_EX)',
+    'time.sleep(3)'
+  ].join('\n'), root], { encoding: 'utf8', timeout: 5000 })
+  assert.equal(lock.status, 0, lock.stderr)
+}
+
 async function until(fn, description, ms = 13000) {
   const end = Date.now() + ms
   do {
@@ -226,6 +236,10 @@ test('private native seed handles signed registrations, mail, withdrawal and JS 
   const lookup = () => client.request({ target: HyperDHT.hash(Buffer.from(bob, 'hex')), command: 2 }, { host, port })
   const record = await lookup()
   assert.equal(record.value.subarray(0, 32).toString('hex'), bob)
+  // The seed must retain its registration through a contact refresh that
+  // exceeds the account lock budget and resume lookups on the same socket.
+  holdAccountLock(c)
+  assert.deepEqual((await lookup()).value, record.value)
   await receiver.stop(true)
   receiver = null
   assert.equal((await lookup()).value, null)
@@ -342,13 +356,7 @@ test('queue summaries and startup stay bounded with large deferred messages', { 
   }
   // Hold the account past an ordinary lock budget. Neither the
   // scheduler nor the contact refresh should tear down the service.
-  const lock = spawnSync('python3', ['-c', [
-    'import fcntl, os, sys, time',
-    'fd = os.open(sys.argv[1], os.O_RDONLY)',
-    'fcntl.flock(fd, fcntl.LOCK_EX)',
-    'time.sleep(2.5)'
-  ].join('\n'), a], { encoding: 'utf8', timeout: 5000 })
-  assert.equal(lock.status, 0, lock.stderr)
+  holdAccountLock(a)
   invoke(a, ['allow', recipient])
   const id = invoke(a, ['enqueue', recipient, 'Backlog', 'Authorized', attachment]).slice(7)
   await sender.expect('sent ' + id)

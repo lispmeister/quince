@@ -13,7 +13,7 @@ priv fn help_text() -> str {
     text.push("  OPTIONS: [PATH ...] [--file NAME] [--inline NAME]\n")
     text.push("  --file transfers a snapshot of ROOT/media/NAME separately. PATH and --inline use MIME.\n")
     text.push("  stage KEY_OR_ALIAS NAME [NAME ...]   Print a one-use SMTP X-Quince-Stage ID\n")
-    text.push("  transfers [--all] | transfers cancel ID | transfers resume ID\n")
+    text.push("  transfers [--all] | transfers restore | transfers cancel ID | transfers resume ID\n")
     text.push("\nPeers and trust\n")
     text.push("  contacts | allow KEY | disallow KEY | peers | peers show KEY_OR_ALIAS\n")
     text.push("  peers add KEY | peers revoke KEY | peers delegate KEY on|off\n")
@@ -55,7 +55,7 @@ priv fn valid_args(args: [str]) -> bool {
                 (args[1] == "clear" && args[2] == "--confirm"))),
         "peers" | "introduce" | "introductions" => peer_args(args),
         "stage" => n >= 3 && n <= 34 && (key(args[1]).is_some() || label(args[1])),
-        "transfers" => n == 1 || (n == 2 && args[1] == "--all") ||
+        "transfers" => n == 1 || (n == 2 && (args[1] == "--all" || args[1] == "restore")) ||
             (n == 3 && (args[1] == "cancel" || args[1] == "resume")),
         "config" | "run" | "--incoming" | "--outgoing" | "--local" | "--transfers" | "--peers" => n == 1,
         "presence" => n == 1 || (n == 2 && quince_store.valid_status(args[1])),

@@ -84,7 +84,7 @@ priv fn job_exists(base: std.os.DirFd, id: str) -> Option<bool> needs { std.os.L
 priv fn begin_batch(
     root: str, sender: str, recipient: str, inputs: [str], message: str, expires: u64
 ) -> Option<Batch> needs { std.os.Libc, std.sys.Random } {
-    if !file_id(message) || inputs.is_empty() || inputs.len() > 32 { return .None }
+    if sender == recipient || !file_id(message) || inputs.is_empty() || inputs.len() > 32 { return .None }
     let names: Vec<str> = []
     let ids: Vec<str> = []
     let seen = Set.new<str>()

@@ -13,6 +13,8 @@ export interface QueueEvents {
 export class MessageQueue extends EventEmitter {
   private queueDir: string
   private messages: Map<string, QueuedMessage> = new Map()
+  private inFlight = new Set<string>()
+  private destroyed = false
   private config: QueueConfig
   private retryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -22,6 +24,11 @@ export class MessageQueue extends EventEmitter {
     this.queueDir = path.join(getConfigDir(), 'queue')
     this.ensureQueueDir()
     this.loadFromDisk()
+    this.scheduleNextRetry()
+    // Transport startup can take longer than a restored job's remaining delay.
+    this.on('newListener', event => {
+      if (event === 'message-due' && !this.retryTimer) this.scheduleNextRetry()
+    })
   }
 
   private ensureQueueDir(): void {
@@ -98,7 +105,9 @@ export class MessageQueue extends EventEmitter {
   remove(id: string): boolean {
     const existed = this.messages.delete(id)
     if (existed) {
+      this.inFlight.delete(id)
       this.removeFromDisk(id)
+      this.scheduleNextRetry()
       console.log(`Removed message ${id} from queue`)
     }
     return existed
@@ -124,13 +133,13 @@ export class MessageQueue extends EventEmitter {
     const msg = this.messages.get(id)
     if (!msg) return
 
+    this.inFlight.delete(id)
     msg.retryCount++
 
     // Check if max retries exceeded
     if (msg.retryCount >= this.config.maxRetries) {
       console.log(`Message ${id} exceeded max retries (${this.config.maxRetries}), expiring`)
-      this.messages.delete(id)
-      this.removeFromDisk(id)
+      this.remove(id)
       this.emit('message-expired', msg)
       return
     }
@@ -151,7 +160,7 @@ export class MessageQueue extends EventEmitter {
   getDueMessages(): QueuedMessage[] {
     const now = Date.now()
     return Array.from(this.messages.values())
-      .filter(m => m.nextRetryAt <= now)
+      .filter(m => !this.inFlight.has(m.id) && m.nextRetryAt <= now)
       .sort((a, b) => a.nextRetryAt - b.nextRetryAt)
   }
 
@@ -162,35 +171,39 @@ export class MessageQueue extends EventEmitter {
       this.retryTimer = null
     }
 
-    // Find next message due
-    const messages = Array.from(this.messages.values())
-    if (messages.length === 0) return
-
-    const nextDue = messages.reduce((min, m) =>
-      m.nextRetryAt < min ? m.nextRetryAt : min,
-      Infinity
-    )
+    if (this.destroyed) return
+    let nextDue = Infinity
+    for (const msg of this.messages.values()) {
+      if (!this.inFlight.has(msg.id)) nextDue = Math.min(nextDue, msg.nextRetryAt)
+    }
+    if (!Number.isFinite(nextDue)) return
 
     const delay = Math.max(0, nextDue - Date.now())
 
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
-      const due = this.getDueMessages()
-      for (const msg of due) {
-        this.emit('message-due', msg)
-      }
+      this.dispatch(this.getDueMessages())
     }, delay)
   }
 
   // Call this when a peer connects to immediately retry pending messages
   triggerRetryForRecipient(pubkey: string): void {
-    const messages = this.getByRecipient(pubkey)
+    this.dispatch(this.getByRecipient(pubkey))
+  }
+
+  private dispatch(messages: QueuedMessage[]): void {
     for (const msg of messages) {
+      if (this.destroyed || !this.listenerCount('message-due')) return
+      if (this.inFlight.has(msg.id) || !this.messages.has(msg.id)) continue
+      // Only remove() or markRetry() releases this delivery attempt.
+      this.inFlight.add(msg.id)
       this.emit('message-due', msg)
     }
+    this.scheduleNextRetry()
   }
 
   destroy(): void {
+    this.destroyed = true
     if (this.retryTimer) {
       clearTimeout(this.retryTimer)
       this.retryTimer = null

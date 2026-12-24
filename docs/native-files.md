@@ -24,6 +24,10 @@ quince ./alice queue --all
 quince ./alice transfers --all
 ```
 
+Use `--inline` for a message to your own key. Resumable offers require a
+different recipient. If an older client queued a self-addressed offer,
+cancel that queue job and submit it again using inline MIME.
+
 Repeat `--file` for several files. The name `quince:/media/report.pdf`
 also works as its argument. Only explicit selection takes a snapshot.
 Subsequent edits to the source won't change the offered bytes. A forwarded
@@ -61,7 +65,8 @@ Each JSON line has its own transfer `id` and the associated `message` ID.
 Check `verified` against `total` in bytes. Use the returned `path` relative
 to Bob's account only after completion. For example, a file can appear at
 `media/<alice-key>/report.pdf`. If a name is taken, the receiver chooses a
-different name. A whole-file digest check and fresh permission checks
+different name. A name already used for a completed transfer remains
+reserved after archival. A whole-file digest check and fresh permission checks
 precede publication. A receipt releases the sender's private snapshot.
 
 | State | What to do |
@@ -81,7 +86,10 @@ be opened before Alice sees the final receipt. Use `queue status MESSAGE_ID`
 on Alice to inspect the mail independently.
 
 Use the **transfer ID** in the following commands. Cancellation is final
-and local. It does not recall a delivered message or a published file.
+for the selected transfer. When a receiver contacts the sender after
+cancellation, it retires the pull and discards any unpublished partial.
+The status then includes `senderCancelled: true`. A delivered message and
+any published file remain available. No further receipt is required.
 
 ```sh
 quince ./bob transfers resume TRANSFER_ID
@@ -95,6 +103,22 @@ Authenticated clients can use `GET /api/transfers?all=true`,
 an authenticated GET to `/` followed by the returned path. A single
 byte range such as `Range: bytes=0-9` is supported. Never serve the
 account directory with a general-purpose web server.
+
+## Recover files from a backup
+
+After [restoring the account](../app/README.md#back-up-and-restore-an-account),
+keep its services stopped and run `quince ./bob transfers restore`. This
+reads completed incoming files, verifies their size and digest, and binds
+each verified transfer to the copied file. The command can take time on a
+large account. It never needs a connection to the sender.
+
+Read the JSON counts for `verified`, `missing` and `invalid`. Missing files
+may have been archived. A nonzero exit with `rejected` IDs means some
+files failed validation. Check those files and permissions against the
+backup and rerun the command. A completed transfer with an empty `path`
+has no current download. An old ambiguous URL shared by two historical
+transfers is refused. Retained files count against quota even before
+verification.
 
 ## Limits and fallback
 
