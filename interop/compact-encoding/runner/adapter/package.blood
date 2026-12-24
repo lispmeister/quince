@@ -1,0 +1,7 @@
+Package {
+    name: "uint_adapter"
+    entry: "uint_adapter.main"
+    deps: [
+        Dep { name: "compact_encoding", source: .Path { path: "../../../../deps/compact-encoding" } }
+    ]
+}

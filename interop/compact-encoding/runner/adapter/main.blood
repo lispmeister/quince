@@ -1,0 +1,58 @@
+namespace uint_adapter
+
+priv const MAX_SAFE: u64 = 9_007_199_254_740_991
+
+@derive(std.Json)
+priv struct Decoded {
+    values: Vec<u64>
+    offsets: Vec<u64>
+}
+
+priv fn decimal(text: str) -> Option<u64> {
+    if text.starts_with("+") { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    let .Some(value) = parsed else { return .None }
+    if value > MAX_SAFE { return .None }
+    .Some(value)
+}
+
+priv fn encode(args: [str]) -> Option<std.bytes.Bytes> {
+    let output = std.bytes.Bytes.new()
+    for arg in args {
+        let .Some(value) = decimal(arg) else { return .None }
+        let end = output.len() + compact_encoding.uint_size(value)
+        compact_encoding.uint_encode(mut output, value)
+        if output.len() != end { return .None }
+    }
+    .Some(move output)
+}
+
+priv fn decode(input: [u8], count: u64) -> Option<Decoded> {
+    let reader = std.bytes.Reader.new(input)
+    let result = Decoded { values: [], offsets: [] }
+    for _ in 0..count {
+        let .Some(value) = compact_encoding.uint_decode(mut reader) else { return .None }
+        if value > MAX_SAFE { return .None }
+        result.values.push(value)
+        result.offsets.push(reader.pos())
+    }
+    if !reader.is_empty() { return .None }
+    .Some(move result)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "encode" {
+        let .Some(output) = encode(args[1..]) else { return 1 }
+        std.sys.Stdio.write_out(output)?
+    } else if args.len() == 2 && args[0] == "decode" {
+        let .Some(count) = decimal(args[1]) else { return 1 }
+        let input = std.sys.Stdio.read_all_bytes(9 * count)?
+        let .Some(result) = decode(input, count) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(result))?
+    } else {
+        std.sys.Stdio.eprintln("usage: uint_adapter encode N ... | uint_adapter decode COUNT")
+        return 2
+    }
+    0
+}

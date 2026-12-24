@@ -1,0 +1,6 @@
+Workspace {
+    members: [
+        "deps/compact-encoding",
+        "interop/compact-encoding/runner/adapter"
+    ]
+}

@@ -1,0 +1,34 @@
+namespace uint_adapter
+
+test "decimal arguments require unsigned safe integers" {
+    assert decimal("0") == .Some(0)
+    assert decimal("9007199254740991") == .Some(MAX_SAFE)
+    let invalid: [str; 8] = [
+        "", "+1", "-1", " 1", "1.5", "1e2", "9007199254740992", "18446744073709551616"
+    ]
+    for input in invalid {
+        assert decimal(input).is_none()
+    }
+}
+
+test "encoder checks every argument before returning bytes" {
+    let bad: [str; 2] = ["42", "-1"]
+    assert encode(bad).is_none()
+    let values: [str; 2] = ["42", "4200"]
+    let bytes = encode(values).get()?
+    let expected: [u8; 4] = [42, 0xfd, 0x68, 0x10]
+    assert bytes.view_of() == expected[..]
+}
+
+test "decoder reports actual cursor positions for wider encodings" {
+    let bytes: [u8; 4] = [0xfd, 42, 0, 7]
+    let result = decode(bytes, 2).get()?
+    assert std.json.encode(result) == r#"{"values":[42,7],"offsets":[3,4]}"#
+}
+
+test "decoder rejects missing, trailing and unsafe input" {
+    let unsafe: [u8; 9] = [0xff, 0, 0, 0, 0, 0, 0, 0x20, 0]
+    assert decode(unsafe[..8], 1).is_none()
+    assert decode(unsafe, 0).is_none()
+    assert decode(unsafe, 1).is_none()
+}

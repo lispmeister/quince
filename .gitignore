@@ -45,3 +45,6 @@ my-claude-rules.md
 .beads/
 .dolt/
 *.db
+
+# Local Blood compiler store
+.blood/
