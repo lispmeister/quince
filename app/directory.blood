@@ -1,0 +1,64 @@
+namespace quince
+
+@derive(std.Json)
+priv struct Directory {
+    publicKey: str
+    host: str
+    port: u16
+}
+
+// The directory's private allow list is independent from user accounts.
+// One short request per authenticated client, bounded even when idle.
+priv fn serve_directory(root: str, seed: [u8; 32], local: dht_rpc.Peer) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let address = local.clone()
+    let announced = false
+    loop {
+        let .Some(keys) = quince_store.contacts(root) else { return 1 }
+        let listener = hyperdht.direct_listen(address)?
+        if !announced {
+            errdefer hyperdht.direct_listener_close(move listener)
+            address.port = listener.port
+            std.sys.Stdio.write_out("directory ${address.port}\n")?
+            announced = true
+        }
+        let client = hyperdht.direct_accept(move listener, seed, std.sys.Clock.now() + 1000000000,
+            { _ => true }, { k => authorized(keys, k) }) catch {
+            hyperdht.DirectError.TimedOut => continue,
+            hyperdht.DirectError.Rejected => continue,
+            _ => ?
+        }
+        defer hyperdht.direct_close(move client)
+        let _ = quince_delivery.directory_serve(mut client, root, std.sys.Clock.now() + 3000000000) ?? false
+    }
+}
+
+priv fn directory_action(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(text) = quince_store.config(root) else { return 1 }
+    let .Some(cfg) = settings(text) else { return 1 }
+    let .Some(service) = cfg.directory else {
+        std.sys.Stdio.write_err_bytes("Configure an explicit directory publicKey, host and port first.\n")?
+        return 1
+    }
+    let .Some(remote) = key(service.publicKey) else { return 1 }
+    let endpoint = dht_rpc.Peer { host: service.host.clone(), port: service.port }
+    let client = hyperdht.direct_connect(seed, remote, endpoint, std.sys.Clock.now() + 3000000000)?
+    defer hyperdht.direct_close(move client)
+    let query = quince_store.ListingRequest {
+        action: args[1].clone(), name: if args.len() == 3 { args[2].clone() } else { "" }
+    }
+    let rows = quince_delivery.directory_query(mut client, query, std.sys.Clock.now() + 3000000000)?
+    let .Some(entries) = move rows else { return 1 }
+    for entry in entries {
+        let .Some(public) = key(entry.key) else { return 1 }
+        if !quince_store.directory_name(entry.name) || std.enc.hex_str(public) != entry.key { return 1 }
+        if (args[1] == "publish" || args[1] == "withdraw") && public != std.crypto.ed25519_public(seed) { return 1 }
+        std.sys.Stdio.write_out("${std.json.encode(entry)}\n")?
+    }
+    0
+}

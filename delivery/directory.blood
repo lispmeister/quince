@@ -1,0 +1,40 @@
+namespace quince_delivery
+
+priv const DIRECTORY_PROTOCOL: str = "QDIR/1 "
+
+pub fn directory_serve(mut socket: hyperdht.DirectClient, root: str, deadline: u64) -> bool
+    needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let out = std.bytes.Bytes.new()
+    let inputs = exchange(mut socket, mut out, deadline)?
+    if inputs.len() != 1 || inputs[0].len() > 512 || !std.bytes.starts_with(inputs[0], DIRECTORY_PROTOCOL) {
+        return false
+    }
+    let body = inputs[0].view_of()[DIRECTORY_PROTOCOL.len()..]
+    let .Ok(query) = try std.json.decode_bytes<quince_store.ListingRequest>(body) else { return false }
+    if !std.bytes.eq(body, std.json.encode(query)) { return false }
+    let entries = quince_store.directory_request(root, std.enc.hex_str(socket.remote_key), query)
+    out.push_str(DIRECTORY_PROTOCOL)
+    out.push_str(std.json.encode(entries))
+    finish(mut socket, mut out, entries.is_some(), deadline)?
+}
+
+pub fn directory_query(mut socket: hyperdht.DirectClient, query: quince_store.ListingRequest, deadline: u64)
+    -> Option<Vec<quince_store.Listing>> needs { std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let out = std.bytes.Bytes.new()
+    out.push_str(DIRECTORY_PROTOCOL)
+    out.push_str(std.json.encode(query))
+    let inputs = exchange(mut socket, mut out, deadline)?
+    if inputs.len() != 1 || inputs[0].len() > 15000 || !std.bytes.starts_with(inputs[0], DIRECTORY_PROTOCOL) {
+        return .None
+    }
+    let _ = finish(mut socket, mut out, true, deadline) ?? false
+    let body = inputs[0].view_of()[DIRECTORY_PROTOCOL.len()..]
+    let .Ok(entries) = try std.json.decode_bytes<Vec<quince_store.Listing>>(body) else { return .None }
+    if entries.len() > 100 || !std.bytes.eq(body, std.json.encode(entries)) { return .None }
+    if query.action != "list" && (entries.len() != 1 || entries[0].name != query.name) { return .None }
+    .Some(move entries)
+}

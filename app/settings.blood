@@ -20,6 +20,7 @@ priv struct Settings {
     publicDht: bool = false
     bootstrap: Vec<dht_rpc.Peer> = []
     allowedHosts: Vec<str> = []
+    directory: Option<Directory> = .None
     relay: Option<RelaySettings> = .None
 }
 
@@ -47,7 +48,7 @@ priv fn allowed_route(config: Settings, peer: dht_rpc.Peer) -> bool {
 // Check the source fields before the map decoder can collapse duplicate
 // aliases. Compare decoded keys so JSON escapes do not mask duplicates.
 @derive(Copy)
-priv enum Schema { Account, Aliases, Relay, Bootstrap }
+priv enum Schema { Account, Aliases, Relay, Directory, Bootstrap }
 
 priv fn unique_fields(node: std.json.DocNode, schema: Schema) -> bool {
     if !node.is_object() { return false }
@@ -59,6 +60,7 @@ priv fn unique_fields(node: std.json.DocNode, schema: Schema) -> bool {
         match schema {
             .Aliases => if !label(name) { return false },
             .Bootstrap => if name != "host" && name != "port" { return false },
+            .Directory => if name != "publicKey" && name != "host" && name != "port" { return false },
             .Relay => match name {
                 "publicKey" | "host" | "port" | "ownerPort" => {},
                 _ => return false
@@ -66,6 +68,7 @@ priv fn unique_fields(node: std.json.DocNode, schema: Schema) -> bool {
             .Account => match name {
                 "username" | "smtpPort" | "pop3Port" | "httpPort" | "bind" | "udpPort" |
                 "publicDht" | "allowedHosts" => {},
+                "directory" => if !field.value.is_null() && !unique_fields(field.value, .Directory) { return false },
                 "peers" | "relay" => {
                     let nested = if name == "peers" { Schema.Aliases } else { Schema.Relay }
                     if !field.value.is_null() && !unique_fields(field.value, nested) { return false }
@@ -109,6 +112,9 @@ priv fn settings(text: str) -> Option<Settings> {
     }
     for peer in cfg.bootstrap { if !allowed_route(cfg, peer) { return .None } }
     for host in cfg.allowedHosts { if endpoint(host, "1", false).is_none() { return .None } }
+    if cfg.directory is .Some(dir) {
+        if key(dir.publicKey).is_none() || endpoint(dir.host, "${dir.port}", false).is_none() { return .None }
+    }
     if cfg.relay is .Some(relay) {
         if key(relay.publicKey).is_none() || endpoint(relay.host, "${relay.port}", false).is_none() ||
            (cfg.publicDht && dht_rpc.bogon(relay.host)) { return .None }

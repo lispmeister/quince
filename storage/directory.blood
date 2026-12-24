@@ -1,0 +1,57 @@
+namespace quince_store
+
+@derive(std.Json)
+pub struct Listing {
+    pub name: str
+    pub key: str
+}
+
+pub fn directory_name(name: str) -> bool {
+    quince_mail.media_name(name) && name.len() <= 32 && std.text.ascii_lower_str(name) == name
+}
+
+// A directory is a separate, explicitly started account. Its access list
+// authorizes directory use only. Never copy a listing into local contacts.
+pub fn directory_request(root: str, peer: str, query: ListingRequest) -> Option<Vec<Listing>>
+    needs { std.os.Libc, std.sys.Random }
+{
+    if query.action == "list" {
+        if !query.name.is_empty() { return .None }
+    } else if !directory_name(query.name) { return .None }
+    if canonical_key(peer) != .Some(peer.clone()) { return .None }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, peer) { return .None }
+    let entries: Vec<Listing> = []
+    let .Some(found) = exists(base, "listings") else { return .None }
+    if found {
+        let .Ok(raw) = try load(base, "listings", 15000) else { return .None }
+        let .Ok(rows) = try std.json.decode_bytes<Vec<Listing>>(raw) else { return .None }
+        entries = move rows
+    }
+    let active: Vec<Listing> = []
+    for item in entries {
+        if !directory_name(item.name) || canonical_key(item.key) != .Some(item.key.clone()) { return .None }
+        if query.action == "list" {
+            if granted_locked(base, item.key) { active.push(item.clone()) }
+        } else if item.name == query.name {
+            if query.action == "lookup" && granted_locked(base, item.key) { return .Some([item.clone()]) }
+            if item.key != peer { return .None }
+        } else { active.push(item.clone()) }
+    }
+    if query.action == "list" { return .Some(move active) }
+    if query.action != "publish" && query.action != "withdraw" { return .None }
+    let row = Listing { name: query.name.clone(), key: peer.clone() }
+    if query.action == "publish" {
+        if active.len() >= 100 { return .None }
+        active.push(row.clone())
+    }
+    if (try persist(base, "listings", std.json.encode(active), true)).is_err() { return .None }
+    .Some([move row])
+}
+
+@derive(std.Json)
+pub struct ListingRequest {
+    pub action: str
+    pub name: str
+}
