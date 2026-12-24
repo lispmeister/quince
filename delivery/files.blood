@@ -94,7 +94,16 @@ pub fn serve_file(mut socket: hyperdht.DirectClient, root: str, first: [u8], dea
        (op != FILE_PREPARE && op != FILE_RECEIPT && chunk_bytes(item.offer.size, op).is_none()) {
         return file_denied(mut socket, deadline_ns)
     }
-    if op != FILE_RECEIPT && !quince_store.transfer_state(root, id, "active") {
+    // Replayed receipts need no snapshot and may follow its removal.
+    if op == FILE_RECEIPT {
+        if !quince_store.receipt(root, id, peer) { return file_denied(mut socket, deadline_ns) }
+        return file_close(mut socket, first, true, deadline_ns)
+    }
+    let .Ok(lease) = try quince_store.file_sender(root, id) else {
+        return file_close(mut socket, FILE_YIELD, false, deadline_ns)
+    }
+    defer std.os.close_quiet(move lease)
+    if !quince_store.transfer_state(root, id, "active") {
         return file_denied(mut socket, deadline_ns)
     }
     defer file_interrupted(root, id)
@@ -135,7 +144,7 @@ pub fn serve_file(mut socket: hyperdht.DirectClient, root: str, first: [u8], dea
             // an empty file or a restart with all chunks already durable.
             return file_denied(mut socket, deadline_ns)
         }
-        let replies = exchange(mut socket, mut out, file_until(deadline_ns))?
+        let replies = exchange_until(mut socket, mut out, deadline_ns, FILE_TURN_NS)?
         if replies.is_empty() { return file_close(mut socket, [], false, deadline_ns) }
         if replies.len() != 1 { return file_denied(mut socket, deadline_ns) }
         let .Some((next_id, next_op)) = file_operation(replies[0]) else { return file_denied(mut socket, deadline_ns) }
@@ -166,9 +175,8 @@ priv fn file_request(mut socket: hyperdht.DirectClient, id: str, op: u64, n: u64
     let out = std.bytes.Bytes.new()
     out.push_bytes(command)
     let response = std.bytes.Bytes.with_capacity(FILE_HEADER + n)
-    let until = file_until(deadline_ns)
     loop {
-        let records = exchange(mut socket, mut out, until)?
+        let records = exchange(mut socket, mut out, file_until(deadline_ns))?
         if records.is_empty() { return .Invalid }
         if response.is_empty() && records.len() == 1 {
             if std.bytes.eq(records[0], FILE_DENIED) { return .Denied }

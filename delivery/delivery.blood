@@ -29,11 +29,27 @@ priv fn exchange(
 ) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Clock }
     fails { hyperdht.DirectError, std.sys.IoError }
 {
+    exchange_until(mut socket, mut out, deadline_ns, 0)?
+}
+
+// File sends can span multiple idle intervals. Only a transport ACK that
+// frees queue space extends the wait. Retransmissions and keepalives do
+// not count, and the outer connection budget still applies.
+priv fn exchange_until(
+    mut socket: hyperdht.DirectClient, mut out: std.bytes.Bytes, deadline_ns: u64, idle_ns: u64
+) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
     let messages: Vec<Vec<u8>> = []
     let cursor: u64 = 0
+    let until = if idle_ns == 0 { deadline_ns } else { std.num.min(deadline_ns, std.sys.Clock.now() + idle_ns) }
     loop {
-        let queued = flush(mut socket, mut out, mut cursor, deadline_ns)?
-        let state = hyperdht.direct_pump(mut socket, mut messages, deadline_ns)?
+        let queued = flush(mut socket, mut out, mut cursor, until)?
+        let space = hyperdht.direct_writable(socket)
+        let state = hyperdht.direct_pump(mut socket, mut messages, until)?
+        if idle_ns != 0 && hyperdht.direct_writable(socket) > space {
+            until = std.num.min(deadline_ns, std.sys.Clock.now() + idle_ns)
+        }
         // JS HyperDHT's encrypted keepalives are empty records. They carry
         // no SMTP bytes, even while DATA is waiting for transport space.
         messages.retain { message => !message.is_empty() }

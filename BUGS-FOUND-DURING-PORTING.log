@@ -625,3 +625,13 @@ encoding separator as the word terminator. A line containing --partial
 inside a multipart body with boundary part truncated the searchable text.
 Search for the word terminator only inside its payload and require a whole
 boundary line. mail/parsed_tests.blood exercises both cases.
+
+2026-12-24 | qui-9d9d | delivery/files.blood and storage/transfers.blood | resolved
+The six-second timeout covered a whole chunk, including intervals with
+continuous progress. It could strand 256 KiB chunks at 32 kB/s. Refresh
+the idle timer on authenticated reply records or newly acknowledged
+transport bytes, with a fixed session deadline. The wire test stalls at
+one durable chunk, then delivers just the remaining chunk in over 8 s.
+SIGKILL also skipped outgoing active -> interrupted. The server now holds
+a kernel lease on the manifest. Views show a stopped sender as interrupted
+even before restart. Verified sender-only recovery with unchanged progress.

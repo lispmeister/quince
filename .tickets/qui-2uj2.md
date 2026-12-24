@@ -1,6 +1,6 @@
 ---
 id: qui-2uj2
-status: open
+status: in_progress
 deps: [qui-9tuc, qui-tgwk, qui-yrgp, qui-zdy8, qui-832d, qui-0oq7, qui-h1c7]
 links: []
 created: 2026-12-24T14:54:09Z

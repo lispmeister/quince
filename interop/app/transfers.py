@@ -140,7 +140,10 @@ def exercise(base, cli, size, stack):
     assert 0 < first <= checkpoint < size * 1024**2, checkpoint
     print(f"interrupted at {checkpoint} verified bytes in {time.monotonic() - start:.2f}s", flush=True)
     b.run("disallow", a.key)
+    sender_checkpoint = a.items()[name]["verified"]
     a.start()
+    sender = a.items()[name]
+    assert sender["state"] == "interrupted" and sender["verified"] == sender_checkpoint, sender
     b.start()
     assert b.items()[name]["state"] == "blocked"
     time.sleep(0.5)

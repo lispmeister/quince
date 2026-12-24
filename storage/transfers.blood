@@ -125,8 +125,32 @@ priv fn manifest(dir: std.os.DirFd, cp: Checkpoint) -> Option<quince_mail.Offer>
     .Some(move offer)
 }
 
+// Hold an exclusive lease on the immutable hash table for the entire
+// sending session. A dead worker releases its lease even after SIGKILL.
+priv fn sender_lease(base: std.os.DirFd, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    if !file_id(id) { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = folder(base, "transfers")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = open_private(dir, "$id.hashes", std.os.O_RDONLY)?
+    errdefer std.os.close_quiet(move fd)
+    std.os.flock(fd, .ExclusiveNonBlocking)?
+    move fd
+}
+
+pub fn file_sender(root: str, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    sender_lease(base, id)?
+}
+
 priv fn show_transfer(base: std.os.DirFd, move item: Transfer) -> Transfer needs { std.os.Libc } {
     if !terminal(item.state) && !cleared(base, counterpart(item)) { item.state = "blocked" }
+    if item.outgoing && item.state == "active" {
+        if (try sender_lease(base, item.offer.id)) is .Ok(lease) {
+            std.os.close_quiet(move lease)
+            item.state = "interrupted"
+        }
+    }
     move item
 }
 

@@ -15,7 +15,7 @@ const cli = resolve(process.argv[2])
 const host = '127.0.0.1'
 const chunk = 256 * 1024
 const file = 'report.bin'
-const options = { env: { PATH: '' }, timeout: 15000 }
+const options = { env: { PATH: '' }, timeout: 25000 }
 
 function local(root, ...args) {
   const result = spawnSync(cli, [root, ...args], { ...options, encoding: 'utf8' })
@@ -81,7 +81,8 @@ async function throughProxy(t, { a, b, bob, id, published }, mode) {
   proxy.bind(0, host)
   await once(proxy, 'listening')
   const sequences = new Set()
-  let clientPort, dropped
+  let clientPort, dropped, releaseAt = 0
+  const delayed = new Set()
   let recovered = false, killed = false, bytes = 0, stopped = false
   const stop = mode === 'revoke' || mode === 'cancel'
   const client = start(t, b, 'fetch', id, host, String(proxy.address().port))
@@ -99,8 +100,20 @@ async function throughProxy(t, { a, b, bob, id, published }, mode) {
         return
       }
       if (sequence === dropped) recovered = true
+      if (mode === 'stall' && bytes > 1.25 * chunk) return
+      if (mode === 'paced' && sequences.has(sequence)) return
       if (!sequences.has(sequence)) bytes += wire.length - 20 - wire[3]
       sequences.add(sequence)
+      if (mode === 'paced') {
+        const now = performance.now()
+        releaseAt = Math.max(now, releaseAt) + wire.length / 32 // 32 kB/s
+        const timer = setTimeout(() => {
+          delayed.delete(timer)
+          proxy.send(wire, clientPort, host)
+        }, releaseAt - now)
+        delayed.add(timer)
+        return
+      }
       if (!stopped && stop && bytes > 1.5 * chunk) {
         // Hold the packet until revocation or cancellation completes.
         // Neither endpoint should start a third chunk.
@@ -123,14 +136,17 @@ async function throughProxy(t, { a, b, bob, id, published }, mode) {
   })
   try {
     const abort = mode === 'interrupt' || mode === 'lose-receipt'
-    const expected = abort ? [null, 'SIGKILL'] : [stop ? 1 : 0, null]
+    const expected = abort ? [null, 'SIGKILL'] : [stop || mode === 'stall' ? 1 : 0, null]
     assert.deepEqual(await client.exit, expected, client.detail())
     assert.deepEqual(await server.exit, expected, server.detail())
     assert.equal(killed, abort)
     if (mode === 'lose-receipt') assert(recovered, 'expected a UDX retransmission')
     assert.equal(stopped, stop)
     return bytes
-  } finally { proxy.close() }
+  } finally {
+    for (const timer of delayed) clearTimeout(timer)
+    proxy.close()
+  }
 }
 
 test('QFILE/1 restarts at the first missing chunk and retries a lost receipt without file data',
@@ -260,3 +276,21 @@ test('QFILE/1 recipient cancellation discards the in-flight chunk', { timeout: 2
   assert(!existsSync(pair.published))
   assert.equal(local(pair.b, 'inbox'), pair.message)
 })
+
+
+test('QFILE/1 times out an idle stream and finishes the remaining chunk over a slow link',
+  { timeout: 45000 }, async t => {
+    const bytes = randomBytes(2 * chunk)
+    const pair = await offer(t, bytes)
+    const before = performance.now()
+    await throughProxy(t, pair, 'stall')
+    const restart = performance.now()
+    assert(restart - before >= 5800 && restart - before < 15000)
+    assert.equal(transfer(pair.b).verified, chunk)
+    assert.equal(transfer(pair.a).state, 'interrupted')
+    const sent = await throughProxy(t, pair, 'paced')
+    assert(performance.now() - restart > 7000)
+    assert(sent >= chunk && sent < chunk + 4096)
+    assert.deepEqual(readFileSync(pair.published), bytes)
+    assert.equal(transfer(pair.b).receipt, true)
+  })
