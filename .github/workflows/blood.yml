@@ -1,0 +1,66 @@
+name: Blood
+
+on:
+  push:
+    branches: [blood-rewrite]
+  pull_request:
+    branches: [blood-rewrite]
+
+permissions:
+  contents: read
+
+jobs:
+  compact-encoding:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the pinned port and upstream test revision
+        run: |
+          git submodule status --recursive
+          test -z "$(git status --porcelain --ignore-submodules=none)"
+          port=deps/compact-encoding
+          pin=$(git rev-parse "HEAD:$port")
+          test "$(git -C "$port" rev-parse HEAD)" = "$pin"
+          git -C "$port" merge-base --is-ancestor "$pin" origin/blood-port
+          git -C "$port" merge-base --is-ancestor 3e126b262d07aee3c887668e175291d8ca1b50cb "$pin"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Verify and install the latest stable Blood release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          tag=$(gh api repos/anomalyco/blood/releases/latest --jq .tag_name)
+          archive="blood-${tag#v}-linux-x86_64.tar.gz"
+          gh release download "$tag" --repo anomalyco/blood -p "$archive" -p SHA256SUMS.txt
+          awk -v file="$archive" '$2 == file' SHA256SUMS.txt | sha256sum --check --strict
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          test -s blood/std-store/sysroot.k2
+          echo "$PWD/blood" >> "$GITHUB_PATH"
+
+      - name: Test the Blood workspace
+        run: |
+          blood --version
+          clang --version
+          node --version
+          blood test --engine vm
+          blood test --engine native
+          blood check
+          blood lint
+
+      - name: Build and verify JavaScript and Blood interoperability
+        run: interop/compact-encoding/runner/run.sh

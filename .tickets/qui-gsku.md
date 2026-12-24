@@ -1,7 +1,7 @@
 ---
 id: qui-gsku
-status: open
-deps: [qui-ibem]
+status: in_progress
+deps: [qui-ibem, qui-6vxr]
 links: []
 created: 2026-12-24T08:05:16Z
 type: task
