@@ -47,6 +47,8 @@ When beginning the codec, run `tk start qui-5vi5` and switch to `blood-port` ins
 
 The [recursive clone check](.tickets/qui-vg31.md) verified the GitHub fork and the Quince pin. In that checkout, Quince built and passed 429 tests on Node v26.15.1. The [workspace experiment](.tickets/qui-yue4.md) passed standalone and consumer tests on Blood 0.0.22, including native tests and a consumer build. It used a disposable library to test the layout.
 
+The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. Both describe reference behavior. Blood interoperability still needs verification.
+
 ### Original baseline
 
 | Check on 23 December 2026 | Result |
