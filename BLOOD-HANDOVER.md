@@ -1,8 +1,8 @@
 # Quince Blood rewrite — implementation handover
 
-**23 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
+**24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
-**Start with M1, Compact Encoding.** The planning and environment checks are complete. At handover, no dependency forks, `blood-port` branches or Blood implementations have been created. The first useful result is a Blood test that reproduces bytes from the exact JavaScript release Quince uses.
+**Next in M1, implement the unsigned integer codec in Blood.** The [Compact Encoding fork](https://github.com/lispmeister/compact-encoding/tree/blood-port) is registered at `deps/compact-encoding`. The [JavaScript reference](interop/compact-encoding/reference/README.md) provides test vectors, a decoder and the upstream test inventory. The first Blood test should reproduce the 13-byte example below.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -33,15 +33,21 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 
 ```sh
 git status --short --branch
+git submodule update --init --recursive
 tk ready
+tk show qui-5vi5
 blood update
 blood --version
 gh auth status --hostname github.com
 ```
 
-Before starting M1, check `tk ready` for an existing Compact Encoding ticket. If needed, create one with `tk create "M1 — Port Compact Encoding to Blood"`. Use the returned ID with `tk show <id>` and `tk start <id>`. The original checkout had an unrelated local edit to `package-lock.json`. Preserve it if present.
+When beginning the codec, run `tk start qui-5vi5` and switch to `blood-port` inside the submodule. Check the branch against the revision recorded by Quince before editing. Keep the JavaScript reference checkout at the original tag as the fork advances.
 
-### Verified baseline
+### Linux verification on 24 December 2026
+
+The [recursive clone check](.tickets/qui-vg31.md) verified the GitHub fork and the Quince pin. In that checkout, Quince built and passed 429 tests on Node v26.15.1. The [workspace experiment](.tickets/qui-yue4.md) passed standalone and consumer tests on Blood 0.0.22, including native tests and a consumer build. It used a disposable library to test the layout.
+
+### Original baseline
 
 | Check on 23 December 2026 | Result |
 |---|---|
@@ -58,11 +64,11 @@ The user expects the implementation agent to use `gh` and Git to create forks, c
 |---|---|
 | Upstream | [holepunchto/compact-encoding](https://github.com/holepunchto/compact-encoding/tree/3e126b262d07aee3c887668e175291d8ca1b50cb) |
 | Pinned release | `v2.19.0` at commit `3e126b262d07aee3c887668e175291d8ca1b50cb` |
-| Proposed fork | `lispmeister/compact-encoding` on branch `blood-port` |
-| Reference suite | [test.js](https://github.com/holepunchto/compact-encoding/blob/3e126b262d07aee3c887668e175291d8ca1b50cb/test.js) has 48 top-level test groups. Its contents and `index.js` matched the installed package. The upstream suite still needs to run in the fork. |
+| Fork | `lispmeister/compact-encoding` on branch `blood-port` |
+| Reference suite | [test.js](https://github.com/holepunchto/compact-encoding/blob/3e126b262d07aee3c887668e175291d8ca1b50cb/test.js) and `index.js` matched the locked npm package. All 48 groups and 250 assertions passed in the fork. |
 | Plan 001 estimate | 12–20 person-days for M1 |
 
-**First working example.** Fork or resume the repository, fetch the upstream tag, verify its commit and start a new `blood-port` branch at that revision if absent. Preserve any existing work on a resumed branch. Push the branch and register the fork at `deps/compact-encoding` using [Plan 001 §7](QUINCE-BLOOD-PLAN-001.md#7-repository-strategy). If already registered, run `git submodule update --init --recursive` from Quince. Run the original tests inside the submodule. Create a Blood library with its own `package.blood`, then reproduce the first unsigned-integer test. The JavaScript reference produced these exact bytes during handover.
+**First working example.** Create the library with its own `package.blood` inside the fork. Reproduce the first unsigned-integer test using the handover vector in [uint.json](interop/compact-encoding/reference/uint.json).
 
 ```text
 Values in sequence    42, 4200, 9007199254740991
@@ -78,7 +84,7 @@ Check size calculation, exact bytes, decoding, final cursor position and failure
 
 Add dependency forks as flat Git submodules under `deps/<repository>` as each milestone needs them. Keep shared interoperability tests and fixtures in Quince’s `interop/` directory. Switch to `blood-port` inside a submodule before editing. Push tested fork commits before recording their revisions in Quince. Verify the pins in a clean recursive checkout and in CI.
 
-Follow the daily update policy in Plan 001 §3. Use the latest stable Blood release and verify local package resolution against the submodules during M1. Keep package lockfiles aligned with the pinned revisions. Target macOS ARM64 and Linux x86-64 first.
+Follow the daily update policy in Plan 001 §3. Use the latest stable Blood release. Declare local packages as workspace members and resolve `.Path` relative to the consumer manifest. Blood 0.0.22 omits local workspace members from `package.lock`, so verify each submodule’s Git revision and clean working tree. Target macOS ARM64 and Linux x86-64 first.
 
 Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the installed compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
 

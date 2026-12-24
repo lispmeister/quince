@@ -1,0 +1,87 @@
+{
+  "commit": "3e126b262d07aee3c887668e175291d8ca1b50cb",
+  "vectors": [
+    {
+      "name": "handover",
+      "values": [
+        42,
+        4200,
+        9007199254740991
+      ],
+      "offsets": [
+        1,
+        4,
+        13
+      ],
+      "hex": "2afd6810ffffffffffffff1f00"
+    },
+    {
+      "name": "one-byte",
+      "values": [
+        0,
+        1,
+        251,
+        252
+      ],
+      "offsets": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "hex": "0001fbfc"
+    },
+    {
+      "name": "uint16",
+      "values": [
+        253,
+        254,
+        255,
+        256,
+        65534,
+        65535
+      ],
+      "offsets": [
+        3,
+        6,
+        9,
+        12,
+        15,
+        18
+      ],
+      "hex": "fdfd00fdfe00fdff00fd0001fdfefffdffff"
+    },
+    {
+      "name": "uint32",
+      "values": [
+        65536,
+        65537,
+        4294967294,
+        4294967295
+      ],
+      "offsets": [
+        5,
+        10,
+        15,
+        20
+      ],
+      "hex": "fe00000100fe01000100fefefffffffeffffffff"
+    },
+    {
+      "name": "uint64-safe",
+      "values": [
+        4294967296,
+        4294967297,
+        9007199254740990,
+        9007199254740991
+      ],
+      "offsets": [
+        9,
+        18,
+        27,
+        36
+      ],
+      "hex": "ff0000000001000000ff0100000001000000fffeffffffffff1f00ffffffffffffff1f00"
+    }
+  ]
+}
