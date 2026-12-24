@@ -34,16 +34,19 @@ priv fn summary(id: str, move raw: str, include_body: bool) -> Summary {
 }
 
 priv fn recipient_key(input: str) -> Option<[u8; 32]> {
-    let value = std.text.ascii_lower_str(input)
-    let key = if value.ends_with(".quincemail.com") {
-        let .Ok(at) = try value.find("@") else { return .None }
-        let end = value.len() - ".quincemail.com".len()
-        if at == 0 || at + 1 >= end { return .None }
-        input[at + 1..end].clone()
-    } else {
-        input.clone()
+    if input.contains("@") {
+        let .Some(route) = quince_mail.mailbox_route(input) else { return .None }
+        return compact_encoding.parse_key(route)
     }
-    compact_encoding.parse_key(key)
+    compact_encoding.parse_key(input)
+}
+
+priv fn resolve_recipient(root: str, input: str) -> Option<str> needs { std.os.Libc } {
+    if input.contains("@") {
+        let .Some(route) = quince_mail.mailbox_route(input) else { return .None }
+        return quince_store.resolve(root, route)
+    }
+    quince_store.resolve(root, input)
 }
 
 priv fn inbox(mut state: Session, root: str, query: str) needs { std.os.Libc } {
@@ -87,28 +90,45 @@ priv fn message(mut state: Session, root: str, req: Request, mut events: Events)
 }
 
 @derive(std.Json)
+priv struct File {
+    name: str
+    base64: str
+}
+
+@derive(std.Json)
 priv struct Send {
     to: str
     subject: str = ""
     body: str = ""
+    attachments: Vec<File> = []
 }
 
 priv fn send(
     mut state: Session, root: str, body: str, mut events: Events
 ) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
     let .Ok(mail) = try std.json.decode<Send>(body) else { problem(mut state, 400, "invalid JSON body"); return }
-    if mail.subject.is_empty() && mail.body.is_empty() {
-        problem(mut state, 400, "subject or body required")
+    if mail.subject.is_empty() && mail.body.is_empty() && mail.attachments.is_empty() {
+        problem(mut state, 400, "message content required")
         return
     }
-    let .Some(key) = recipient_key(mail.to) else { problem(mut state, 422, "invalid recipient"); return }
-    let recipient = std.enc.hex_str(key)
+    let .Some(recipient) = resolve_recipient(root, mail.to) else { problem(mut state, 422, "invalid recipient"); return }
+    let .Some(key) = compact_encoding.parse_key(recipient) else { problem(mut state, 422, "invalid recipient"); return }
     if !quince_store.allowed(root, recipient) { problem(mut state, 422, "unknown contact"); return }
     let seed: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut seed)
     if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
     let .Some(id) = quince_store.random_id() else { problem(mut state, 500, "no message ID"); return }
-    let .Some(mime) = quince_mail.compose(seed, key, id, mail.subject, mail.body, []) else {
+    if mail.attachments.len() > 32 { problem(mut state, 422, "too many attachments"); return }
+    let files: Vec<quince_mail.Attachment> = []
+    for file in mail.attachments {
+        let .Ok(data) = try std.enc.base64_decode_vec_with(file.base64, .Standard, .Strict) else {
+            problem(mut state, 422, "invalid attachment encoding")
+            return
+        }
+        files.push(quince_mail.Attachment { name: file.name.clone(), data: move data })
+    }
+    let username = quince_store.username(root)
+    let .Some(mime) = quince_mail.compose_as(username, seed, key, id, mail.subject, mail.body, files) else {
         problem(mut state, 422, "invalid mail")
         return
     }
@@ -137,7 +157,9 @@ priv fn route(
         defer std.mem.volatile_zero(mut seed)
         if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
         let key = std.crypto.ed25519_public(seed)
-        json(mut state, 200, "{\"publicKey\":\"${std.enc.hex_str(key)}\",\"username\":\"user\",\"address\":\"${quince_mail.address(key)}\"}")
+        let username = quince_store.username(root)
+        let .Some(address) = quince_mail.address_as(username, key) else { problem(mut state, 500, "invalid identity"); return }
+        json(mut state, 200, "{\"publicKey\":\"${std.enc.hex_str(key)}\",\"username\":\"$username\",\"address\":\"$address\"}")
     } else if req.method == "GET" && req.path == "/api/inbox" {
         inbox(mut state, root, req.query)
     } else if (req.method == "GET" || req.method == "DELETE") && req.path.starts_with("/api/inbox/") {

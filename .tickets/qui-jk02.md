@@ -22,3 +22,7 @@ Two independent native accounts deliver signed mail by recipient key across isol
 **2026-12-24T11:52:14Z**
 
 Added bogon classification and rolling NAT sampling to dht-rpc 3b0e451. Both engines pass all 29 DHT tests with zero lint findings. Utility runner now verifies 799 cases against locked modules, including all 400 consecutive sampler transitions.
+
+**2026-12-24T12:05:18Z**
+
+Verified automatic direct delivery on stable NAT plus automatic encrypted relay on one-way, fully blocked and randomized mappings in four disposable Linux topologies. HyperDHT d58ede1 requires encrypted mutual confirmation for paired native routes.

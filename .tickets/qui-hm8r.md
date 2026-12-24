@@ -1,6 +1,6 @@
 ---
 id: qui-hm8r
-status: closed
+status: in_progress
 deps: []
 links: []
 created: 2026-12-24T11:41:07Z
@@ -34,3 +34,7 @@ Final isolated validation on Blood 0.0.22 succeeded. dht_rpc 27/27, noise_handsh
 **2026-12-24T12:01:03Z**
 
 Integrated final HyperDHT pin 957f752. All DHT runners passed including 8 maintained tests. 31/31 HyperDHT tests on VM and native. Published the tested fork revisions.
+
+**2026-12-24T12:01:44Z**
+
+Reopened to verify unmodified JS firewalled endpoints and avoid stale rendezvous routes monopolizing retries.

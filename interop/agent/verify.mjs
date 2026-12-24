@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { get } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -209,4 +209,153 @@ test('loopback agent shares durable signed mail with the peer CLI', { timeout: 3
   assert.equal(run(alice, 'inbox'), '')
   assert.equal((await restarted.request('inbox')).total, 0)
   await restarted.stop()
+})
+
+async function smtpClient(t, port) {
+  const socket = connect({ host, port })
+  t.after(() => socket.destroy())
+  socket.setTimeout(5000, () => socket.destroy())
+  const lines = createInterface({ input: socket, crlfDelay: Infinity })[Symbol.asyncIterator]()
+  async function response(code) {
+    const reply = []
+    do {
+      const line = await lines.next()
+      assert(!line.done, 'submission socket closed early')
+      assert.equal(Number(line.value.slice(0, 3)), code, line.value)
+      reply.push(line.value)
+    } while (reply.at(-1)[3] === '-')
+    return reply.join('\n')
+  }
+  async function command(text, code = 250) {
+    socket.write(text + '\r\n')
+    return response(code)
+  }
+  await response(220)
+  await command('AUTH LOGIN', 503)
+  const hello = await command('EHLO localhost')
+  assert.match(hello, /SIZE 10485760/)
+  assert.match(hello, /AUTH PLAIN LOGIN/)
+  await command('MAIL FROM:<user@example.org>', 530)
+  return { socket, command, response }
+}
+
+const b64 = value => Buffer.from(value).toString('base64')
+
+test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachments', { timeout: 30000 }, async t => {
+  const tmp = await mkdtemp(join(tmpdir(), 'quince-submit-'))
+  const alice = join(tmp, 'alice')
+  const bob = join(tmp, 'bob')
+  const aliceKey = run(alice, 'init')
+  const bobKey = run(bob, 'init')
+  const token = run(alice, 'token')
+  const input = JSON.stringify({
+    username: 'alice', smtpPort: 0, pop3Port: 0, httpPort: 0, peers: { bob: bobKey }
+  })
+  const setup = spawnSync(cli, [alice, 'configure', '-'], { input, env, timeout: 5000 })
+  assert.equal(setup.status, 0, String(setup.stderr))
+  const service = await start(t, alice, 'run')
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const { http_port: http, smtp_port: smtp, pop_port: pop } = JSON.parse(service.line)
+  assert(http > 0 && smtp > 0 && pop > 0 && new Set([http, smtp, pop]).size === 3)
+  const api = async (path, status, body) => {
+    const response = await fetch('http://' + host + ':' + http + '/api/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body), signal: AbortSignal.timeout(5000)
+    })
+    const payload = await response.text()
+    assert.equal(response.status, status, payload.slice(0, 150))
+    return JSON.parse(payload)
+  }
+  const sender = 'alice@' + aliceKey + '.quincemail.com'
+  const recipient = 'user@' + bobKey + '.quincemail.com'
+  assert.deepEqual(await api('identity', 200), { username: 'alice', publicKey: aliceKey, address: sender })
+  const { socket, command, response } = await smtpClient(t, smtp)
+  await command('AUTH PLAIN ' + b64('\0wrong\0' + token), 535)
+  await command('AUTH PLAIN ' + b64('\0alice\0wrong'), 535)
+  await command('AUTH PLAIN', 334)
+  await command(b64('\0alice\0' + token), 235)
+  await command('AUTH LOGIN', 503)
+  await command('MAIL FROM:<alice@example.org> SIZE=10485761', 552)
+  await command('MAIL FROM:<alice@example.org> SIZE=100 BODY=8BITMIME')
+  await command('RCPT TO:<user@bob.quincemail.com>', 550)
+  await command('RCPT TO:<bob@example.org>', 550)
+  run(alice, 'allow', bobKey)
+  run(bob, 'allow', aliceKey)
+  await command('RCPT TO:<user@bob.quincemail.com>')
+  await command('RCPT TO:<' + recipient + '>', 452)
+  await command('RSET')
+  await command('DATA', 503)
+  await command('MAIL FROM:<>')
+  await command('RCPT TO:<' + recipient + '>')
+  await command('DATA', 354)
+  await command('Subject: hello\r\nSubject: ambiguous\r\n\r\nno\r\n.', 550)
+  assert.equal(run(alice, 'queue'), '')
+  const binary = Buffer.alloc(65537)
+  for (let i = 0; i < binary.length; i++) binary[i] = i
+  const headers = [
+    'From: forged@example.org', 'To: wrong@example.org', 'Cc: no@example.org', 'Bcc: hidden@example.org',
+    'Reply-To: impersonator@example.org', 'Sender: forged@example.org', 'X-Quince-Signature: wrong',
+    'Message-ID: <forged@quincemail.com>', 'Subject: Re: Café', 'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed;', ' boundary="q"'
+  ].join('\r\n')
+  const body = [
+    '--q', 'Content-Type: text/plain; charset=utf-8', '', 'αβ', '.', '..dots',
+    '--q', 'Content-Type: application/octet-stream', 'Content-Transfer-Encoding: base64',
+    'Content-Disposition: attachment; filename="binary.bin"', '',
+    b64(binary).match(/.{1,76}/g).join('\r\n'), '--q--', ''
+  ].join('\r\n')
+  await command('MAIL FROM:<forged@example.org>')
+  await command('RCPT TO:<mail@bob.quincemail.com>')
+  await command('DATA', 354)
+  const data = Buffer.from(headers + '\r\n\r\n' + body.replace(/^\./gm, '..') + '.\r\n')
+  for (let i = 0; i < data.length; i += 83) socket.write(data.subarray(i, i + 83))
+  const result = await response(250)
+  const id = result.match(/^250 Queued as ([0-9a-f]{32})$/)[1]
+  assert.equal(run(alice, 'queue'), id)
+  await command('QUIT', 221)
+  const queued = await readFile(join(alice, 'queue', id + '.msg'))
+  const mime = queued.subarray(80).toString()
+  assert(mime.startsWith('From: ' + sender + '\r\nTo: ' + recipient + '\r\nMessage-ID: <' + id + '@quincemail.com>\r\n'))
+  assert(!mime.includes('example.org') && !mime.includes('forged'))
+  assert(mime.includes('Content-Type: multipart/mixed;\r\n boundary="q"'))
+  assert.equal(mime.slice(mime.indexOf('\r\n\r\n') + 4), body)
+  const signature = mime.match(/^X-Quince-Signature: ([a-f0-9]{128})\r?$/m)[1]
+  assert(crypto.verify(crypto.hash(Buffer.from(body)), Buffer.from(signature, 'hex'), Buffer.from(aliceKey, 'hex')))
+  const receiver = await start(t, bob, 'receive', host, '0')
+  assert.equal(run(alice, 'flush', bobKey, host, receiver.line), 'sent ' + id)
+  assert.deepEqual(await receiver.exit, [0, null])
+  assert.equal(run(bob, 'inbox'), id)
+  assert.deepEqual((await readFile(join(bob, 'inbox', id + '.msg'))).subarray(64), Buffer.from(mime))
+  const login = await smtpClient(t, smtp)
+  await login.command('AUTH LOGIN', 334)
+  await login.command(b64('alice'), 334)
+  await login.command(b64(token), 235)
+  await login.command('MAIL FROM:<>')
+  await login.command('RCPT TO:<' + recipient + '>')
+  await login.command('DATA', 354)
+  run(alice, 'disallow', bobKey)
+  await login.command('Subject: revoked\r\n\r\nbody\r\n.', 550)
+  assert.equal(run(alice, 'queue'), '')
+  run(alice, 'allow', bobKey)
+  await chmod(join(alice, 'queue'), 0o755)
+  await login.command('MAIL FROM:<>')
+  await login.command('RCPT TO:<' + recipient + '>')
+  await login.command('DATA', 354)
+  await login.command('Subject: unsafe storage\r\n\r\nbody\r\n.', 451)
+  await login.command('QUIT', 221)
+  await chmod(join(alice, 'queue'), 0o700)
+  assert.equal(run(alice, 'queue'), '')
+  const file = { name: 'résumé 1.bin', base64: b64(binary) }
+  for (const bad of [{ ...file, name: '../unsafe' }, { ...file, base64: '...' }]) {
+    await api('send', 422, { to: 'bob', attachments: [bad] })
+  }
+  const attached = await api('send', 202, { to: 'bob', attachments: [file] })
+  const sent = (await readFile(join(alice, 'queue', attached.id + '.msg'))).subarray(80).toString()
+  assert(sent.startsWith('From: ' + sender + '\r\n'))
+  assert(sent.includes("filename*=UTF-8''r%c3%a9sum%c3%a9%201.bin"))
+  const encoded = sent.split('Content-Transfer-Encoding: base64\r\n\r\n')[1].split('\r\n--')[0]
+  assert.deepEqual(Buffer.from(encoded, 'base64'), binary)
+  await service.stop()
+  assert.deepEqual(await service.exit, [0, null])
 })

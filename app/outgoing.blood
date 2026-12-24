@@ -64,7 +64,7 @@ priv fn compose(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
         files.push(move file)
     }
     let .Some(id) = quince_store.random_id() else { return 1 }
-    let .Some(mime) = quince_mail.compose(seed, remote, id, args[0], args[1], files) else { return 1 }
+    let .Some(mime) = quince_mail.compose_as(quince_store.username(root), seed, remote, id, args[0], args[1], files) else { return 1 }
     if !quince_store.enqueue(root, std.enc.hex_str(remote), mime, now_ms()) { return 1 }
     if peer.port == 0 {
         std.sys.Stdio.write_out("queued $id\n")?
@@ -79,12 +79,19 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
     needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError }
 {
-    let .Some(remote) = key(args[1]) else { return 2 }
-    let recipient = std.enc.hex_str(remote)
+    let .Some(recipient) = quince_store.resolve(root, args[1]) else { return 2 }
+    let .Some(remote) = key(recipient) else { return 2 }
     if !quince_store.allowed(root, recipient) { return 1 }
     if args[0] == "enqueue" {
         return compose(root, seed, remote, dht_rpc.Peer { host: "", port: 0 }, args[2..])?
     }
+    let .Ok(manual) = try quince_store.delivery_lock(root, false) else {
+        std.sys.Stdio.write_err_bytes("Automatic delivery is active. Use enqueue for this account.\n")?
+        return 1
+    }
+    defer std.os.close_quiet(move manual)
+    let .Ok(lock) = try quince_store.destination_lock(root, remote) else { return 1 }
+    defer std.os.close_quiet(move lock)
     let .Some(peer) = endpoint(args[2], args[3], false) else { return 2 }
     if args[0] == "send" { return compose(root, seed, remote, peer, args[4..])? }
     loop {

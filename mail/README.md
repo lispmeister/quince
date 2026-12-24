@@ -4,9 +4,15 @@
 
 ## Sending
 
-Pass a 32-byte Ed25519 seed, recipient key, bare message ID, subject, body and optional attachments to `compose`. It normalizes text line endings to CRLF and emits signed UTF-8 MIME. Each `Attachment` has a `name` and binary `data`. The caller owns the seed and must wipe it after use.
+Pass a 32-byte Ed25519 seed, recipient key, bare message ID, subject, body and optional attachments to `compose`. It normalizes text line endings to CRLF and emits signed UTF-8 MIME. Use `compose_as(username, seed, recipient, id, subject, body, attachments)` to select the local account name. Each `Attachment` has a `name` and binary `data`. The caller owns the seed and must wipe it after use.
 
 Create `Client.new(local_key, remote_key, signed_mime)` with the authenticated destination. Feed the greeting and subsequent reply chunks to `client.feed(chunk, mut out)`. Send the accumulated output bytes in order, splitting them as needed for the encrypted transport. Clear the output buffer after sending. Check `client.accepted()` to determine whether the peer acknowledged DATA. A successful exchange finishes with QUIT and a 221 reply.
+
+## Local submission
+
+The [local agent](../agent/README.md) authenticates SMTP users separately from the peer-to-peer SMTP session. `mailbox_route` extracts a key or alias from an explicit Quince mailbox. The agent resolves and authorizes it before calling `submit(username, seed, recipient, id, raw)`.
+
+Submission builds fresh From, To, Message-ID and signature headers. It retains Subject, Date, In-Reply-To, References, MIME-Version, Content-Type, Content-Disposition, Content-ID, Content-Language, Content-Description and Content-Transfer-Encoding with their continuations. Duplicate retained headers, invalid field names, malformed folds, bare CR or LF and embedded NUL are rejected. The UTF-8 MIME body remains byte-for-byte intact after SMTP dot unstuffing, including encoded binary attachments and nested multipart boundaries. Quince does not extract files to disk from untrusted MIME. Generated binary parts use standard base64 wrapped to 76 columns. Non-ASCII filenames use the UTF-8 extended parameter form.
 
 ## Receiving
 
@@ -21,7 +27,7 @@ The session accepts fragmented commands, replies and DATA, including splits insi
 
 The existing [Quince signature](../src/crypto.ts) is Ed25519 over BLAKE2b-256 of exactly the bytes after the first CRLF blank line. The signature leaves all outer headers, including Subject and Message-ID, unauthenticated. The receiver separately requires the SMTP envelope and MIME addresses to agree with the authenticated keys and each other. Treat `message_id(mime)` as an identifier supplied by that sender and check stored contents when detecting a retry.
 
-The maximum signed MIME size is 10 MiB including headers and base64 expansion. Outer headers are limited to 64 KiB with 998 bytes per line. SMTP command and reply lines allow 512 bytes including CRLF. Each session accepts up to 64 commands and 64 reply lines. Generated messages allow a 900-byte subject and up to 32 attachments with printable ASCII filenames of at most 200 bytes. Message IDs use 1–128 ASCII letters, digits, underscores, hyphens and interior nonconsecutive dots.
+The maximum signed MIME size is 10 MiB including headers and base64 expansion. Outer headers are limited to 64 KiB with 998 bytes per line. SMTP command and reply lines allow 512 bytes including CRLF. Each session accepts up to 64 commands and 64 reply lines. Generated messages allow a 900-byte subject and up to 32 attachments with UTF-8 filenames of at most 200 bytes, excluding path separators, double quotes and ASCII control characters. Message IDs use 1–128 ASCII letters, digits, underscores, hyphens and interior nonconsecutive dots.
 
 Run `blood test quince_mail --engine vm` and `blood test quince_mail --engine native`. To cross-check the TypeScript implementation, install the locked Node dependencies and run the following from the workspace with Node 26.
 

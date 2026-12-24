@@ -38,3 +38,44 @@ test "MIME: prevent header injection, malformed identifiers and unsafe filenames
     assert message_id("Message-ID: <../mail@quincemail.com>\r\n\r\n").is_none()
     assert message_id("Message-ID: <abc@example.org>\r\n\r\n").is_none()
 }
+
+test "MIME submission overwrites supplied identity and preserves folded multipart headers" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let original = "From: forged\r\nTo: forged\r\nCc: forged\r\nBcc: forged\r\nMessage-ID: forged\r\nX-Quince-Signature: forged\r\n"
+    let mime_headers = "Subject: café\r\nContent-Type: multipart/mixed;\r\n boundary=abc"
+    let body = "--abc\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--abc--\r\n"
+    let raw = "$original$mime_headers\r\n\r\n$body"
+    let signed = submit("alice", seed, bob, "fresh", raw).get()?
+    assert !signed.contains("forged") && signed.contains(mime_headers) && signed.ends_with(body)
+    assert signed.starts_with("From: alice@") && message_id(signed) == .Some("fresh")
+    assert verify(signed, alice, bob)
+}
+
+test "configured username signs the account key and cannot inject a header" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let fresh = compose_as("alice", seed, bob, "id", "hi", "", []).get()?
+    assert fresh.starts_with("From: alice@") && verify(fresh, alice, bob)
+    assert compose_as("a\r\nb", seed, bob, "id", "", "", []).is_none()
+}
+
+test "MIME submission rejects ambiguous retained headers, bad controls and invalid routes" {
+    for raw in ["Subject: hello", "Subject: a\r\nsubject: b\r\n\r\ntext", "Missing colon\r\n\r\n",
+        " orphan\r\n\r\n", "Subject: bad\nFrom: a\r\n\r\n", "Subject: x\r\n\r\nabc\0"] {
+        assert submit("alice", [1; 32], [2; 32], "id", raw).is_none()
+    }
+    assert mailbox_route("user@bob.quincemail.com") == .Some("bob")
+    for addr in ["a@b", "a@.quincemail.com", "a@b..c.quincemail.com", "user@a@b.quincemail.com", "bad user@a.quincemail.com"] {
+        assert mailbox_route(addr).is_none()
+    }
+}
+
+test "MIME attachment filenames use UTF-8 extended parameters when needed" {
+    assert safe_name("résumé 1.bin")
+    assert filename_parameter("résumé 1.bin") == "filename*=UTF-8''r%c3%a9sum%c3%a9%201.bin"
+    assert filename_parameter("a.bin") == "filename=\"a.bin\""
+    assert !safe_name("bad\x7fname")
+}

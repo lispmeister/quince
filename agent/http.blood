@@ -1,7 +1,7 @@
 namespace quince_agent
 
 priv const HEADER_LIMIT: u64 = 16384
-priv const BODY_LIMIT: u64 = 1024 * 1024
+priv const BODY_LIMIT: u64 = quince_mail.MAX_MAIL_BYTES
 
 priv struct Request {
     method: str

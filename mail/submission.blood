@@ -1,0 +1,65 @@
+namespace quince_mail
+
+/// Route only an explicit Quince mailbox. The returned host label may be
+/// a key or a configured alias. Authorization remains a separate decision.
+pub fn mailbox_route(mailbox: str) -> Option<str> {
+    let .Ok(at) = try mailbox.find("@") else { return .None }
+    let suffix = ".$DOMAIN"
+    if !valid_label(mailbox[..at], 64) ||
+        !std.text.ascii_lower_str(mailbox).ends_with(suffix) || at + 1 + suffix.len() >= mailbox.len() { return .None }
+    let route = mailbox[at + 1..mailbox.len() - suffix.len()]
+    if !valid_label(route, 64) { return .None }
+    .Some(route.clone())
+}
+
+/// The local SMTP submission service accepts a UTF-8 message from an
+/// authenticated account. Keep presentation and MIME headers and preserve
+/// the exact MIME body, including all transfer-encoded nested parts.
+/// Never forward client-supplied identity, signature or routing headers.
+pub fn submit(
+    username: str, seed: [u8; 32], recipient: [u8; 32], id: str, raw: str
+) -> Option<str> {
+    if !valid_label(id, 128) || !smtp_text(raw) { return .None }
+    let .Some(sender) = address_as(username, std.crypto.ed25519_public(seed)) else { return .None }
+    let to = address(recipient)
+    let mime = "From: $sender\r\nTo: $to\r\nMessage-ID: <$id@$DOMAIN>\r\n"
+    if raw.starts_with("\r\n") {
+        mime.push(raw)
+        return sign_message(mime, seed)
+    }
+    let .Ok(end) = try raw.find("\r\n\r\n") else { return .None }
+    if end > MAX_HEADERS { return .None }
+    let seen: Vec<str> = []
+    let first = true
+    let keep = false
+    for line in raw[..end].clone().split("\r\n") {
+        if line.len() > 998 || !header_value(line) { return .None }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if first { return .None }
+        } else {
+            first = false
+            let .Ok(colon) = try line.find(":") else { return .None }
+            if colon == 0 { return .None }
+            for i in 0..colon {
+                if line.byte(i) < 33 || line.byte(i) > 126 { return .None }
+            }
+            let name = std.text.ascii_lower_str(line[..colon].clone())
+            keep = match name {
+                "subject" | "date" | "mime-version" | "content-type" | "content-disposition" |
+                "content-transfer-encoding" | "content-id" | "content-language" | "content-description" |
+                "in-reply-to" | "references" => true,
+                _ => false
+            }
+            if keep {
+                if seen.contains(name) { return .None }
+                seen.push(move name)
+            }
+        }
+        if keep {
+            mime.push(line)
+            mime.push("\r\n")
+        }
+    }
+    mime.push(raw[end + 2..])
+    sign_message(mime, seed)
+}

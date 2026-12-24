@@ -2,7 +2,7 @@
 
 Run `interop/nat/run.sh` from the Quince checkout as an unprivileged user. The driver builds `nat_peer.main` in a temporary directory. To reuse an existing build, pass its path as the only argument. A successful run ends with both peers authenticating 32,768 bytes and exiting cleanly.
 
-This Linux test needs Bash, Python 3, GNU core utilities, util-linux `unshare` and `nsenter`, iproute2 and nftables with JSON support. The kernel must allow unprivileged user, mount, PID and network namespaces, veth pairs, bridges, UDP connection tracking and nftables SNAT. The launcher reports exit 77 for missing tools or an unavailable namespace probe. Other setup or test failures exit nonzero. A 30-second timeout bounds the network phase. There is no privileged or public-network fallback.
+This Linux test needs Bash, Python 3, GNU core utilities, util-linux `unshare` and `nsenter`, iproute2 and nftables with JSON support. The kernel must allow unprivileged user, mount, PID and network namespaces, veth pairs, bridges, UDP connection tracking and nftables SNAT. The launcher reports exit 77 for missing tools or an unavailable namespace probe. Other setup or test failures exit nonzero. A 95-second timeout bounds the network phase. There is no privileged or public-network fallback.
 
 ## Topology
 
@@ -24,7 +24,7 @@ The bridge, rendezvous, two gateways and two peers occupy five new network names
 4. Only peer 1 starts punching. Gateway 2 must count a separate drop for that peer's translated IP and port before the rendezvous releases peer 2 and closes. Each side sends the one-byte HyperDHT probe on its original UDP socket.
 5. The same sockets carry SecretStream records directly over reliable UDX. Each peer compares the authenticated payload with the expected 32 KiB pattern, verifies graceful shutdown and reports its observed remote endpoint.
 
-The reusable `hyperdht.punch_consistent` helper is limited to one authorized IPv4 address with a stable mapping. It tries up to ten times at one-second intervals. A probe proves reachability only. The lab uses a small fixture protocol for registration and Noise forwarding. It does not exercise public DHT discovery, arbitrary NAT implementations, destination-dependent port allocation, relay fallback or IPv6.
+The reusable `hyperdht.punch_consistent` helper is limited to one authorized IPv4 address with a stable mapping. It tries up to ten times at one-second intervals. A probe proves reachability only. The lab uses a small fixture protocol for registration and Noise forwarding. The full service tests below add DHT discovery and fallback.
 
 Verified on x86-64 Linux with Blood 0.0.22, Python 3.14, iproute2 7.3, nftables 1.1.7 and util-linux 2.42.4.
 
@@ -37,3 +37,20 @@ blood build nat_peer.main -o /tmp/nat-peer
 blood build quince.main --release -o /tmp/quince
 interop/nat/run.sh /tmp/nat-peer /tmp/quince
 ```
+
+The full run also needs Node and the locked JS packages for two isolated
+HyperDHT bootstrap nodes. In fresh accounts on the private networks it
+starts two supervised native services and an authorized native blind relay.
+The sender queues by recipient key. The services receive no prearranged
+peer UDP ports or pairing credentials. The lab checks the inbox signature
+header, message ID, durable receipt, empty queue and selected route.
+
+| Router behavior | Expected path |
+| --- | --- |
+| One-way incoming packet filter | Two-way confirmation fails, both peers choose the relay |
+| Stable SNAT and established responses only | Direct encrypted UDX after authenticated punching |
+| All peer traffic blocked | Relay after the direct deadline |
+| Disjoint randomized SNAT port ranges per rendezvous destination | Relay after mapping classification |
+
+The checks use only the disposable IPv4 topology. No external traffic,
+public DHT nodes or production credentials are involved.

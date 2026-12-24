@@ -154,8 +154,14 @@ priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
 {
     let .Some(contacts) = quince_store.contacts(root) else { return 1 }
     let (a, b) = listeners(args[1], args[2], args[3])?
-    let stats = blind_relay.serve(move a, move b, seed, std.sys.Clock.now() + 2 * IO_NS,
-        { _ => true }, { public => authorized(contacts, public) })?
+    let deadline = std.sys.Clock.now() + 2 * IO_NS
+    let stats = if args[0] == "relay-live" {
+        blind_relay.serve_live(move a, move b, seed, deadline,
+            { _ => true }, { public => authorized(contacts, public) })?
+    } else {
+        blind_relay.serve(move a, move b, seed, deadline,
+            { _ => true }, { public => authorized(contacts, public) })?
+    }
     std.sys.Stdio.write_out("forwarded ${stats.packets} packets\n")?
     0
 }

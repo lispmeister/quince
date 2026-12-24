@@ -1,0 +1,266 @@
+namespace quince
+
+priv const NEGOTIATION_NS: u64 = 8000000000
+priv const PUNCH_NS: u64 = 3500000000
+
+priv fn network_socket(cfg: Settings, listener: bool) -> std.os.Fd
+    needs { std.sys.Net } fails { std.sys.IoError }
+{
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(cfg.bind) else { fail std.sys.io(.Invalid, cfg.bind) }
+    let socket = std.sys.bind_udp(std.sys.SocketAddr.v4(ip, if listener { cfg.udpPort } else { 0 }))?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    move socket
+}
+
+// Sampling is advisory. Only the authenticated handshake identifies a peer.
+// Match both transaction and endpoint via Calls, never punch the sample itself.
+priv fn sample_mapping(socket: std.os.Fd, config: Settings) -> u64
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno }
+{
+    let calls = dht_rpc.Calls.new()
+    let tid = std.bytes.load_u16_le(std.sys.Random.bytes(2)?, 0)
+    let now = std.sys.Clock.now()
+    for node in config.bootstrap {
+        let peer = dht_rpc.Peer { host: node.host.clone(), port: node.port }
+        let query = dht_rpc.Request.new(tid, move peer, true, dht_rpc.PING)
+        let _ = calls.send_request(socket, query, now / 1000000)?
+        tid = tid.wrapping_add(1)
+    }
+    let samples = dht_rpc.NatSampler.new()
+    while calls.pending() != 0 && std.sys.Clock.now() - now < 500000000 {
+        let .Some(event) = calls.poll(socket, std.sys.Clock.now() / 1000000)? else {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        if event is .Response(_, reply) {
+            if reply.id.is_some() && reply.error == 0 && reply.to.port > 0 { let _ = samples.add(reply.to) }
+        }
+    }
+    mapping_type(samples)
+}
+
+priv fn mapping_type(samples: dht_rpc.NatSampler) -> u64 {
+    // If PING alone was lost, FIND_PEER still supplies a fresh observation
+    // on this socket. Try that one mapping before resorting to the relay.
+    if samples.size() == 0 { return 2 }
+    if samples.port != 0 { return 2 }
+    3
+}
+
+priv fn receiver_mapping(reg: hyperdht.Registry) -> u64 {
+    let samples = dht_rpc.NatSampler.new()
+    for relay in reg.relays {
+        let p = relay.peer_address
+        let _ = samples.add(dht_rpc.Peer { host: p.host.clone(), port: p.port })
+    }
+    mapping_type(samples)
+}
+
+priv fn offer(cfg: Settings, firewall: u64, listener: bool, id: u64, mut token: [u8; 32]) -> hyperdht.NoisePayload
+    needs { std.sys.Random } fails { std.os.Errno, hyperdht.DirectError }
+{
+    let payload = hyperdht.NoisePayload.new(0, firewall)
+    if listener { payload.holepunch = .Some(hyperdht.HolepunchInfo { id, relays: [] }) }
+    if cfg.relay is .Some(relay) {
+        let .Some(public) = key(relay.publicKey) else { fail .InvalidEndpoint }
+        let random = std.sys.Random.bytes(32)?
+        defer std.crypto.Wipe.wipe_in_place(mut random)
+        let _ = std.slice.copy_bytes(mut token, random)
+        // An explicitly empty relay-address cache requests fresh routing.
+        // Paired Quince peers use it to opt into two-way confirmation.
+        payload.relay_addresses = .Some([])
+        payload.relay_through = .Some(hyperdht.RelayThroughInfo {
+            version: 1, public_key: std.slice.to_vec(public), token: std.slice.to_vec(token)
+        })
+    }
+    move payload
+}
+
+// Server-selected relays take precedence as in HyperDHT. Never use a host,
+// port or relay identity supplied by a peer to select an untrusted proxy.
+priv fn fallback(
+    cfg: Settings, seed: [u8; 32], mut h: hyperdht.Negotiated, local_token: [u8; 32]
+) -> hyperdht.DirectClient needs { std.sys.Random, std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(spec) = cfg.relay else { fail .TimedOut }
+    let .Some(public) = key(spec.publicKey) else { fail .InvalidEndpoint }
+    let token = local_token
+    defer std.mem.volatile_zero(mut token)
+    let owner = !h.initiator
+    if h.initiator {
+        let .Some(remote) = h.payload.relay_through else { fail .TimedOut }
+        if remote.version != 1 || remote.token.len() != 32 || !std.crypto.ct_eq(public, remote.public_key) {
+            fail .Rejected
+        }
+        let _ = std.slice.copy_bytes(mut token, remote.token)
+    }
+    let port = if owner && spec.ownerPort != 0 { spec.ownerPort } else { spec.port }
+    let peer = dht_rpc.Peer { host: spec.host.clone(), port }
+    let deadline = std.sys.Clock.now() + NEGOTIATION_NS
+    let (control, id) = blind_relay.negotiate(seed, public, peer, token, owner, h.local_id, deadline)?
+    hyperdht.relay_open(move control, id, mut h.noise, h.initiator, h.local_id, deadline)?
+}
+
+priv fn select_direct(
+    socket: std.os.Fd, h: hyperdht.Negotiated, seed: [u8; 32], cfg: Settings, firewall: u64, id: u64
+) -> Option<std.sys.SocketAddr> needs { std.sys.Random, std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(h.endpoint.host) else { fail .InvalidEndpoint }
+    let destination = std.sys.SocketAddr.v4(ip, h.endpoint.port)
+    if h.payload.holepunch.is_none() && h.payload.firewall == 1 { return .Some(destination) }
+    if firewall == 3 && h.payload.firewall == 3 { return .None }
+    let public = std.crypto.ed25519_public(seed)
+    if hyperdht.coordinated_punch(socket, h, public, id, std.sys.Clock.now() + PUNCH_NS)? {
+        if cfg.relay.is_some() && h.payload.relay_through.is_some() {
+            if h.payload.relay_addresses is .Some(routes) {
+                if routes.is_empty() && !hyperdht.confirm_bidirectional(socket, h, std.sys.Clock.now() + 1000000000)? {
+                    return .None
+                }
+            }
+        }
+        return .Some(destination)
+    }
+    .None
+}
+
+priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let socket = network_socket(cfg, false)?
+    let token: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut token)
+    let (handshake, route) = {
+        errdefer std.sys.Net.close_quiet(move socket)
+        let firewall = sample_mapping(socket, cfg)?
+        let payload = offer(cfg, firewall, false, 0, mut token)?
+        let h = hyperdht.negotiate(socket, seed, remote, cfg.bootstrap, move payload,
+            std.sys.Clock.now() + NEGOTIATION_NS, { p => allowed_route(cfg, p) })?
+        errdefer hyperdht.negotiated_wipe(move h)
+        let target = select_direct(socket, h, seed, cfg, firewall, 0)?
+        (move h, target)
+    }
+    let client = if route is .Some(address) {
+        hyperdht.negotiated_open(move socket, move handshake, address, std.sys.Clock.now() + IO_NS)?
+    } else {
+        std.sys.Net.close_quiet(move socket)
+        defer hyperdht.negotiated_wipe(move handshake)
+        fallback(cfg, seed, mut handshake, token)?
+    }
+    defer hyperdht.direct_close(move client)
+    std.sys.Stdio.write_out(if route.is_some() { "route direct\n" } else { "route relay\n" })?
+    quince_delivery.send(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    while parent_running() {
+        let .Some(jobs) = quince_store.due(root, now_ms()) else { return 1 }
+        for job in jobs {
+            if !parent_running() { return 0 }
+            if !quince_store.allowed(root, job.to) { continue }
+            let .Some(remote) = key(job.to) else { return 1 }
+            let ok = send_by_key(cfg, seed, remote, job.mime) ?? false
+            if ok {
+                if !quince_store.sent(root, job.id) { return 1 }
+                std.sys.Stdio.write_out("sent ${job.id}\n")?
+            } else {
+                if !quince_store.retry(root, job.id, now_ms()) { return 1 }
+                std.sys.Stdio.write_out("retry ${job.id}\n")?
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    0
+}
+
+priv fn wait_incoming(
+    socket: std.os.Fd, mut reg: hyperdht.Registry, root: str, cfg: Settings, seed: [u8; 32]
+) -> Option<(hyperdht.Negotiated, std.sys.SocketAddr)>
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let public = std.crypto.ed25519_public(seed)
+    let online = !reg.relays.is_empty()
+    while parent_running() {
+        if reg.relays.is_empty() {
+            if !reg.refresh(socket, seed, std.sys.Clock.now() + NEGOTIATION_NS,
+                { p => allowed_route(cfg, p) })? {
+                std.sys.Clock.sleep(std.time.millis(500))
+                continue
+            }
+        }
+        if !online {
+            let port = std.sys.Net.local_port(socket)?
+            std.sys.Stdio.write_out("registered $port\n")?
+            online = true
+        }
+        let .Some(contacts) = quince_store.contacts(root) else { fail std.sys.io(.Invalid, "contacts") }
+        let id = std.bytes.load_u32_le(std.sys.Random.bytes(4)?, 0).to_u64()
+        let token: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero(mut token)
+        let firewall = receiver_mapping(reg)
+        let payload = offer(cfg, firewall, true, id, mut token)?
+        let h = reg.accept(socket, seed, move payload, std.sys.Clock.now() + 750000000,
+            { p => allowed_route(cfg, p) }, { k => authorized(contacts, k) }) catch {
+            hyperdht.DirectError.TimedOut => continue,
+            hyperdht.DirectError.Rejected => continue,
+            _ => ?
+        }
+        let route = {
+            errdefer hyperdht.negotiated_wipe(move h)
+            select_direct(socket, h, seed, cfg, firewall, id)?
+        }
+        if route is .Some(address) {
+            return .Some((move h, address))
+        } else {
+            defer hyperdht.negotiated_wipe(move h)
+            let connected: Option<hyperdht.DirectClient> = try fallback(cfg, seed, mut h, token)
+            let .Some(client) = move connected else { continue }
+            let stored = quince_delivery.receive(mut client, public, root, std.sys.Clock.now() + IO_NS) ?? false
+            hyperdht.direct_close(move client)
+            if stored { std.sys.Stdio.write_out("received relay\n")? }
+        }
+    }
+    .None
+}
+
+priv fn incoming_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let public = std.crypto.ed25519_public(seed)
+    let reg = hyperdht.Registry.new(cfg.bootstrap, public, 0)
+    let first = network_socket(cfg, true)?
+    loop (socket: std.os.Fd = move first) {
+        let incoming = {
+            errdefer std.sys.Net.close_quiet(move socket)
+            wait_incoming(socket, mut reg, root, cfg, seed)?
+        }
+        let .Some((h, address)) = move incoming else {
+            defer std.sys.Net.close_quiet(move socket)
+            if !(reg.withdraw(socket, seed, std.sys.Clock.now() + 2000000000) ?? false) {
+                std.sys.Stdio.write_err_bytes("DHT withdrawal unconfirmed. Registrations may persist until expiry.\n")?
+            }
+            return 0
+        }
+        let connection: Option<hyperdht.DirectClient> = try hyperdht.negotiated_open(
+            move socket, move h, address, std.sys.Clock.now() + IO_NS)
+        let .Some(client) = move connection else {
+            reg.relays.clear()
+            continue(network_socket(cfg, true)?)
+        }
+        let stored = quince_delivery.receive(mut client, public, root, std.sys.Clock.now() + IO_NS) ?? false
+        let next = hyperdht.direct_release(move client)
+        if stored {
+            errdefer std.sys.Net.close_quiet(move next)
+            std.sys.Stdio.write_out("received direct\n")?
+        }
+        continue(move next)
+    }
+}

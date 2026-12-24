@@ -1,0 +1,122 @@
+namespace quince
+
+@derive(std.Json)
+priv struct RelaySettings {
+    publicKey: str
+    host: str
+    port: u16
+    ownerPort: u16 = 0
+}
+
+@derive(std.Json)
+priv struct Settings {
+    username: str = "user"
+    peers: Option<Map<str, str>> = .None
+    smtpPort: u16 = 2525
+    pop3Port: u16 = 1110
+    httpPort: u16 = 8080
+    bind: str = "0.0.0.0"
+    udpPort: u16 = 0
+    publicDht: bool = false
+    bootstrap: Vec<dht_rpc.Peer> = []
+    allowedHosts: Vec<str> = []
+    relay: Option<RelaySettings> = .None
+}
+
+priv fn label(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || name.starts_with(".") || name.ends_with(".") || name.contains("..") {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') &&
+           !(c >= 'A' && c <= 'Z') && c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn allowed_route(config: Settings, peer: dht_rpc.Peer) -> bool {
+    if peer.port == 0 { return false }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(peer.host) else { return false }
+    if ip.octets()[0] == 0 || ip.octets()[0] >= 224 { return false }
+    if config.publicDht { return !dht_rpc.bogon(peer.host) }
+    for seed in config.bootstrap { if peer.host == seed.host { return true } }
+    config.allowedHosts.contains(peer.host)
+}
+
+priv fn unique_fields(text: str) -> bool {
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return false }
+    let node = doc.root()
+    let names: Vec<str> = []
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        match name {
+            "username" | "peers" | "smtpPort" | "pop3Port" | "httpPort" | "bind" | "udpPort" |
+            "publicDht" | "bootstrap" | "allowedHosts" | "relay" => {},
+            _ => return false
+        }
+        if names.contains(name) { return false }
+        names.push(move name)
+    }
+    true
+}
+
+priv fn settings(text: str) -> Option<Settings> {
+    if text.len() > 65536 || !unique_fields(text) { return .None }
+    let .Ok(cfg) = try std.json.decode<Settings>(text) else { return .None }
+    if !label(cfg.username) || cfg.bootstrap.len() > 8 || cfg.allowedHosts.len() > 128 ||
+       endpoint(cfg.bind, "0", true).is_none() { return .None }
+    if (cfg.httpPort != 0 && (cfg.httpPort == cfg.pop3Port || cfg.httpPort == cfg.smtpPort)) ||
+       (cfg.pop3Port != 0 && cfg.pop3Port == cfg.smtpPort) { return .None }
+    if cfg.peers is .Some(peers) {
+        for (alias, value) in peers.entries() {
+            if !label(alias) || key(value).is_none() { return .None }
+        }
+    }
+    if cfg.publicDht {
+        if !cfg.allowedHosts.is_empty() { return .None }
+        if cfg.bootstrap.is_empty() {
+            // HyperDHT 6.29.0 lib/constants.js. No implicit public network.
+            for host in ["88.99.3.86", "142.93.90.113", "138.68.147.8"] {
+                cfg.bootstrap.push(dht_rpc.Peer { host: host.clone(), port: 49737 })
+            }
+        }
+    }
+    for peer in cfg.bootstrap { if !allowed_route(cfg, peer) { return .None } }
+    for host in cfg.allowedHosts { if endpoint(host, "1", false).is_none() { return .None } }
+    if cfg.relay is .Some(relay) {
+        if key(relay.publicKey).is_none() || endpoint(relay.host, "${relay.port}", false).is_none() ||
+           (cfg.publicDht && dht_rpc.bogon(relay.host)) { return .None }
+    }
+    .Some(move cfg)
+}
+
+priv fn configure(root: str, filename: str) -> bool needs { std.os.Libc, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let text = if filename == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(65536)?
+        bytes.to_str() ?? ""
+    } else {
+        let .Some(file) = attachment(filename) else { return false }
+        std.text.from_utf8(file.data) ?? ""
+    }
+    let .Some(cfg) = settings(text) else { return false }
+    let .Ok(lock) = try quince_store.service_lock(root) else { return false }
+    defer std.os.close_quiet(move lock)
+    quince_store.save_config(root, std.json.encode(cfg))
+}
+
+test "configuration: offline by default and no public to private redirects" {
+    let .Some(offline) = settings("{}") else { assert false; return }
+    assert offline.bootstrap.is_empty()
+    let .Some(global) = settings(r#"{"publicDht":true}"#) else { assert false; return }
+    assert global.bootstrap.len() == 3
+    assert !allowed_route(global, dht_rpc.Peer { host: "127.0.0.1", port: 22 })
+    assert settings(r#"{"publicDht":true,"allowedHosts":["10.1.1.1"]}"#).is_none()
+    assert settings(r#"{"smtpPort":1,"pop3Port":1}"#).is_none()
+    assert settings(r#"{"smtpPort":65536}"#).is_none()
+    assert settings(r#"{"udpPort":1,"udpPort":2}"#).is_none()
+    assert settings(r#"{"bad":1}"#).is_none()
+}

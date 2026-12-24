@@ -1,0 +1,66 @@
+namespace quince
+
+// Each worker has a dedicated pipe from its parent. EOF requests shutdown
+// even if the supervisor died before it could reap the children.
+priv fn parent_running() -> bool needs { std.os.Libc } {
+    std.os.term_poll(0, 1, 0) == 0
+}
+
+priv fn child(root: str, role: str) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError }
+{
+    let .Some(raw) = std.os.argv0_bytes() else { fail std.sys.io(.Invalid, "program") }
+    let .Ok(program) = try raw.to_str() else { fail std.sys.io(.Invalid, "program") }
+    let command = std.sys.Command {
+        program: move program, args: [root.clone(), role.clone()], cwd: "",
+        stdout: .Inherit, stderr: .Inherit, timeout_ns: 0
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+    }
+    std.sys.spawn_io(command, options)?
+}
+
+priv fn finish_worker(move worker: std.sys.IoChild) needs { std.sys.Process } {
+    worker.close_stdin()
+    // Allow one in-flight delivery, its bounded route setup and withdrawal.
+    if (try worker.wait_within(55000000000)) is .Ok(.Some(_)) {
+        if (try worker.close_exit()).is_err() { return }
+    } else {
+        worker.abort()
+    }
+}
+
+priv fn supervise(root: str, config: Settings) -> u8
+    needs { std.sys.Signals, std.sys.Process, std.sys.Env, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let lock = quince_store.service_lock(root)?
+    defer std.os.close_quiet(move lock)
+    let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { if (try watch.close()).is_err() {} }
+    let local = child(root, "--local")?
+    defer finish_worker(move local)
+    if config.bootstrap.is_empty() {
+        loop {
+            if local.try_wait()?.is_some() { return 1 }
+            if std.sys.Signals.wait(watch, .Some(100000000))?.is_some() { return 0 }
+        }
+    }
+    let automatic = quince_store.delivery_lock(root, true)?
+    defer std.os.close_quiet(move automatic)
+    let incoming = child(root, "--incoming")?
+    defer finish_worker(move incoming)
+    let outgoing = child(root, "--outgoing")?
+    defer finish_worker(move outgoing)
+    loop {
+        if local.try_wait()?.is_some() || incoming.try_wait()?.is_some() ||
+           outgoing.try_wait()?.is_some() { return 1 }
+        if std.sys.Signals.wait(watch, .Some(100000000))?.is_some() {
+            local.close_stdin()
+            incoming.close_stdin()
+            outgoing.close_stdin()
+            return 0
+        }
+    }
+}

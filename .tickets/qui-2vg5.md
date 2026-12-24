@@ -1,6 +1,6 @@
 ---
 id: qui-2vg5
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-24T11:41:07Z

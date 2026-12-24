@@ -1,0 +1,44 @@
+namespace quince_agent
+
+test "SMTP AUTH PLAIN binds both identities and the token" {
+    let password = "secret"
+    assert plain_credentials(b"\0alice\0secret", "alice", password)
+    assert plain_credentials(b"alice\0alice\0secret", "alice", password)
+    for invalid in ["alice", "\0alice", "\0alice\0", "bob\0alice\0secret", "\0alice\0secret\0", "\0bob\0secret"] {
+        assert !plain_credentials(invalid, "alice", password)
+    }
+    let s = Submission { stage: .Sender, data: std.bytes.Bytes.new() }
+    assert start_auth(mut s, "PLAIN", "alice", password).starts_with("334")
+    assert auth_step(mut s, "*", "alice", password).starts_with("501")
+    assert s.challenge == .None && !s.authenticated
+    assert start_auth(mut s, "PLAIN !", "alice", password).starts_with("501")
+    assert !s.authenticated
+    let response = std.enc.base64_str(b"\0alice\0secret", .Standard)
+    assert start_auth(mut s, "plain $response", "alice", password).starts_with("235")
+    assert s.authenticated && s.challenge == .None
+}
+
+test "SMTP LOGIN accepts an initial username, requires a valid password and preserves auth on RSET" {
+    let s = Submission { stage: .Sender, data: std.bytes.Bytes.new() }
+    assert start_auth(mut s, "LOGIN YWxpY2U=", "alice", "secret") == "334 UGFzc3dvcmQ6"
+    assert auth_step(mut s, "ZmFpbA==", "alice", "secret").starts_with("535")
+    assert !s.authenticated && !s.correct_user && s.challenge == .None
+    assert start_auth(mut s, "LOGIN", "alice", "secret") == "334 VXNlcm5hbWU6"
+    assert auth_step(mut s, "YWxpY2U=", "alice", "secret") == "334 UGFzc3dvcmQ6"
+    assert auth_step(mut s, "c2VjcmV0", "alice", "secret").starts_with("235")
+    assert s.authenticated
+    assert start_mail(mut s, "FROM:<> SIZE=10485760 BODY=7BIT").starts_with("250")
+    s.recipient = "pending"
+    s.data.push_str("old")
+    reset_transaction(mut s)
+    assert s.stage == .Sender && s.recipient.is_empty() && s.data.is_empty() && s.authenticated
+}
+
+test "SMTP MAIL checks option syntax and size before accepting DATA" {
+    let s = Submission { stage: .Sender, data: std.bytes.Bytes.new() }
+    for line in ["", "from:>", "from:<abc", "from:<bad addr>", "from:<> size=-1", "from:<> size=1 size=2",
+        "from:<> size=10485761", "from:<> BODY=BINARYMIME", "from:<> BODY=8BITMIME BODY=7BIT"] {
+        assert !start_mail(mut s, line).starts_with("250")
+        assert s.stage == .Sender
+    }
+}

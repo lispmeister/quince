@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import select
 import socket
 import struct
 import subprocess
@@ -38,7 +39,7 @@ def stop(process):
 
 
 def namespace(stack):
-    keeper = subprocess.Popen(["unshare", "--net", "sleep", "30"])
+    keeper = subprocess.Popen(["unshare", "--net", "sleep", "100"])
     stack.callback(stop, keeper)
     deadline = time.monotonic() + 2
     while os.readlink(f"/proc/{keeper.pid}/ns/net") == os.readlink("/proc/self/ns/net"):
@@ -70,6 +71,7 @@ def attach(side, router, peer, ports):
     gateway("link", "set", "lan0", "up")
     client("address", "add", inside + ".2/24", "dev", "client0")
     client("link", "set", "client0", "up")
+    client("link", "set", "lo", "up")
     client("route", "add", "192.0.2.0/24", "via", inside + ".1")
     command(*in_net(router, "sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward"))
     # Force one stable external port for this peer regardless of destination.
@@ -179,6 +181,114 @@ def deliver_mail(stack, cli, peers, endpoints):
     print("PASS  signed Quince SMTP between two private networks")
 
 
+def automatic_rules(side, router, scenario):
+    private = f"10.71.{side}.2"
+    outside = f"192.0.2.{side + 1}"
+    blocked = scenario == "blocked"
+    one_way = 'iifname "wan0" ip saddr 192.0.2.3 drop' if scenario == "one-way" and side == 1 else ""
+    random = scenario == "random"
+    # Two distinct ranges guarantee destination-dependent mappings. Only
+    # responses to a previously opened outgoing UDP flow may cross a gateway.
+    ranges = ""
+    if random:
+        ranges = f"""
+        udp dport 41101 snat to {outside}:51000-51999 fully-random
+        udp dport 41102 snat to {outside}:52000-52999 fully-random
+        """
+    permitted = "ip daddr 192.0.2.1" if blocked else "ip daddr 192.0.2.0/24"
+    command(*in_net(router, "nft", "-f", "-"), stdin=f"""
+delete table ip lab
+table ip lab {{
+    chain ingress {{ type filter hook input priority filter; policy drop; }}
+    chain transit {{
+        type filter hook forward priority filter; policy drop;
+        {one_way}
+        iifname "lan0" oifname "wan0" ip saddr {private} {permitted} meta l4proto udp accept
+        iifname "wan0" oifname "lan0" ct state established ip daddr {private} meta l4proto udp accept
+    }}
+    chain translate {{
+        type nat hook postrouting priority srcnat; policy accept;
+        {ranges}
+        oifname "wan0" ip saddr {private} meta l4proto udp snat to {outside}
+    }}
+}}
+""")
+
+
+def expect_line(child, prefix, seconds=12):
+    end = time.monotonic() + seconds
+    lines = []
+    pending = b""
+    while time.monotonic() < end:
+        if not select.select([child.stdout], [], [], max(0, end - time.monotonic()))[0]:
+            break
+        chunk = os.read(child.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        pending += chunk
+        while b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            line = line.decode()
+            lines.append(line)
+            if line.startswith(prefix):
+                return lines
+    raise RuntimeError(f"expected {prefix!r}, got {lines} (exit {child.poll()})")
+
+
+def automatic(stack, cli, peers, routers, scenario):
+    for i in SIDES:
+        automatic_rules(i, routers[i], scenario)
+    base = stack.enter_context(tempfile.TemporaryDirectory())
+    accounts = {i: os.path.join(base, str(i)) for i in SIDES}
+
+    def invoke(i, *args):
+        return in_net(peers[i], cli, accounts[i], *args)
+
+    keys = {i: command(*invoke(i, "init")).strip() for i in SIDES}
+    host = RENDEZVOUS[0]
+    relay_root = os.path.join(base, "relay")
+    relay_key = command(cli, relay_root, "init").strip()
+    for i in SIDES:
+        command(cli, relay_root, "allow", keys[i])
+    relay = subprocess.Popen([cli, relay_root, "relay-live", host, "0", "0"], stdout=subprocess.PIPE)
+    stack.callback(stop, relay)
+    port, owner = map(int, expect_line(relay, "")[0].split())
+    config = {
+        "bootstrap": [{"host": host, "port": p} for p in (41101, 41102)],
+        "allowedHosts": ["192.0.2.2", "192.0.2.3"],
+        "relay": {"host": host, "port": port, "ownerPort": owner, "publicKey": relay_key},
+        "smtpPort": 0, "httpPort": 0, "pop3Port": 0,
+    }
+    services = {}
+    for i in SIDES:
+        command(*invoke(i, "allow", keys[3-i]))
+        command(*invoke(i, "configure", "-"), stdin=json.dumps(config))
+        child = subprocess.Popen(invoke(i, "run"), stdout=subprocess.PIPE)
+        stack.callback(stop, child)
+        expect_line(child, "registered ")
+        services[i] = child
+    receipt = command(*invoke(1, "enqueue", keys[2], scenario, "automatic route")).strip()
+    message_id = receipt.split()[1]
+    sent = expect_line(services[1], "sent " + message_id, 18)
+    expected = "direct" if scenario == "stable" else "relay"
+    require("route " + expected in sent, f"unexpected route for {scenario}: {sent}")
+    require(command(*invoke(2, "inbox")).strip() == message_id, "missing automatic mail")
+    mime = command(*invoke(2, "read", message_id))
+    require("X-Quince-Signature:" in mime and "automatic route" in mime, "missing signed content")
+    require(not command(*invoke(1, "queue")), "delivered mail still queued")
+    if expected == "relay":
+        forwarded = expect_line(relay, "forwarded ")
+        require(int(forwarded[0].split()[1]) > 0, "no encrypted traffic forwarded")
+        require(relay.wait(timeout=3) == 0, "relay failed")
+    else:
+        require(relay.poll() is None, "direct delivery used the relay")
+    for child in services.values():
+        child.terminate()
+    for child in services.values():
+        require(child.wait(timeout=8) == 0, "service did not stop cleanly")
+    print(f"PASS  key-only signed mail, {scenario} mapping via {expected}", flush=True)
+
+
 def run(adapter, parent_net, cli=None):
     # Refuse a direct invocation outside the launcher, even by root.
     own_net = os.readlink("/proc/self/ns/net")
@@ -214,6 +324,12 @@ def run(adapter, parent_net, cli=None):
         print("PASS  Noise IK via rendezvous, then direct encrypted UDX both ways")
         if cli:
             deliver_mail(stack, cli, peers, endpoints)
+            seeds = subprocess.Popen(["node", str(Path(__file__).with_name("seeds.mjs"))], stdout=subprocess.PIPE)
+            stack.callback(stop, seeds)
+            expect_line(seeds, "ready")
+            for scenario in ("one-way", "stable", "blocked", "random"):
+                with ExitStack() as active:
+                    automatic(active, cli, peers, routers, scenario)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,11 @@ pub struct Attachment {
     pub data: Vec<u8>
 }
 
+pub fn address_as(username: str, key: [u8; 32]) -> Option<str> {
+    if !valid_label(username, 64) { return .None }
+    .Some("$username@${std.enc.hex_str(key)}.$DOMAIN")
+}
+
 pub fn address(key: [u8; 32]) -> str {
     "user@${std.enc.hex_str(key)}.$DOMAIN"
 }
@@ -141,9 +146,28 @@ priv fn safe_name(name: str) -> bool {
     if name.is_empty() || name.len() > 200 || name == "." || name == ".." { return false }
     for i in 0..name.len() {
         let c = name.byte(i)
-        if c < 32 || c > 126 || c == '"' || c == '/' || c == '\\' { return false }
+        if c < 32 || c == 127 || c == '"' || c == '/' || c == '\\' { return false }
     }
     true
+}
+
+// Keep the familiar quoted form for printable ASCII. Non-ASCII names
+// use the UTF-8 extended parameter form so clients can recover each byte.
+priv fn filename_parameter(name: str) -> str {
+    if std.text.is_ascii(name) { return "filename=\"$name\"" }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("filename*=UTF-8''")
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if alphanumeric(c) || c == '-' || c == '_' || c == '.' {
+            bytes.push_byte(c)
+        } else {
+            bytes.push_byte('%')
+            bytes.push_byte(std.enc.hex_digit_lower((c >> 4).to_u64()))
+            bytes.push_byte(std.enc.hex_digit_lower((c & 15).to_u64()))
+        }
+    }
+    bytes.to_str_ascii() ?? ""
 }
 
 priv fn multipart(mut mime: str, text: str, id: str, attachments: [Attachment]) -> bool {
@@ -158,7 +182,7 @@ priv fn multipart(mut mime: str, text: str, id: str, attachments: [Attachment]) 
         let n = std.enc.base64_encoded_len(file.data.len(), .Standard)
         if mime.len() + n > MAX_MAIL_BYTES { return false }
         mime.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
-        mime.push("Content-Disposition: attachment; filename=\"${file.name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+        mime.push("Content-Disposition: attachment; ${filename_parameter(file.name)}\r\nContent-Transfer-Encoding: base64\r\n\r\n")
         let encoded = std.enc.base64_str(file.data, .Standard)
         let at: u64 = 0
         while at < n {
@@ -174,11 +198,17 @@ priv fn multipart(mut mime: str, text: str, id: str, attachments: [Attachment]) 
 
 /// Compose a direct-key message. Normalize user text to CRLF before signing.
 pub fn compose(seed: [u8; 32], recipient: [u8; 32], id: str, subject: str, body: str, attachments: [Attachment]) -> Option<str> {
+    compose_as("user", seed, recipient, id, subject, body, attachments)
+}
+
+pub fn compose_as(
+    username: str, seed: [u8; 32], recipient: [u8; 32], id: str, subject: str, body: str, attachments: [Attachment]
+) -> Option<str> {
     if !valid_label(id, 128) || subject.len() > 900 || !header_value(subject) ||
        body.len() > MAX_MAIL_BYTES || attachments.len() > 32 { return .None }
     let text = body.replace("\r\n", "\n").replace("\n", "\r\n")
     if !smtp_text(text) { return .None }
-    let from = address(std.crypto.ed25519_public(seed))
+    let .Some(from) = address_as(username, std.crypto.ed25519_public(seed)) else { return .None }
     let to = address(recipient)
     let mime = "From: $from\r\nTo: $to\r\nSubject: $subject\r\nMessage-ID: <$id@$DOMAIN>\r\nMIME-Version: 1.0\r\n"
     if attachments.is_empty() {

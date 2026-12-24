@@ -11,7 +11,97 @@ blood build quince.main --release -o ./quince
 
 This branch is experimental. Use disposable identities and test data. The cryptography has no independent production security review. Local account directories contain unencrypted mail and private keys. Keep each directory private, including its backups.
 
-## Exchange a message
+Public keys accept 64 hexadecimal digits, 52 canonical lowercase z-base-32
+digits or a `pear://KEY/...` identifier. Use `quince ROOT init-z32` to print
+the current account in z-base-32. `init`, contacts, queue destinations and
+signed mail addresses continue to use lowercase hex. Invalid encodings and
+nonzero padding are rejected before updating contacts.
+
+## Run an account
+
+Use `configure FILE` or `configure -` (standard input) to save private
+settings. This example starts local clients with network delivery disabled.
+Send SIGINT or SIGTERM to stop the service before changing its settings.
+
+```sh
+./quince ./alice init
+printf '%s\n' '{"username":"alice","smtpPort":2525,"pop3Port":1110,"httpPort":8080}' | ./quince ./alice configure -
+./quince ./alice config
+./quince ./alice run
+```
+
+The service prints a JSON line with the actual local ports. Enter
+`./quince ./alice token` in a private terminal to get the credential for
+HTTP, SMTP and POP3. Configure the mail client with host `127.0.0.1`,
+username `alice` and that token as its password. Use SMTP AUTH PLAIN or
+LOGIN and POP3 USER/PASS. Keep the plaintext client interfaces on loopback.
+See [agent commands and limits](../agent/README.md).
+
+### Deliver by public key
+
+Both accounts need a reachable HyperDHT rendezvous network. For a private
+network, replace the example seed and permitted peer hosts with your
+deployment's IPv4 addresses. `bootstrap` lists up to eight seeds. The service
+accepts referrals only to seed hosts or `allowedHosts`. Do not put remote
+mailbox ports or pairing credentials in this file. The two accounts must
+also authorize each other's keys. For example, with Bob's key in `$bob`
+
+```sh
+./quince ./alice allow "$bob"
+./quince ./alice configure - <<JSON
+{
+  "username": "alice",
+  "peers": {"bob": "$bob"},
+  "bootstrap": [{"host": "192.0.2.1", "port": 49737}],
+  "allowedHosts": ["192.0.2.2", "192.0.2.3"]
+}
+JSON
+./quince ./alice run
+```
+
+After the `registered` line, use another terminal to queue a message.
+Addresses such as `user@bob.quincemail.com` also work in local SMTP.
+
+```sh
+./quince ./alice enqueue bob "First message" "Hello Bob"
+./quince ./alice queue
+```
+
+Aliases are local shortcuts. They grant no trust. Messages persist through
+restarts. The supervised worker retries all authorized destinations. The
+listener refreshes signed registrations, handles one peer stream at a time,
+reuses its UDP socket and requests withdrawal on shutdown. Each role runs
+in the same native binary as a supervised subprocess. Allow up to 55 seconds
+for in-flight work to finish. Explicit `send`, `worker` and `flush` require
+the automatic delivery worker to be stopped. `enqueue` stays available.
+
+| Setting | Default and behavior |
+| --- | --- |
+| `username`, `peers` | `user` and no aliases. Names are 1–32 ASCII letters, digits, dots, underscores or hyphens. No leading, trailing or consecutive dots. |
+| `smtpPort`, `pop3Port`, `httpPort` | 2525, 1110, 8080. Use zero for an ephemeral port. |
+| `bind`, `udpPort` | IPv4 `0.0.0.0` and an ephemeral UDP listener. Outgoing lookups bind their own ephemeral sockets. |
+| `bootstrap`, `allowedHosts` | Both empty. No connection to the public network by default. |
+| `publicDht` | `false`. Explicitly enabling this announces the account on the public DHT and exposes its public key and UDP mapping to other nodes. Public mode rejects private and reserved destinations and uses HyperDHT 6.29.0's seed addresses if `bootstrap` is empty. |
+| `relay` | Absent. A trusted fallback can be configured as described below. |
+
+### Automatic relay fallback
+
+Configure both accounts with the same trusted relay public key and endpoint.
+For a JavaScript blind relay, set `relay` to an object containing `publicKey`,
+`host` and `port`. A native relay uses two ports. Authorize both endpoints
+in its account, then run `./quince ./relay relay-live 192.0.2.1 41501 41502`.
+Use `port` 41501 and `ownerPort` 41502. The mail receiver supplies the
+pairing token and connects to the owner port. This relay command accepts
+one pair and exits. Start another for the next pair.
+
+The peers authenticate through Noise, exchange a fresh pairing credential
+inside that session and try the observed mapping. When endpoint-dependent
+mappings or blocked paths prevent direct delivery, both connect to the
+pinned relay. It forwards encrypted UDX and has no end-to-end mail keys.
+A missing or incompatible route leaves the message queued. Authorization
+failures never trigger a bypass through the relay.
+
+## Exchange a message directly
 
 The following example uses two independent native processes and loopback UDP. Run from a directory where the new account paths have no symlink components.
 
@@ -48,7 +138,7 @@ SMTP runs directly over an authenticated HyperDHT Noise IK and SecretStream conn
 
 The [storage package](../storage/README.md) requires private owner-only directories (0700) and regular files (0600). It refuses inconsistent existing key pairs. The receiver syncs the inbox before SMTP success. Senders move acknowledged jobs into `sent/`. An interrupted transfer may retry. A byte-identical redelivery from the same key is acknowledged without adding another copy while its inbox entry remains. Retries start at one second and double up to five minutes. Restart the worker with the destination route after reboot.
 
-Run `agent` alongside `serve` and the selected workers. The [agent API](../agent/README.md) binds loopback, uses bearer authentication for HTTP and expects POP3 user `user` and the same token. POST /api/send queues a signed message. GET /api/events reports mailbox changes and supports bounded replay. POP3 DELE commits on QUIT.
+For explicit routes, run `agent` alongside `serve` and the selected workers. The [agent API](../agent/README.md) binds loopback, uses bearer authentication for HTTP and expects the configured POP3 username and the same token. POST /api/send queues a signed message. GET /api/events reports mailbox changes and supports bounded replay. POP3 DELE commits on QUIT.
 
 ## Explicit network routes
 
@@ -73,13 +163,8 @@ blood lint
 interop/mail/run.sh
 node interop/app/verify.mjs ./quince
 node interop/app/discover.mjs ./quince
+node interop/app/service.mjs ./quince
 node interop/agent/verify.mjs ./quince
 ```
 
 On Linux with unprivileged user and network namespaces and nftables, build `nat_peer.main` and pass the peer binary and Quince binary to `interop/nat/run.sh`. See [the workflow](../.github/workflows/blood.yml) for the full verification sequence.
-
-Public keys accept 64 hexadecimal digits, 52 canonical lowercase z-base-32
-digits or a `pear://KEY/...` identifier. Use `quince ROOT init-z32` to print
-the current account in z-base-32. `init`, contacts, queue destinations and
-signed mail addresses continue to use lowercase hex. Invalid encodings and
-nonzero padding are rejected before updating contacts.

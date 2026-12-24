@@ -135,3 +135,37 @@ Legacy tag packaging named an archive quince-vVERSION.tar.gz with a nested
 quince-vVERSION directory. The installer requested quince-VERSION.tar.gz
 and expected bin and dist at the root. The new native tarballs and installer
 share a naming convention and path, exercised in release/smoke.sh.
+
+2026-12-24 | qui-e5qe | Quince 0.1.2 src/smtp/session.ts:92–113 | upstream open
+After EHLO and MAIL, send RCPT for alice and bob in the same transaction.
+Both commands return 250, but DATA calls onMessage with only the second
+address. The first accepted recipient loses mail. Native SMTP returns 452
+for an additional recipient and retains the original recipient.
+
+2026-12-24 | qui-e5qe | interop/app/service.mjs | resolved
+Using trimEnd on CLI read output removed signed trailing CRLF bytes from
+a multipart message produced by smtplib. Verify the raw CLI bytes instead.
+The unmodified message verified with the original TypeScript implementation.
+
+2026-12-24 | qui-e5qe | app/outgoing.blood and app/rendezvous.blood | resolved
+An explicit delivery worker and the automatic queue loop could both take
+one due message. After one archived the job, the other could fail sent or
+retry and stop the supervisor. Shared manual and exclusive automatic locks
+now serialize access. Separate locks preserve per-recipient manual workers.
+
+2026-12-24 | qui-jk02 | app/rendezvous.blood and deps/hyperdht/punch.blood
+With inbound packets from one gateway dropped in the NAT lab, one endpoint
+saw a probe and chose direct while the other attempted relay. No delivery
+after 18 seconds and a recorded retry. Relay-enabled native peers now check
+bidirectional encrypted token echoes before committing to the direct route.
+
+2026-12-24 | qui-jk02 | resolved in HyperDHT d58ede1
+The release build passed direct, one-way, blocked and destination-dependent
+mail delivery across two gateways. The one-way test now confirms encrypted
+relay traffic and an empty sender queue.
+
+2026-12-24 | qui-jk02 | app/rendezvous.blood | resolved
+The initiator-only OPEN check made an open JS client wait passively while
+the server waited for a holepunch request. Accept a validated OPEN endpoint
+in either role. Missing PING samples also disabled probing even after a
+successful FIND_PEER. Use the observed rendezvous mapping in that case.

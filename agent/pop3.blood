@@ -110,7 +110,7 @@ priv fn pop_line(
     }
     if !pop.authenticated {
         if cmd == "USER" {
-            pop.user = arg == "user"
+            pop.user = arg == quince_store.username(root)
             out.push_str("+OK password required\r\n")
         } else if cmd == "PASS" && login(root, mut pop, arg, token) {
             out.push_str("+OK ${pop.slots.len()} messages\r\n")

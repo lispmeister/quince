@@ -1,0 +1,66 @@
+namespace quince_store
+
+/// Account settings are replaced atomically. Never read arbitrary paths
+/// from the JSON, and keep the credential and identity in separate files.
+pub fn save_config(root: str, text: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    if text.is_empty() || text.len() > 65536 { return false }
+    let .Ok(dir) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if exists(dir, "config.json").is_none() { return false }
+    (try persist(dir, "config.json", text, true)).is_ok()
+}
+
+pub fn config(root: str) -> Option<str> needs { std.os.Libc } {
+    let .Ok(dir) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(data) = try load(dir, "config.json", 65536) else { return .None }
+    try data.to_str()
+}
+
+pub fn username(root: str) -> str needs { std.os.Libc } {
+    let .Some(text) = config(root) else { return "user" }
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return "user" }
+    let .Some(value) = doc.root().get("username") else { return "user" }
+    value.as_str().unwrap_or("user")
+}
+
+/// Aliases select a key but never authorize it.
+pub fn resolve(root: str, text: str) -> Option<str> needs { std.os.Libc } {
+    if canonical_key(text) is .Some(key) { return .Some(move key) }
+    if text.is_empty() || text.len() > 32 { return .None }
+    let .Some(settings) = config(root) else { return .None }
+    let .Ok(doc) = try std.json.Doc.parse(settings) else { return .None }
+    let .Some(peers) = doc.root().get("peers") else { return .None }
+    let .Some(value) = peers.get(text) else { return .None }
+    let .Some(id) = value.as_str() else { return .None }
+    canonical_key(id)
+}
+
+/// Do not let two supervisors deliver the same jobs. The kernel releases
+/// this independent lock even when the parent crashes.
+pub fn service_lock(root: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    account_lock(root, "service.lock", .ExclusiveNonBlocking)?
+}
+
+// Independent manual workers may run for different destinations. Stop
+// them before starting an automatic worker for the whole queue.
+pub fn delivery_lock(root: str, automatic: bool) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    account_lock(root, "delivery.lock", if automatic { .ExclusiveNonBlocking } else { .SharedNonBlocking })?
+}
+
+pub fn destination_lock(root: str, key: [u8; 32]) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    account_lock(root, "delivery-${std.enc.hex_str(key)}.lock", .ExclusiveNonBlocking)?
+}
+
+priv fn account_lock(root: str, name: str, mode: std.os.FlockMode) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let dir = locked(root)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let flags = std.os.O_CREAT | std.os.O_RDWR | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, FILE_MODE)?
+    errdefer std.os.close_quiet(move fd)
+    if !private_mode(fd.fstat()?, false) { fail std.os.Errno { code: std.os.EPERM } }
+    std.os.flock(fd, mode)?
+    move fd
+}

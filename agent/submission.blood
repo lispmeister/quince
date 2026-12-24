@@ -1,0 +1,232 @@
+namespace quince_agent
+
+@derive(Copy, Eq)
+priv enum Challenge { None, Plain, Login, Password }
+
+@derive(Copy, Eq)
+priv enum Stage { Greeting, Sender, Recipient, Ready, Content }
+
+priv struct Submission {
+    stage: Stage = .Greeting
+    challenge: Challenge = .None
+    authenticated: bool = false
+    correct_user: bool = false
+    failures: u64 = 0
+    commands: u64 = 0
+    recipient: str = ""
+    data: std.bytes.Bytes
+}
+
+priv fn reset_transaction(mut s: Submission) {
+    if s.stage != .Greeting { s.stage = .Sender }
+    s.recipient = ""
+    s.data.zeroize()
+}
+
+priv fn plain_credentials(raw: [u8], username: str, token: str) -> bool {
+    let a = std.bytes.find(raw, 0, raw.len(), b"\0")
+    if a == raw.len() || (a != 0 && !std.crypto.ct_eq(raw[..a], username)) { return false }
+    let b = std.bytes.find(raw, a + 1, raw.len(), b"\0")
+    b < raw.len() && std.crypto.ct_eq(raw[a + 1..b], username) && std.crypto.ct_eq(raw[b + 1..], token)
+}
+
+priv fn auth_step(mut s: Submission, response: str, username: str, token: str) -> str {
+    let challenge = s.challenge
+    s.challenge = .None
+    if response == "*" { return "501 Authentication cancelled" }
+    let .Ok(raw) = try std.enc.base64_decode_vec_with(response, .Standard, .Strict) else {
+        s.failures += 1
+        return "501 Invalid base64"
+    }
+    defer std.mem.volatile_zero(mut raw)
+    if challenge == .Login {
+        // Always request the password so the prompt does not reveal whether
+        // a particular username matches the configured account.
+        s.correct_user = std.crypto.ct_eq(raw, username)
+        s.challenge = .Password
+        return "334 UGFzc3dvcmQ6"
+    }
+    let authorized = match challenge {
+        .Plain => plain_credentials(raw, username, token),
+        .Password => std.crypto.ct_eq(raw, token) && s.correct_user,
+        _ => false
+    }
+    s.correct_user = false
+    if !authorized {
+        s.failures += 1
+        return "535 Authentication failed"
+    }
+    s.authenticated = true
+    "235 Authentication successful"
+}
+
+priv fn start_auth(mut s: Submission, args: str, username: str, token: str) -> str {
+    if s.stage != .Sender || s.authenticated { return "503 Bad command sequence" }
+    let fields = args.split(" ")
+    if fields.is_empty() || fields.len() > 2 { return "501 AUTH syntax" }
+    if std.text.eq_ignore_ascii_case(fields[0], "PLAIN") {
+        s.challenge = .Plain
+    } else if std.text.eq_ignore_ascii_case(fields[0], "LOGIN") {
+        s.challenge = .Login
+    } else { return "504 Unsupported authentication mechanism" }
+    if fields.len() == 2 { return auth_step(mut s, fields[1], username, token) }
+    if s.challenge == .Login { "334 VXNlcm5hbWU6" } else { "334 " }
+}
+
+// An authenticated local account chooses its own envelope sender in its
+// MUA. The wire From header and envelope will always use the local identity.
+priv fn start_mail(mut s: Submission, args: str) -> str {
+    if s.stage != .Sender { return "503 Bad command sequence" }
+    if !std.text.ascii_lower_str(args).starts_with("from:") { return "501 MAIL FROM syntax" }
+    let path = args[5..].trim()
+    let .Ok(end) = try path.find(">") else { return "501 MAIL FROM syntax" }
+    if !path.starts_with("<") || path[1..end].contains("<") || path[1..end].contains(" ") {
+        return "501 MAIL FROM syntax"
+    }
+    if end + 1 < path.len() {
+        if path.byte(end + 1) != ' ' { return "501 MAIL FROM syntax" }
+        let size = false
+        let body = false
+        for option in path[end + 2..].clone().split(" ") {
+            let item = std.text.ascii_lower_str(option)
+            if item.starts_with("size=") && !size {
+                let .Some(n) = decimal(item[5..]) else { return "501 Invalid SIZE" }
+                if n > quince_mail.MAX_MAIL_BYTES { return "552 Message too large" }
+                size = true
+            } else if (item == "body=7bit" || item == "body=8bitmime") && !body {
+                body = true
+            } else { return "555 Unsupported MAIL parameter" }
+        }
+    }
+    s.stage = .Recipient
+    "250 Sender OK"
+}
+
+priv fn set_recipient(mut s: Submission, root: str, args: str) -> str needs { std.os.Libc } {
+    if s.stage == .Ready { return "452 One recipient per transaction" }
+    if s.stage != .Recipient { return "503 MAIL required" }
+    if !std.text.ascii_lower_str(args).starts_with("to:") { return "501 RCPT TO syntax" }
+    let path = args[3..].trim()
+    if !path.starts_with("<") || !path.ends_with(">") { return "501 RCPT TO syntax" }
+    let .Some(label) = quince_mail.mailbox_route(path[1..path.len() - 1].clone()) else { return "550 Invalid Quince address" }
+    let .Some(key) = quince_store.resolve(root, label) else { return "550 Unknown contact" }
+    if !quince_store.allowed(root, key) { return "550 Unknown contact" }
+    s.recipient = move key
+    s.stage = .Ready
+    "250 Recipient OK"
+}
+
+priv fn submission_command(mut s: Submission, root: str, line: str, token: str) -> str needs { std.os.Libc } {
+    s.commands += 1
+    if s.commands > 256 { return "421 Too many commands" }
+    for i in 0..line.len() {
+        if line.byte(i) < 32 || line.byte(i) > 126 { return "500 Invalid command" }
+    }
+    if s.challenge != .None { return auth_step(mut s, line, quince_store.username(root), token) }
+    let split = line.find(" ") ?? line.len()
+    let cmd = std.text.ascii_upper_str(line[..split].clone())
+    let arg = if split < line.len() { line[split + 1..].trim() } else { "" }
+    match cmd {
+        "QUIT" => return "221 Closing connection",
+        "NOOP" => return "250 OK",
+        "RSET" => { reset_transaction(mut s); return "250 OK" },
+        "EHLO" | "HELO" => {
+            if arg.is_empty() { return "501 Missing hostname" }
+            s.stage = .Sender
+            reset_transaction(mut s)
+            if cmd == "HELO" { return "250 quince.local" }
+            return "250-quince.local\r\n250-SIZE ${quince_mail.MAX_MAIL_BYTES}\r\n250-8BITMIME\r\n250 AUTH PLAIN LOGIN"
+        },
+        "AUTH" => return start_auth(mut s, arg, quince_store.username(root), token),
+        _ => {}
+    }
+    if !s.authenticated { return "530 Authentication required" }
+    match cmd {
+        "MAIL" => start_mail(mut s, arg),
+        "RCPT" => set_recipient(mut s, root, arg),
+        "DATA" => {
+            if s.stage != .Ready || !arg.is_empty() { return "503 RCPT required" }
+            s.stage = .Content
+            "354 End data with <CRLF>.<CRLF>"
+        },
+        _ => "500 Unknown command"
+    }
+}
+
+priv fn finish_submission(
+    s: Submission, root: str, mut events: Events
+) -> str needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    if !s.authenticated || !quince_store.allowed(root, s.recipient) { return "550 Recipient no longer allowed" }
+    let .Some(recipient) = compact_encoding.parse_key(s.recipient) else { return "550 Invalid recipient" }
+    let .Ok(raw) = try s.data.to_str() else { return "550 Invalid UTF-8 MIME" }
+    let .Some(id) = quince_store.random_id() else { return "451 ID unavailable" }
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if !quince_store.identity(root, mut seed) { return "451 Identity unavailable" }
+    let username = quince_store.username(root)
+    let .Some(mime) = quince_mail.submit(username, seed, recipient, id, raw) else { return "550 Invalid or oversized MIME" }
+    let now = std.time.wall_ns() / 1000000
+    if now < 0 || !quince_store.enqueue(root, s.recipient, mime, now.to_u64()) {
+        return "451 Could not queue message"
+    }
+    publish(mut events, "message.queued", id)
+    "250 Queued as $id"
+}
+
+priv fn smtp_close(mut state: Session, reply: str) {
+    state.closing = true
+    state.input.zeroize()
+    state.smtp.data.zeroize()
+    state.output.push_str("$reply\r\n")
+}
+
+// Process one bounded TCP read, retaining partial commands and split CRLFs.
+// Consume once per read so a message with many short lines remains linear.
+priv fn handle_smtp(mut state: Session, root: str, token: str, mut events: Events)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let at: u64 = 0
+    let size = state.input.len()
+    while at < size {
+        let end = std.bytes.find(state.input, at, size, b"\r\n")
+        let content = state.smtp.stage == .Content
+        let limit: u64 = if content { 999 } else { 510 }
+        let partial_cr: u64 = if end == size && state.input.byte(size - 1) == 13 { 1 } else { 0 }
+        if end - at > limit + partial_cr { smtp_close(mut state, "500 Line too long"); return }
+        if end == size { break }
+        let line = state.input.view_of()[at..end]
+        if content {
+            if line.len() == 1 && line[0] == '.' {
+                let response = finish_submission(state.smtp, root, mut events)
+                reset_transaction(mut state.smtp)
+                state.output.push_str("$response\r\n")
+            } else {
+                let skip: u64 = if line.len() > 0 && line[0] == '.' { 1 } else { 0 }
+                if line.len() - skip > 998 { smtp_close(mut state, "500 Line too long"); return }
+                if state.smtp.data.len() + (line.len() - skip) + 2 > quince_mail.MAX_MAIL_BYTES {
+                    smtp_close(mut state, "552 Message too large")
+                    return
+                }
+                state.smtp.data.push_bytes(line[skip..])
+                state.smtp.data.push_str("\r\n")
+            }
+        } else {
+            let .Ok(text) = try std.bytes.to_str_ascii(line) else {
+                smtp_close(mut state, "500 Invalid command")
+                return
+            }
+            let response = submission_command(mut state.smtp, root, text, token)
+            if state.smtp.failures >= 3 || response.starts_with("221") || response.starts_with("421") {
+                smtp_close(mut state, response)
+                return
+            }
+            state.output.push_str("$response\r\n")
+        }
+        at = end + 2
+    }
+    if at > 0 {
+        let consumed = state.input.slice_mut(0, at)
+        std.mem.volatile_zero(mut consumed)
+        state.input.consume(at)
+    }
+}

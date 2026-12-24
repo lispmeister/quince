@@ -1,7 +1,7 @@
 namespace quince
 
 priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
+    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  configure FILE|- | config | run\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT | agent HTTP_PORT POP3_PORT\n")?
     2
 }
 
@@ -17,27 +17,47 @@ priv fn valid_args(args: [str]) -> bool {
     if n == 0 { return false }
     match args[0] {
         "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
-        "read" | "remove" => n == 2,
+        "config" | "run" | "--incoming" | "--outgoing" | "--local" => n == 1,
+        "configure" | "read" | "remove" => n == 2,
         "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
         "agent" => n == 3 && port(args[1]).is_some() && port(args[2]).is_some(),
         "receive" | "serve" => n == 3 && endpoint(args[1], args[2], true).is_some() &&
             (args[0] != "serve" || port(args[2]) != .Some(0)),
-        "relay" => n == 4 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
+        "relay" | "relay-live" => n == 4 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
         "announced" => n == 5 && endpoint(args[1], args[2], true).is_some() &&
             endpoint(args[3], args[4], false).is_some(),
         "punch-receive" | "flush" | "worker" => n == 4 && key(args[1]).is_some() &&
             endpoint(args[2], args[3], false).is_some(),
         "send" => n >= 6 && n <= 38 && key(args[1]).is_some() && endpoint(args[2], args[3], false).is_some(),
-        "enqueue" => n >= 4 && n <= 36 && key(args[1]).is_some(),
+        "enqueue" => n >= 4 && n <= 36 && (key(args[1]).is_some() || label(args[1])),
         _ => false
     }
 }
 
 priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
-    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let action = args[0]
+    if action == "configure" {
+        if configure(root, args[1])? { return 0 }
+        std.sys.Stdio.write_err_bytes("Check configuration fields and stop the account service before replacing settings.\n")?
+        return 1
+    }
+    if action == "config" || action == "run" || action.starts_with("--") {
+        let .Some(text) = quince_store.config(root) else {
+            std.sys.Stdio.write_err_bytes("Use configure FILE or configure - to set up this account.\n")?
+            return 1
+        }
+        let .Some(cfg) = settings(text) else { return 1 }
+        if action == "config" { std.sys.Stdio.write_out("$text\n")?; return 0 }
+        if action == "run" { return supervise(root, cfg)? }
+        if !parent_running() { return 1 }
+        if action == "--incoming" { return incoming_service(root, cfg, seed)? }
+        if action == "--outgoing" { return outbox_service(root, cfg, seed)? }
+        if action == "--local" { return quince_agent.service_loop(root, cfg.httpPort, cfg.pop3Port, cfg.smtpPort, parent_running)? }
+        return 1
+    }
     if action == "init-z32" {
         std.sys.Stdio.write_out("${compact_encoding.z32_encode(std.crypto.ed25519_public(seed))}\n")?
         return 0
@@ -77,7 +97,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         let .Some(pop) = port(args[2]) else { return 2 }
         return quince_agent.serve(root, http, pop)?
     }
-    if action == "relay" { return relay(root, seed, args)? }
+    if action == "relay" || action == "relay-live" { return relay(root, seed, args)? }
     if action == "announced" || action == "receive" || action == "relay-receive" || action == "punch-receive" {
         return if receive(root, seed, args)? { 0 } else { 1 }
     }
@@ -106,7 +126,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
 }
 
 pub fn main() -> u8
-    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let args = std.os.args()
