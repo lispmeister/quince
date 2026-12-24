@@ -5,7 +5,7 @@
 
 This project uses the Ticket CLI (`tk`) for task management.
 
-- Always use `tk` commands. Never use markdown TODO lists or Beads.
+- Always use `tk` commands. Track only work created for this branch. Never use markdown TODO lists.
 - Run `tk ready` to list open/in-progress tickets whose dependencies are resolved.
 - Run `tk show <id>` to read a ticket's full description and acceptance criteria before starting work.
 
@@ -77,7 +77,7 @@ Fill in the footer block:
 - `Participants & Tools`: people, agent/model, language/runtime versions, and
   notable tools.
 - `Commit / Witness`: commit hashes or pending witness information.
-- `Related Specs / Issues`: specs, issues, beads, or other durable references.
+- `Related Specs / Issues`: specs, tickets, or other durable references.
 - `Next journal entry`: expected next filename.
 
 After committing, update `lab-journal/index.md` with one chronological row for

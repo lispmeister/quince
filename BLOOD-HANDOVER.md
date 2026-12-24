@@ -29,17 +29,16 @@ RocksDB entered through the [file transfer manager](src/transfer/manager.ts), wh
 
 ## Where to resume
 
-Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across sessions. The first implementation issue is **`quince-lra`**. The earlier `quince-r99` relates to a runtime utility from the full dependency inventory and does not block M1.
+Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across sessions. Create tickets for work on `blood-rewrite` as it begins.
 
 ```sh
 git status --short --branch
 tk ready
-tk show quince-lra
 blood --version
 gh auth status --hostname github.com
 ```
 
-The original Beads database had no Dolt remote. See `tk show qui-z8a8` for recovery status. Once migration is complete, run `tk start quince-lra` when implementation begins. The original checkout had an unrelated local edit to `package-lock.json`. Preserve it if present.
+Before starting M1, check `tk ready` for an existing Compact Encoding ticket. If needed, create one with `tk create "M1 — Port Compact Encoding to Blood"`. Use the returned ID with `tk show <id>` and `tk start <id>`. The original checkout had an unrelated local edit to `package-lock.json`. Preserve it if present.
 
 ### Verified baseline
 

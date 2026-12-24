@@ -41,6 +41,7 @@ my-claude-rules.md
 .quince/
 *.tar.gz
 
-# Dolt database files (added by bd init)
+# Local tracker data
+.beads/
 .dolt/
 *.db
