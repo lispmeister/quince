@@ -68,12 +68,24 @@ priv fn parse_request(headers: str, token: str) -> Option<Request> {
     .Some(move req)
 }
 
-priv fn parameter(query: str, name: str) -> str {
-    let prefix = "$name="
-    for item in query.split("&") {
-        if item.starts_with(prefix) { return item[prefix.len()..].clone() }
+priv fn event_types(query: str) -> Option<Vec<str>> {
+    if query.is_empty() { return .Some([]) }
+    if query.contains("&") { return .None }
+    let .Ok(at) = try query.find("=") else { return .None }
+    let .Some(name) = decoded_parameter(query[..at]) else { return .None }
+    if name != "types" { return .None }
+    let .Some(value) = decoded_parameter(query[at + 1..]) else { return .None }
+    let kinds = value.split(",")
+    let seen = Set.new<str>()
+    for kind in kinds {
+        match kind {
+            "message.queued" | "message.sent" | "message.cancelled" | "message.received" | "message.deleted" |
+            "queue.updated" | "transfer.updated" | "peer.updated" | "introduction.updated" | "reconnect-hint" => {},
+            _ => return .None
+        }
+        if !seen.insert(kind.clone()) { return .None }
     }
-    ""
+    .Some(move kinds)
 }
 
 priv fn respond(mut state: Session, code: u16, content_type: str, body: str) {
@@ -104,11 +116,14 @@ priv fn problem(mut state: Session, code: u16, reason: str) {
 }
 
 priv fn subscribe(mut state: Session, req: Request, events: Events) {
+    let .Some(kinds) = event_types(req.query) else {
+        problem(mut state, 400, "expected a single types filter with distinct event names")
+        return
+    }
     state.protocol = .Events
     state.output.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n")
     state.event_cursor = req.replay.unwrap_or(events.sequence)
-    let kinds = parameter(req.query, "types")
-    if !kinds.is_empty() { state.event_types = kinds.split(",") }
+    state.event_types = move kinds
     write_events(mut state, events, 0)
 }
 

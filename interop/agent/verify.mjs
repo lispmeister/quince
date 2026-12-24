@@ -60,8 +60,8 @@ async function serve(t, root, token) {
     }
     return JSON.parse(text)
   }
-  async function events(last) {
-    const req = get(url + 'events', {
+  async function events(last, types = 'message.queued,message.received,message.deleted') {
+    const req = get(url + 'events?' + new URLSearchParams({ types }), {
       headers: last ? { ...headers, 'Last-Event-ID': last } : headers
     })
     t.after(() => req.destroy())
@@ -519,7 +519,7 @@ test('native transfer selection, protected controls and progress events', { time
   const raw = async id => (await readFile(join(root, 'queue', id + '.msg'))).subarray(80).toString()
   assert(!(await raw(quoted.id)).includes('vnd.quince.files+json'))
   assert.deepEqual((await client.request('transfers')).transfers, [])
-  const events = await client.events()
+  const events = await client.events(null, 'message.queued,transfer.updated')
   const queued = await client.request('send', 202, 'POST', { to: bob, files: [uri] })
   const mime = await raw(queued.id)
   assert(verifyMessage(mime, alice).valid)

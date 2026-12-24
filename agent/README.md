@@ -149,7 +149,10 @@ ID arrays. Check the latter for in-flight jobs or concurrent changes.
 ## Event replay
 
 Each SSE frame has a numeric ID, a type and JSON data. Filter events with
-a comma-separated `types` query parameter. New jobs emit `message.queued`.
+one comma-separated `types` query parameter. Percent-encoded separators
+work too, as in `?types=message.queued%2Cqueue.updated`. Invalid or repeated
+filters return 400. Peer and invitation changes emit `peer.updated` and
+`introduction.updated`. File changes emit `transfer.updated`. New jobs emit `message.queued`.
 Retry schedules and permission changes emit `queue.updated` with the job
 summary. Delivery and cancellation emit `message.sent` and
 `message.cancelled`. Inbox additions and removals emit `message.received`
@@ -159,7 +162,7 @@ Keep the event cursor separate from the message ID. Reconnect with the
 `Last-Event-ID` header to resume within the last 128 events of this
 process. A restart or expired cursor produces `reconnect-hint` with
 `refresh: true` and a fresh cursor. Refresh the inbox, queue and transfer
-lists and query individual outstanding IDs to reconcile their outcomes.
+lists, peers and introductions. Query individual outstanding IDs to reconcile their outcomes.
 The agent polls durable changes every 100 ms. Multiple changes between
 polls can appear as just the latest state.
 

@@ -684,3 +684,11 @@ under the staging lock. Keep grants until a durable queue receipt or
 successful expiry cleanup. interop/agent/workflows.py exercises process
 death during all four selection paths, a competing selection, interrupted
 expiry, queue write failure, retry and stale grants after acceptance.
+
+2026-12-24 | qui-tuu1 | agent/http.blood and interop/agent/verify.mjs | resolved
+The events endpoint compared URL-encoded subscription text literally.
+Form-encoded commas from URLSearchParams and urllib caused silent event
+loss. Decode and validate the filter, reject duplicates and typos with
+400. The macOS run 159538866376 also exposed a test assuming unfiltered
+mail and transfer events could never interleave with presence. Subscribe
+to the intended event types. Nine agent tests and four workflows passed.

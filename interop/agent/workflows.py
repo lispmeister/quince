@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -69,7 +70,7 @@ class Events:
         headers = client.headers.copy()
         if last is not None:
             headers["Last-Event-ID"] = str(last)
-        self.conn.request("GET", "/api/events?types=" + kinds, headers=headers)
+        self.conn.request("GET", "/api/events?" + urlencode({"types": kinds}), headers=headers)
         self.response = self.conn.getresponse()
         assert self.response.status == 200
 
@@ -261,6 +262,8 @@ def queue_actions(base, cli, stack):
     file = a.root / "media" / "report.txt"
     file.write_text("a file to be cancelled", encoding="utf-8")
     a.local()
+    for invalid in ("types=message.sent&types=peer.updated", "types=message.sent%2", "types=bad.kind"):
+        a.api("events?" + invalid, 400)
     kinds = "message.queued,queue.updated,message.cancelled"
     with closing(Events(a, kinds)) as events:
         first = a.run("enqueue", b.key, "cancel", "body", "--file", file.name).split()[1]
