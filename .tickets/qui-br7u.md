@@ -26,3 +26,7 @@ Recorded earlier encoding, RPC, HyperDHT, SMTP and signature findings with repro
 **2026-12-24T11:10:13Z**
 
 Appended further confirmed HyperDHT header, JS identity replacement, queue/index errors, SMTP SIZE and POP3 authentication and framing issues. Appended date fixture path correction.
+
+**2026-12-24T11:14:18Z**
+
+Added the native invalid-command identity creation bug and regression test under qui-svlw.

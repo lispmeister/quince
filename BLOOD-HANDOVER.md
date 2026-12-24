@@ -81,6 +81,7 @@ interop/relay/run.sh
 interop/mail/run.sh
 blood build quince.main --release -o /tmp/quince
 node interop/app/verify.mjs /tmp/quince
+node interop/app/discover.mjs /tmp/quince
 node interop/agent/verify.mjs /tmp/quince
 ```
 

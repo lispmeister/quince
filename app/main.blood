@@ -1,7 +1,7 @@
 namespace quince
 
 priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
+    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
     2
 }
 
@@ -11,53 +11,73 @@ priv fn print_rows(values: Option<Vec<str>>) -> u8 needs { std.sys.Stdio } fails
     0
 }
 
+// Reject typos and incomplete commands before creating a private account.
+priv fn valid_args(args: [str]) -> bool {
+    let n = args.len()
+    if n == 0 { return false }
+    match args[0] {
+        "init" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
+        "read" | "remove" => n == 2,
+        "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
+        "agent" => n == 3 && port(args[1]).is_some() && port(args[2]).is_some(),
+        "receive" | "serve" => n == 3 && endpoint(args[1], args[2], true).is_some() &&
+            (args[0] != "serve" || port(args[2]) != .Some(0)),
+        "relay" => n == 4 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
+        "announced" => n == 5 && endpoint(args[1], args[2], true).is_some() &&
+            endpoint(args[3], args[4], false).is_some(),
+        "punch-receive" | "flush" | "worker" => n == 4 && key(args[1]).is_some() &&
+            endpoint(args[2], args[3], false).is_some(),
+        "send" => n >= 6 && n <= 38 && key(args[1]).is_some() && endpoint(args[2], args[3], false).is_some(),
+        "enqueue" => n >= 4 && n <= 36 && key(args[1]).is_some(),
+        _ => false
+    }
+}
+
 priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
     needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let action = args[0]
-    let n = args.len()
-    if action == "init" && n == 1 {
+    if action == "init" {
         std.sys.Stdio.write_out("${std.enc.hex_str(std.crypto.ed25519_public(seed))}\n")?
         return 0
     }
-    if action == "token" && n == 1 {
+    if action == "token" {
         let .Some(token) = quince_store.agent_token(root) else { return 1 }
         std.sys.Stdio.write_out("$token\n")?
         return 0
     }
-    if action == "pair-token" && n == 1 {
+    if action == "pair-token" {
         let token = blind_relay.token()?
         defer std.mem.volatile_zero(mut token)
         std.sys.Stdio.write_out("${std.enc.hex_str(token)}\n")?
         return 0
     }
-    if action == "contacts" && n == 1 { return print_rows(quince_store.contacts(root))? }
-    if action == "inbox" && n == 1 { return print_rows(quince_store.inbox(root))? }
-    if action == "allow" && n == 2 { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }
-    if action == "disallow" && n == 2 { return if quince_store.disallow(root, args[1]) { 0 } else { 1 } }
-    if action == "remove" && n == 2 { return if quince_store.remove(root, args[1]) { 0 } else { 1 } }
-    if action == "read" && n == 2 {
+    if action == "contacts" { return print_rows(quince_store.contacts(root))? }
+    if action == "inbox" { return print_rows(quince_store.inbox(root))? }
+    if action == "allow" { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }
+    if action == "disallow" { return if quince_store.disallow(root, args[1]) { 0 } else { 1 } }
+    if action == "remove" { return if quince_store.remove(root, args[1]) { 0 } else { 1 } }
+    if action == "read" {
         let .Some(mime) = quince_store.read(root, args[1]) else { return 1 }
         std.sys.Stdio.write_out(mime)?
         return 0
     }
-    if action == "queue" && n == 1 {
+    if action == "queue" {
         let .Some(jobs) = quince_store.due(root, std.u64.MAX) else { return 1 }
         for job in jobs { std.sys.Stdio.write_out("${job.id}\n")? }
         return 0
     }
-    if action == "agent" && n == 3 {
+    if action == "agent" {
         let .Some(http) = port(args[1]) else { return 2 }
         let .Some(pop) = port(args[2]) else { return 2 }
         return quince_agent.serve(root, http, pop)?
     }
-    if action == "relay" && n == 4 { return relay(root, seed, args)? }
-    if (action == "receive" && n == 3) || (action == "relay-receive" && n == 2) ||
-        (action == "punch-receive" && n == 4) {
+    if action == "relay" { return relay(root, seed, args)? }
+    if action == "announced" || action == "receive" || action == "relay-receive" || action == "punch-receive" {
         return if receive(root, seed, args)? { 0 } else { 1 }
     }
-    if action == "serve" && n == 3 {
+    if action == "serve" {
         let .Some(local) = endpoint(args[1], args[2], true) else { return 2 }
         if local.port == 0 { return 2 }
         loop {
@@ -75,8 +95,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
             if !accepted { std.sys.Stdio.write_err_bytes("Delivery refused or interrupted\n")? }
         }
     }
-    if (action == "send" && n >= 6) || (action == "enqueue" && n >= 4) ||
-        ((action == "flush" || action == "worker") && n == 4) {
+    if action == "send" || action == "enqueue" || action == "flush" || action == "worker" {
         return outgoing(root, seed, args)?
     }
     2
@@ -87,7 +106,7 @@ pub fn main() -> u8
     fails { std.sys.IoError }
 {
     let args = std.os.args()
-    if args.len() < 2 { return usage()? }
+    if args.len() < 2 || !valid_args(args[1..]) { return usage()? }
     let seed: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut seed)
     if !quince_store.identity(args[0], mut seed) {

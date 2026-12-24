@@ -16,19 +16,19 @@ This branch is experimental. Use disposable identities and test data. The crypto
 The following example uses two independent native processes and loopback UDP. Run from a directory where the new account paths have no symlink components.
 
 ```sh
-alice=$(./quince ./alice init)
-bob=$(./quince ./bob init)
-./quince ./alice allow "$bob"
-./quince ./bob allow "$alice"
-./quince ./bob receive 127.0.0.1 41500 &
+alice=$(./quince ./.quince/demo-alice init)
+bob=$(./quince ./.quince/demo-bob init)
+./quince ./.quince/demo-alice allow "$bob"
+./quince ./.quince/demo-bob allow "$alice"
+./quince ./.quince/demo-bob receive 127.0.0.1 41500 &
 receiver=$!
-./quince ./alice send "$bob" 127.0.0.1 41500 "First test" "Hello Bob"
+./quince ./.quince/demo-alice send "$bob" 127.0.0.1 41500 "First test" "Hello Bob"
 wait "$receiver"
-./quince ./bob inbox
-./quince ./bob read "$(./quince ./bob inbox | head -n 1)"
+./quince ./.quince/demo-bob inbox
+./quince ./.quince/demo-bob read "$(./quince ./.quince/demo-bob inbox | head -n 1)"
 ```
 
-The account root precedes the command. Initialization prints a 64-digit Ed25519 public key. Receive prints its bound UDP port, accepts one transaction and exits. Port zero requests an available port. Use `serve IP PORT` for repeated, sequential connections on a fixed port. A listener rebinds between connections. The 30-second transaction deadline limits idle sessions. Append file paths after the body for MIME attachments. The entire signed MIME, including base64 expansion, is limited to 10 MiB.
+The account root precedes the command. Initialization prints a 64-digit Ed25519 public key. Receive prints its bound UDP port, accepts one transaction and exits. Port zero requests an available port. Use `serve IP PORT` for repeated, sequential connections on a fixed port. A listener rebinds between connections. The 30-second transaction deadline limits idle sessions. Append file paths after the body for MIME attachments. Command-line text may appear in shell history and process listings. Use the local HTTP API to keep message text out of those locations. The entire signed MIME, including base64 expansion, is limited to 10 MiB.
 
 SMTP runs directly over an authenticated HyperDHT Noise IK and SecretStream connection. The sender pins the recipient key. The receiver checks the peer whitelist, SMTP envelope, From and To addresses and the Ed25519 signature on the BLAKE2b hash of the MIME body. The signature matches the JavaScript format. Subject and Message-ID are outside that signature. The old Quince JSON MESSAGE and ACK envelope is incompatible with this peer SMTP protocol.
 
@@ -52,7 +52,7 @@ Run `agent` alongside `serve` and the selected workers. The [agent API](../agent
 
 ## Explicit network routes
 
-Direct connections use numeric IPv4 addresses. No public bootstrap network is enabled by default. For a discovery lookup, set `QUINCE_DISCOVER_FROM` to the local IPv4 address and supply the trusted bootstrap endpoint to `send`, `flush` or `worker`. Only the bootstrap host and hosts in the optional comma-separated `QUINCE_DHT_HOSTS` list are eligible for referrals. Use a reachable peer with a signed self announcement.
+Direct connections use numeric IPv4 addresses. No public bootstrap network is enabled by default. For a discovery lookup, set `QUINCE_DISCOVER_FROM` to the local IPv4 address and supply the trusted bootstrap endpoint to `send`, `flush` or `worker`. Only the bootstrap host and hosts in the optional comma-separated `QUINCE_DHT_HOSTS` list are eligible for referrals. The receiving peer can run `announced LOCAL_IP PORT SEED_IP SEED_PORT`. It prints the bound port once the trusted seed has verified the signed self announcement. It accepts a single routed connection. Both addresses must be directly reachable and match the endpoints observed by the seed. Repeat the command to register again. A route can remain at the seed until expiry or replacement. The [rendezvous test](../interop/dht/README.md) runs this exchange with an isolated JavaScript seed.
 
 For stable, known NAT mappings set `QUINCE_PUNCH_PORT` to the local bound UDP port on each peer. The receiving peer runs `punch-receive SENDER_KEY OBSERVED_IP OBSERVED_PORT`, using the sender's mapped endpoint. Run `send` with the recipient's mapped endpoint on the other side. The two sides probe simultaneously, then authenticate on the same sockets. Obtain the observed addresses from a trusted rendezvous. The [isolated NAT test](../interop/nat/README.md) demonstrates this path. Random mappings and automatic address sampling are outside this mode.
 
@@ -72,6 +72,7 @@ blood check
 blood lint
 interop/mail/run.sh
 node interop/app/verify.mjs ./quince
+node interop/app/discover.mjs ./quince
 node interop/agent/verify.mjs ./quince
 ```
 

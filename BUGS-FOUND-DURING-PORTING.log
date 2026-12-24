@@ -75,3 +75,9 @@ EHLO advertises SIZE 10485760. A DATA transaction with Subject: test, a
 blank line and 10485761 x characters nevertheless returned 250 and passed
 10485778 bytes to onMessage. The native codec tests enforce a 10 MiB limit
 including headers, signature and encoded attachments.
+
+2026-12-24 | qui-svlw | native Quince 36af8e3 | app/main.blood
+Running quince NEW_DIRECTORY typo returned usage status 2 but created id
+and id_pub first. Reproduced in a disposable directory. The CLI now checks
+the command, arguments and addresses before opening the account. The
+regression test is in interop/app/verify.mjs.

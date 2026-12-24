@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { tmpdir } from 'node:os'
@@ -128,4 +128,35 @@ test('a silent direct route falls back to an authorized encrypted relay', async 
   assert(verifyMessage(raw, alice).valid)
   assert.match(raw, /relayed mail$/)
   assert.equal(execute(relay, ['inbox']), '')
+})
+
+test('invalid commands leave no account or private keys behind', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'quince-invalid-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const root = join(base, 'absent')
+  for (const args of [['--help'], ['typo'], ['receive'], ['worker'], ['allow', 'bad'], ['agent', '-1', '0']]) {
+    execute(root, args, 2)
+    await assert.rejects(access(root), { code: 'ENOENT' })
+  }
+})
+
+test('one server receives sequential queued jobs and refreshes the whitelist', async t => {
+  const { a, b, alice, bob } = await setup(t)
+  const reserve = createSocket('udp4')
+  reserve.bind(0, host)
+  await once(reserve, 'listening')
+  const port = String(reserve.address().port)
+  reserve.close()
+  await once(reserve, 'close')
+  const server = start(t, b, ['serve', host, port])
+  assert.equal(await server.next(), port)
+  const ids = ['one', 'two'].map(text =>
+    execute(a, ['enqueue', bob, 'Queued', text]).split(' ')[1])
+  const sent = execute(a, ['flush', bob, host, port])
+  assert.deepEqual(sent.split('\n').sort(), ids.map(id => 'sent ' + id).sort())
+  assert.deepEqual(execute(b, ['inbox']).split('\n').sort(), ids.sort())
+  assert.equal(execute(a, ['queue']), '')
+  execute(b, ['disallow', alice])
+  execute(a, ['send', bob, host, port, 'Revoked', 'blocked'], 75)
+  assert.deepEqual(execute(b, ['inbox']).split('\n').sort(), ids)
 })

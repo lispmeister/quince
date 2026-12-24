@@ -121,7 +121,9 @@ priv fn receive(root: str, seed: [u8; 32], args: [str]) -> bool
     needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
-    let client = if args[0] == "receive" {
+    let client = if args[0] == "announced" {
+        announced(root, seed, args)?
+    } else if args[0] == "receive" {
         let .Some(local) = endpoint(args[1], args[2], true) else { return false }
         listen(root, seed, local)?
     } else {
@@ -161,4 +163,22 @@ priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
         { _ => true }, { public => authorized(contacts, public) })?
     std.sys.Stdio.write_out("forwarded ${stats.packets} packets\n")?
     0
+}
+
+priv fn announced(root: str, seed: [u8; 32], args: [str]) -> hyperdht.DirectClient
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(local) = endpoint(args[1], args[2], true) else { fail .InvalidEndpoint }
+    let .Some(bootstrap) = endpoint(args[3], args[4], false) else { fail .InvalidEndpoint }
+    let .Some(contacts) = quince_store.contacts(root) else { fail .Rejected }
+    let deadline = std.sys.Clock.now() + IO_NS
+    let listener = hyperdht.announced_listen(seed, local, bootstrap, deadline)?
+    let output = try std.sys.Stdio.write_out("${listener.port}\n")
+    if move output is .Err(err) {
+        hyperdht.announced_listener_close(move listener)
+        fail move err
+    }
+    hyperdht.announced_accept(move listener, seed, deadline,
+        { _ => true }, { public => authorized(contacts, public) })?
 }

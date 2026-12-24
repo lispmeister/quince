@@ -11,3 +11,7 @@ The current network test covers static addresses and a bounded routing table. Th
 ## Encrypted connections
 
 The direct adapter exercises both a pinned IPv4 endpoint and a server known only by its Ed25519 public key. The latter announces itself through an isolated JavaScript HyperDHT node. Blood resolves the record and routes the IK handshake through that node. It checks the authenticated server address before switching to direct encrypted UDX. See [the connection API](../../deps/hyperdht/DIRECT.md) for the address filter and absolute deadlines. Missing peers, refused identities and silent endpoints must fail. This test assumes reachable addresses. The [NAT lab](../nat/README.md) runs separately.
+
+## SMTP by public key
+
+Build `quince.main` and run `node interop/app/discover.mjs PATH_TO_QUINCE`. A native receiver signs a self announcement on one explicit JavaScript bootstrap node. The test verifies that the node learned the correct public key and UDP port. The sender receives only the seed address and expected key. The receiver checks the routed client address and identity before accepting the authenticated SMTP session. A second run denies an unknown sender and verifies the message remains queued.

@@ -48,3 +48,6 @@ my-claude-rules.md
 
 # Local Blood compiler store
 .blood/
+
+# Local native Quince executable
+/quince

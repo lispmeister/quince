@@ -13,16 +13,17 @@ import crypto from 'hypercore-crypto'
 const cli = process.argv[2]
 assert(cli, 'Usage: node verify.mjs PATH_TO_QUINCE')
 const host = '127.0.0.1'
+const env = { PATH: '' }
 
 function run(root, ...args) {
-  const proc = spawnSync(cli, [root, ...args], { encoding: 'utf8', timeout: 10000 })
+  const proc = spawnSync(cli, [root, ...args], { encoding: 'utf8', timeout: 10000, env })
   if (proc.error) throw proc.error
   assert.equal(proc.status, 0, args[0] + ' ' + proc.stderr)
   return proc.stdout.trim()
 }
 
 async function start(t, root, ...args) {
-  const child = spawn(cli, [root, ...args], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 30000 })
+  const child = spawn(cli, [root, ...args], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 30000, env })
   const exit = once(child, 'close')
   const lines = createInterface({ input: child.stdout })
   async function stop() {
