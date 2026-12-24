@@ -81,6 +81,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           interop/crypto/run.sh
+          interop/utilities/run.sh
 
       - name: Build native Quince and verify signed mail, queue and agent access
         run: |

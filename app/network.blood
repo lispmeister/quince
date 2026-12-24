@@ -3,12 +3,7 @@ namespace quince
 priv const IO_NS: u64 = 30000000000
 
 priv fn key(text: str) -> Option<[u8; 32]> {
-    if text.len() != 64 { return .None }
-    let .Ok(raw) = try std.enc.hex_decode_vec(text) else { return .None }
-    if raw.len() != 32 { return .None }
-    let decoded: [u8; 32] = [0; 32]
-    let _ = std.slice.copy_bytes(mut decoded, raw)
-    .Some(decoded)
+    compact_encoding.parse_key(text)
 }
 
 priv fn port(text: str) -> Option<u16> {

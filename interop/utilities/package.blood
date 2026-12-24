@@ -1,0 +1,7 @@
+Package {
+    name: "wire_utilities"
+    entry: "wire_utilities.main"
+    deps: [
+        Dep { name: "compact_encoding", source: .Path { path: "../../deps/compact-encoding" } }
+    ]
+}

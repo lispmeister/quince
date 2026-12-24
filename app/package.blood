@@ -4,6 +4,7 @@ Package {
     entry: "quince.main"
     ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
+        Dep { name: "compact_encoding", source: .Path { path: "../deps/compact-encoding" } },
         Dep { name: "quince_mail", source: .Path { path: "../mail" } },
         Dep { name: "quince_store", source: .Path { path: "../storage" } },
         Dep { name: "quince_delivery", source: .Path { path: "../delivery" } },

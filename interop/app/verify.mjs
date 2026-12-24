@@ -1,3 +1,4 @@
+import z32 from "z32"
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -49,7 +50,10 @@ async function setup(t) {
   assert.match(alice, /^[a-f0-9]{64}$/)
   assert.notEqual(alice, bob)
   assert.equal(execute(a, ['init']), alice)
-  execute(a, ['allow', bob])
+  const id = execute(b, ['init-z32'])
+  assert.equal(id, z32.encode(Buffer.from(bob, 'hex')))
+  execute(a, ['allow', 'pear://' + id + '/mail'])
+  assert.equal(execute(a, ['contacts']), bob)
   execute(b, ['allow', alice])
   return { a, b, alice, bob, base }
 }

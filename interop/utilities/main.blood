@@ -1,0 +1,42 @@
+namespace wire_utilities
+
+priv fn transform(parts: [str]) -> Option<str> {
+    if parts.len() != 3 { return .None }
+    let out = std.bytes.Bytes.new()
+    if parts[0] == "z32" {
+        let .Ok(raw) = try std.enc.hex_decode_vec(parts[1]) else { return .None }
+        let .Some(decoded) = compact_encoding.z32_decode(parts[2]) else { return .None }
+        let copied: Vec<u8> = std.slice.to_vec(decoded[..])
+        out.push_bytes(raw)
+        out.push_bytes(copied)
+        return .Some("${compact_encoding.z32_encode(raw)} ${std.enc.hex_str(out.view_of())}")
+    }
+    let number: Option<u64> = try std.num.parse_u64(parts[1])
+    let .Some(n) = number else { return .None }
+    if parts[0] == "flags" {
+        let flags: Option<u64> = try std.num.parse_u64(parts[2])
+        let .Some(value) = flags else { return .None }
+        if !compact_encoding.bitfield_encode(mut out, n, value) { return .None }
+        let r = std.bytes.Reader.new(out.view_of())
+        if compact_encoding.bitfield_decode(mut r, n) != .Some(value) || !r.is_empty() { return .None }
+    } else if parts[0] == "ip" {
+        if n > 65535 || !compact_encoding.ip_address_encode(mut out, parts[2], n.to_u16()) { return .None }
+        let r = std.bytes.Reader.new(out.view_of())
+        let .Some(addr) = compact_encoding.ip_address_decode(mut r) else { return .None }
+        if !r.is_empty() || addr.port != n.to_u16() { return .None }
+        let again = std.bytes.Bytes.new()
+        if !compact_encoding.ip_address_encode(mut again, addr.host, addr.port) ||
+           again.view_of() != out.view_of() { return .None }
+    } else { return .None }
+    .Some(std.enc.hex_str(out.view_of()))
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    let .Ok(text) = try data.to_str() else { return 1 }
+    for line in text.lines() {
+        let result = transform(line.split(" ")).unwrap_or("invalid")
+        std.sys.Stdio.write_out("$result\n")?
+    }
+    0
+}

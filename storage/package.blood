@@ -2,6 +2,7 @@ Package {
     name: "quince_store"
     version: "0.1.0"
     deps: [
+        Dep { name: "compact_encoding", source: .Path { path: "../deps/compact-encoding" } },
         Dep { name: "quince_mail", source: .Path { path: "../mail" } }
     ]
 }

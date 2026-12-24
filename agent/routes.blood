@@ -39,16 +39,11 @@ priv fn recipient_key(input: str) -> Option<[u8; 32]> {
         let .Ok(at) = try value.find("@") else { return .None }
         let end = value.len() - ".quincemail.com".len()
         if at == 0 || at + 1 >= end { return .None }
-        value[at + 1..end].clone()
+        input[at + 1..end].clone()
     } else {
-        value.clone()
+        input.clone()
     }
-    if key.len() != 64 { return .None }
-    let .Ok(data) = try std.enc.hex_decode_vec(key) else { return .None }
-    if data.len() != 32 { return .None }
-    let result: [u8; 32] = [0; 32]
-    let _ = std.slice.copy_bytes(mut result, data)
-    .Some(result)
+    compact_encoding.parse_key(key)
 }
 
 priv fn inbox(mut state: Session, root: str, query: str) needs { std.os.Libc } {

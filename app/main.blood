@@ -1,7 +1,7 @@
 namespace quince
 
 priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
+    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
     2
 }
 
@@ -16,7 +16,7 @@ priv fn valid_args(args: [str]) -> bool {
     let n = args.len()
     if n == 0 { return false }
     match args[0] {
-        "init" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
+        "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" | "queue" => n == 1,
         "read" | "remove" => n == 2,
         "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
         "agent" => n == 3 && port(args[1]).is_some() && port(args[2]).is_some(),
@@ -38,6 +38,10 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let action = args[0]
+    if action == "init-z32" {
+        std.sys.Stdio.write_out("${compact_encoding.z32_encode(std.crypto.ed25519_public(seed))}\n")?
+        return 0
+    }
     if action == "init" {
         std.sys.Stdio.write_out("${std.enc.hex_str(std.crypto.ed25519_public(seed))}\n")?
         return 0

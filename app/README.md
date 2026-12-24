@@ -77,3 +77,9 @@ node interop/agent/verify.mjs ./quince
 ```
 
 On Linux with unprivileged user and network namespaces and nftables, build `nat_peer.main` and pass the peer binary and Quince binary to `interop/nat/run.sh`. See [the workflow](../.github/workflows/blood.yml) for the full verification sequence.
+
+Public keys accept 64 hexadecimal digits, 52 canonical lowercase z-base-32
+digits or a `pear://KEY/...` identifier. Use `quince ROOT init-z32` to print
+the current account in z-base-32. `init`, contacts, queue destinations and
+signed mail addresses continue to use lowercase hex. Invalid encodings and
+nonzero padding are rejected before updating contacts.

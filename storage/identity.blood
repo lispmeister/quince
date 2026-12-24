@@ -1,11 +1,7 @@
 namespace quince_store
 
 priv fn canonical_key(text: str) -> Option<str> {
-    if text.len() != 64 { return .None }
-    for i in 0..64 {
-        if std.enc.hex_nibble(text.byte(i)).is_none() { return .None }
-    }
-    .Some(std.text.ascii_lower_str(text))
+    compact_encoding.parse_key(text).map { move key => std.enc.hex_str(key) }
 }
 
 priv fn put_hex(mut out: std.bytes.Bytes, raw: [u8]) {

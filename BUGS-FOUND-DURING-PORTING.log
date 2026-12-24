@@ -98,3 +98,9 @@ the complete DHT runner from a clean checkout updated to 931dbb3.
 2026-12-24 | qui-bziu | resolved in 931dbb3
 The bounded polling probe and complete DHT suite passed on macOS ARM64
 and Linux x86-64 in https://github.com/lispmeister/quince/actions/runs/51573582646.
+
+2026-12-24 | qui-lzbq | z32 1.1.0 / hypercore-id-encoding | mitigated in Blood
+In Node, z32.decode('y'.repeat(51) + 'b') equals z32.decode('y'.repeat(52)).
+Nonzero padding is ignored, giving the same public key multiple textual
+identities. The Blood parser rejects noncanonical padding and impossible
+lengths, then stores accepted public keys in lowercase hex. Upstream unchanged.
