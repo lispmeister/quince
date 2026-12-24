@@ -1,0 +1,9 @@
+Package {
+    name: "dht_network"
+    entry: "dht_network.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "dht_rpc", source: .Path { path: "../../../deps/dht-rpc" } },
+        Dep { name: "hypercore_crypto", source: .Path { path: "../../../deps/hypercore-crypto" } }
+    ]
+}

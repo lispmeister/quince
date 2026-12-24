@@ -1,0 +1,66 @@
+namespace dht_rpc_adapter
+
+priv fn peer(args: [str]) -> Option<dht_rpc.Peer> {
+    let n: Option<u64> = try std.num.parse_u64(args[2])
+    let .Some(port) = n else { return .None }
+    if port > 65535 { return .None }
+    .Some(dht_rpc.Peer { host: args[1].clone(), port: port.to_u16() })
+}
+
+// Public fixtures only. Packet bytes and token inputs travel over stdin.
+// The check and rotate commands take current || previous, then any candidate.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    defer input.zeroize()
+    let data = input.view_of()
+    if args[0] == "encode-request" && args.len() == 1 {
+        let .Ok(value) = try std.json.decode_bytes<dht_rpc.Request>(data) else { return 1 }
+        let out = std.bytes.Bytes.new()
+        if !dht_rpc.request_encode(mut out, value) || out.len() != dht_rpc.request_size(value) { return 1 }
+        std.sys.Stdio.write_out(out)?
+    } else if args[0] == "encode-response" && args.len() == 1 {
+        let .Ok(value) = try std.json.decode_bytes<dht_rpc.Response>(data) else { return 1 }
+        let out = std.bytes.Bytes.new()
+        if !dht_rpc.response_encode(mut out, value) || out.len() != dht_rpc.response_size(value) { return 1 }
+        std.sys.Stdio.write_out(out)?
+    } else if args[0] == "decode-request" && args.len() == 3 {
+        let .Some(from) = peer(args) else { return 1 }
+        let reader = std.bytes.Reader.new(data)
+        let .Some(value) = dht_rpc.request_decode(mut reader, from) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(value))?
+    } else if args[0] == "decode-response" && args.len() == 3 {
+        let .Some(from) = peer(args) else { return 1 }
+        let reader = std.bytes.Reader.new(data)
+        let .Some(value) = dht_rpc.response_decode(mut reader, from) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(value))?
+    } else if args[0] == "id" && args.len() == 3 {
+        let .Some(addr) = peer(args) else { return 1 }
+        let .Some(id) = dht_rpc.peer_id(addr) else { return 1 }
+        std.sys.Stdio.write_out(id)?
+    } else if args[0] == "token" && args.len() == 2 {
+        let .Some(token) = dht_rpc.token(args[1], data) else { return 1 }
+        std.sys.Stdio.write_out(token)?
+    } else if args[0] == "check" && args.len() == 2 {
+        if data.len() < 64 || !dht_rpc.valid_token(args[1], data[64..], data[..32], data[32..64]) { return 1 }
+    } else if args[0] == "rotate" && args.len() == 2 {
+        if data.len() != 64 { return 1 }
+        let current: [u8; 32] = [0; 32]
+        let previous: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero(mut current)
+        defer std.mem.volatile_zero(mut previous)
+        for i in 0..32 {
+            current[i] = data[i]
+            previous[i] = data[32 + i]
+        }
+        if !dht_rpc.rotate_secrets(mut current, mut previous) { return 1 }
+        let .Some(now) = dht_rpc.token(args[1], current) else { return 1 }
+        let .Some(old) = dht_rpc.token(args[1], previous) else { return 1 }
+        std.sys.Stdio.write_out(now)?
+        std.sys.Stdio.write_out(old)?
+    } else {
+        return 2
+    }
+    0
+}

@@ -1,0 +1,9 @@
+# HyperDHT interoperability
+
+Run `npm ci --ignore-scripts --no-fund --no-audit` from the Quince root, then `interop/dht/run.sh`. The runner checks submodule ancestry and compares the reference JavaScript sources with the installed lockfile versions.
+
+The socket probe binds three loopback endpoints. It simulates time to check source matching, cancellation, retries, expiry and late packets. The packet and record adapters compare DHT-RPC v3 and signed HyperDHT record bytes and failure behavior with the pinned JavaScript libraries.
+
+The network test creates an isolated IPv4 network with two JavaScript bootstrap nodes. A native node learns contacts, queries and signs publications and withdrawals. JavaScript also queries and modifies records on the native node. The tests compare closest contacts and check invalid tokens and signatures. The bootstrap list and allowed referrals are restricted to loopback. No public nodes or long-lived identities are needed.
+
+The current network test covers static addresses and a bounded routing table. The caller selects the seed and filters referrals. The test makes no claim about public reachability or long-running network churn.

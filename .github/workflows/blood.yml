@@ -76,3 +76,6 @@ jobs:
 
       - name: Exercise UDX loss and reordering over loopback UDP
         run: interop/udx/run.sh
+
+      - name: Verify an isolated mixed HyperDHT network
+        run: interop/dht/run.sh

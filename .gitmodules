@@ -26,3 +26,7 @@
 	path = deps/libudx
 	url = https://github.com/lispmeister/libudx.git
 	branch = blood-port
+[submodule "deps/dht-rpc"]
+	path = deps/dht-rpc
+	url = https://github.com/lispmeister/dht-rpc.git
+	branch = blood-port

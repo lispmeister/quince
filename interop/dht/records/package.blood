@@ -1,0 +1,8 @@
+Package {
+    name: "dht_records"
+    entry: "dht_records.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "hypercore_crypto", source: .Path { path: "../../../deps/hypercore-crypto" } }
+    ]
+}

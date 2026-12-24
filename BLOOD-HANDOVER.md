@@ -8,7 +8,9 @@
 
 **M3 accepted.** The [Noise runner](interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). The tests use disposable keys.
 
-**M4 integration.** The [UDX runner](interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
+**M4 accepted.** The [UDX runner](interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
+
+**M5 integration.** The [DHT runner](interop/dht/README.md) exercises isolated bootstrap, routing and signed peer records bidirectionally with JavaScript. See [M5 acceptance](.tickets/qui-5pe9.md).
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -41,7 +43,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-884h
+tk show qui-5pe9
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -63,6 +65,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 interop/crypto/run.sh
 interop/noise/run.sh
 interop/udx/run.sh
+interop/dht/run.sh
 ```
 
 ### Linux verification on 24 December 2026

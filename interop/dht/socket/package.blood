@@ -1,0 +1,5 @@
+Package {
+    name: "dht_live"
+    entry: "dht_live.main"
+    deps: [ Dep { name: "dht_rpc", source: .Path { path: "../../../deps/dht-rpc" } } ]
+}

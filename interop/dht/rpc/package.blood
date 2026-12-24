@@ -1,0 +1,7 @@
+Package {
+    name: "dht_rpc_adapter"
+    entry: "dht_rpc_adapter.main"
+    deps: [
+        Dep { name: "dht_rpc", source: .Path { path: "../../../deps/dht-rpc" } }
+    ]
+}

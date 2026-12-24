@@ -1,0 +1,62 @@
+namespace dht_network
+
+priv fn local(port: u16) -> dht_rpc.Peer {
+    dht_rpc.Peer { host: "127.0.0.1", port }
+}
+
+priv fn loopback(peer: dht_rpc.Peer) -> bool {
+    peer.host == "127.0.0.1" && peer.port != 0
+}
+
+priv fn check_record(
+    mut node: hyperdht.Node, seed: dht_rpc.Peer, pair: hypercore_crypto.KeyPair, find: bool
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let target: [u8; 32] = [42; 32]
+    if find {
+        let .Some(hash) = hyperdht.find_peer_target(pair.public_key()) else { return false }
+        target = hash
+    }
+    let endpoint = hyperdht.Address { host: "127.0.0.1", port: node.port }
+    if !node.publish(seed, target, pair, [move endpoint], false)? { return false }
+    let .Some(reply) = node.lookup(seed, target, find)? else { return false }
+    let .Some(data) = reply.value else { return false }
+    let r = std.bytes.Reader.new(data)
+    if find {
+        let .Some(peer) = hyperdht.peer_decode(mut r) else { return false }
+        if !pair.matches_public(peer.public_key) { return false }
+        if peer.relay_addresses.len() != 1 || peer.relay_addresses[0].port != node.port { return false }
+    } else {
+        let .Some(topic) = hyperdht.lookup_decode(mut r) else { return false }
+        if topic.peers.len() != 1 || !pair.matches_public(topic.peers[0].public_key) { return false }
+    }
+    if !r.is_empty() || !node.publish(seed, target, pair, [], true)? { return false }
+    let .Some(gone) = node.lookup(seed, target, find)? else { return false }
+    gone.error == 0 && gone.value.is_none()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno }
+{
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let port = std.num.parse_u64(args[0]) ?? 0
+    if port < 1 || port > 65535 { return 2 }
+    let seed = local(port.to_u16())
+    let node = hyperdht.Node.bind(local(0))?
+    defer hyperdht.Node.close(move node)
+    if !node.bootstrap(seed, loopback)? { return 3 }
+    if node.size() < 2 { return 4 }
+    let pair = hypercore_crypto.KeyPair.generate()?
+    defer hypercore_crypto.KeyPair.wipe(move pair)
+    if !check_record(mut node, seed, pair, false)? { return 5 }
+    if !check_record(mut node, seed, pair, true)? { return 6 }
+    let bound = node.port
+    let count = node.size()
+    std.sys.Stdio.write_out("$bound $count\n")?
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 20000000000 {
+        let _ = node.poll()?
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    0
+}
