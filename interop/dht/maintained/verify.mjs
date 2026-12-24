@@ -350,8 +350,11 @@ async function stockPeer(t, createSeed) {
   const seeds = []
   for (let i = 0; i < 4; i++) seeds.push(await createSeed(t))
   const nodes = seeds.map(({ host, port }) => ({ host, port }))
+  // dht-rpc can promote an ephemeral peer if a quick NAT ping beats
+  // bootstrap. Loopback always permits that ping. Keep both endpoints
+  // firewalled so this case must use a separate punch port.
   const dht = new HyperDHT({
-    host, port: [0, 0], bootstrap: nodes, nodes, firewalled: true,
+    host, port: [0, 0], bootstrap: nodes, nodes, firewalled: true, quickFirewall: false,
     ephemeral: true, connectionKeepAlive: false
   })
   t.after(() => dht.destroy())
@@ -359,6 +362,7 @@ async function stockPeer(t, createSeed) {
   assert.equal(dht.bootstrapNodes.length, nodes.length)
   assert.equal(dht.io.serverSocket.address().host, host)
   assert.equal(dht.io.clientSocket.address().host, host)
+  assert.equal(dht.firewalled, true)
   assert.equal(dht.remoteAddress(), null)
   return { dht, seeds }
 }

@@ -487,3 +487,14 @@ The app test helpers trimmed the new signed CRLF from CLI output and the
 release assertions expected an unterminated body. Both direct and relay
 verification failed after canonicalization. Preserve every byte returned
 by read and compare the final CRLF in both phases of the installer test.
+
+2026-12-24 | qui-1utg | 7e9edaf interop/dht/maintained/verify.mjs:348–363 | fixed
+Actions 51592304123, macOS ARM64 job 159460403878. The stock JS initiator
+was reachable on loopback before the dedicated punch test. HyperDHT 6.29.0
+passes firewalled to dht-rpc 6.26.2, whose default quickFirewall probe can
+promote the peer during bootstrap. Delay bootstrap query completion by 8 ms
+on four JS loopback seeds and 100/100 peers become reachable. Disabling
+only that automatic probe in the fixture kept 100/100 peers firewalled.
+The suite now checks the firewall flag as well as the absent remote address
+and the actual punch port change. Both stock roles and all 20 maintained
+route cases passed on Linux. No production networking changes.

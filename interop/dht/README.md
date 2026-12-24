@@ -29,6 +29,8 @@ PEER_HOLEPUNCH payloads, token echo and rejection of changed sources.
 The driver never bootstraps onto the public network.
 
 Stock firewalled JavaScript clients and servers use dedicated UDP punch
-sockets. The driver also connects using the upstream `dht.connect` and
+sockets. The driver sets `quickFirewall: false` for these roles because
+a quick loopback NAT ping during bootstrap can otherwise mark them reachable.
+It checks the firewall state and connects using the upstream `dht.connect` and
 `dht.createServer` APIs, checks confirmed port changes and exercises
 failover when the first matching node has a stale registration.
