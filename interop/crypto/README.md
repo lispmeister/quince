@@ -2,6 +2,29 @@
 
 This inventory covers [Plan 001](../../QUINCE-BLOOD-PLAN-001.md) M2 primitives and their M3 session consumers. Use public fixtures and disposable test identities. Keep all JavaScript and native bindings in the reference environment. Byte compatibility leaves the separate production security review outstanding.
 
+## Reproduce the M2 comparisons
+
+From a recursive Quince checkout with full submodule history, Node 26 and the latest stable Blood compiler, run the following commands at the root.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+blood test --engine vm
+blood test --engine native
+blood check
+blood lint
+interop/crypto/run.sh
+```
+
+The [runner](run.sh) compares reference entry points with installed packages, checks ancestry and original JS files, and runs the unmodified Hypercore Crypto suite, Noise curve XX example and Noise cipher tests. It installs the two JS test frameworks in a disposable directory and builds five test-only command-line adapters. The test scripts use public vectors and throwaway keys. Never supply production keys. Some adapters deliberately emit intermediate key material for comparison.
+
+| Blood implementation | Independent checks |
+|---|---|
+| [Hypercore Crypto](../../deps/hypercore-crypto) | [Identity](identity/verify.mjs) compares Ed25519 keys, detached signatures, hash batches and namespace selectors. [SecretBox](secretbox/verify.mjs) checks both directions, nonce layouts, boundaries and authentication. [SecretStream](secretstream/verify.mjs) checks headers, records, associated data, rekey, FINAL, replay and corruption. |
+| [Noise Curve Ed](../../deps/noise-curve-ed) | [Curve tests](curve/verify.mjs) compare seeded keys, explicit scalar agreement, reciprocal DH and rejection of invalid points. The port carries the required private operations from Blood 0.0.22 with its MIT notice. |
+| [Noise Handshake](../../deps/noise-handshake) | [Symmetric tests](symmetric/verify.mjs) compare HMAC, both HKDF blocks using empty info, the IETF cipher and message limits. |
+
+SecretBox and SecretStream share the Hypercore Crypto package. The protocol implementations use Blood primitives and have no runtime sodium dependency. The inventory below describes API availability at the beginning of the port. The [acceptance ticket](../../.tickets/qui-wqyj.md) records tested revisions. Sessions are covered separately in M3.
+
 ## Reference versions
 
 On 24 December 2026 the reference environment used Node 26.15.1, Linux x86-64, and `npm ci --ignore-scripts` with Quince’s [lockfile](../../package-lock.json). Each link below pins the source tree used to inspect upstream tests. The published JS entry points match those revisions, except that `sodium-universal` generates its Node entry point at publication.
@@ -38,7 +61,7 @@ Lengths are bytes. API names refer to `std.crypto` unless qualified. Checked the
 
 ### Public reference values
 
-Verified the following with the locked Node packages. These are reference results only. Blood execution is a later M2 step.
+Verified the following with the locked Node packages. The M2 adapters independently exercise these operations in Blood.
 
 | Input | Expected result |
 |---|---|

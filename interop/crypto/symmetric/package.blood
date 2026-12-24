@@ -1,0 +1,7 @@
+Package {
+    name: "crypto_symmetric"
+    entry: "crypto_symmetric.main"
+    deps: [
+        Dep { name: "noise_handshake", source: .Path { path: "../../../deps/noise-handshake" } }
+    ]
+}

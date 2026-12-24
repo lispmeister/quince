@@ -1,0 +1,7 @@
+Package {
+    name: "crypto_curve"
+    entry: "crypto_curve.main"
+    deps: [
+        Dep { name: "noise_curve_ed", source: .Path { path: "../../../deps/noise-curve-ed" } }
+    ]
+}

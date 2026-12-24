@@ -2,3 +2,15 @@
 	path = deps/compact-encoding
 	url = https://github.com/lispmeister/compact-encoding.git
 	branch = blood-port
+[submodule "deps/hypercore-crypto"]
+	path = deps/hypercore-crypto
+	url = https://github.com/lispmeister/hypercore-crypto.git
+	branch = blood-port
+[submodule "deps/noise-handshake"]
+	path = deps/noise-handshake
+	url = https://github.com/lispmeister/noise-handshake.git
+	branch = blood-port
+[submodule "deps/noise-curve-ed"]
+	path = deps/noise-curve-ed
+	url = https://github.com/lispmeister/noise-curve-ed.git
+	branch = blood-port

@@ -1,0 +1,60 @@
+namespace crypto_secretstream
+
+// Test-only adapter using the same public fixture key as verify.mjs.
+@derive(std.Json)
+priv struct Input {
+    data: str
+    ad: str
+    tag: u8
+    rekey: bool
+}
+
+@derive(std.Json)
+priv struct Output {
+    data: str
+    tag: u8
+}
+
+@derive(std.Json)
+priv struct Transcript {
+    header: str
+    records: Vec<Output>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    let sender = args.len() == 2 && args[0] == "push"
+    if !sender && (args.len() != 3 || args[0] != "pull") { return 2 }
+    let parsed: Option<Vec<Input>> = try std.json.decode<Vec<Input>>(args[1])
+    let .Some(inputs) = parsed else { return 2 }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = i.to_u8() }
+    let header: [u8; 24] = [0; 24]
+    let stream = if sender {
+        hypercore_crypto.secretstream_init_push(key, mut header)?
+    } else {
+        let n: Option<u64> = try std.enc.hex_decode(args[2], mut header)
+        if n != .Some(24) { return 2 }
+        hypercore_crypto.secretstream_init_pull(key, header)
+    }
+    defer hypercore_crypto.secretstream_wipe(move stream)
+
+    let transcript = Transcript { header: std.enc.hex_str(header), records: [] }
+    for item in inputs {
+        let bytes: Option<Vec<u8>> = try std.enc.hex_decode_vec(item.data)
+        let auth: Option<Vec<u8>> = try std.enc.hex_decode_vec(item.ad)
+        let .Some(data) = bytes else { return 2 }
+        let .Some(ad) = auth else { return 2 }
+        if item.rekey && !hypercore_crypto.secretstream_rekey(mut stream) { return 1 }
+        if sender {
+            let .Some(frame) = hypercore_crypto.secretstream_push(mut stream, data, ad, item.tag) else { return 1 }
+            transcript.records.push(Output { data: std.enc.hex_str(frame), tag: item.tag })
+        } else {
+            let .Some(record) = hypercore_crypto.secretstream_pull(mut stream, data, ad) else { return 1 }
+            transcript.records.push(Output { data: std.enc.hex_str(record.message), tag: record.tag })
+        }
+    }
+    if !hypercore_crypto.secretstream_finished(stream) { return 1 }
+    std.sys.Stdio.write_out(std.json.encode(transcript))?
+    0
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "crypto_secretstream"
+    entry: "crypto_secretstream.main"
+    deps: [
+        Dep { name: "hypercore_crypto", source: .Path { path: "../../../deps/hypercore-crypto" } }
+    ]
+}

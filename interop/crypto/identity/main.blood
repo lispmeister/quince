@@ -1,0 +1,76 @@
+namespace crypto_identity
+
+priv fn parse_length(text: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n
+}
+
+// Public interoperability fixtures only. stdin and stdout are raw bytes.
+// For batch hashes stdin contains the key followed by the concatenated chunks.
+priv fn batch(args: [str], input: [u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(size) = parse_length(args[0]) else { return 1 }
+    let .Some(key_len) = parse_length(args[1]) else { return 1 }
+    if size > 64 || key_len > input.len() { return 1 }
+    if args.len() > 66 { return 1 }
+    let chunks: [[u8]; 64] = [input[..0]; 64]
+    let pos = key_len
+    for i in 2..args.len() {
+        let length = args[i]
+        let .Some(n) = parse_length(length) else { return 1 }
+        if n > input.len() - pos { return 1 }
+        chunks[i - 2] = input[pos..pos + n]
+        pos += n
+    }
+    if pos != input.len() { return 1 }
+    let digest: [u8; 64] = [0; 64]
+    let .Ok(_) = try hypercore_crypto.hash_batch_into(chunks[..args.len() - 2], input[..key_len], mut digest[..size]) else { return 1 }
+    std.sys.Stdio.write_out(digest[..size])?
+    0
+}
+
+priv fn sign(mut secret: [u8], message: [u8]) -> [u8; 64] fails { hypercore_crypto.SecretKeyError } {
+    let pair = hypercore_crypto.KeyPair.import_secret(mut secret)?
+    defer hypercore_crypto.KeyPair.wipe(move pair)
+    pair.sign(message)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.crypto.Blake2bError } {
+    let args = std.os.args()
+    if args.is_empty() { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    defer input.zeroize()
+    let data = input.view_of()
+    if args[0] == "hash" && args.len() == 1 {
+        std.sys.Stdio.write_out(hypercore_crypto.hash(data)?)?
+    } else if args[0] == "batch" && args.len() >= 3 {
+        return batch(args[1..], data)?
+    } else if args[0] == "namespaces" && args.len() == 2 {
+        let .Ok(ids) = try std.enc.hex_decode_vec(args[1]) else { return 1 }
+        let digests = hypercore_crypto.namespace_ids(data, ids)?
+        for digest in digests { std.sys.Stdio.write_out(digest)? }
+    } else if args[0] == "discovery" && args.len() == 1 {
+        if data.len() != 32 { return 1 }
+        let key: [u8; 32] = [0; 32]
+        for i in 0..32 { key[i] = data[i] }
+        std.sys.Stdio.write_out(hypercore_crypto.discovery_key(key)?)?
+    } else if args[0] == "public" && args.len() == 1 {
+        if data.len() != 32 { return 1 }
+        let seed: [u8; 32] = [0; 32]
+        for i in 0..32 { seed[i] = data[i] }
+        let pair = hypercore_crypto.KeyPair.from_seed(mut seed)
+        defer hypercore_crypto.KeyPair.wipe(move pair)
+        std.sys.Stdio.write_out(pair.public_key())?
+    } else if args[0] == "sign" && args.len() == 2 {
+        let .Ok(message) = try std.enc.hex_decode_vec(args[1]) else { return 1 }
+        let n = input.len()
+        let .Ok(signature) = try sign(mut input.slice_mut(0, n), message) else { return 1 }
+        std.sys.Stdio.write_out(signature)?
+    } else if args[0] == "verify" && args.len() == 3 {
+        let .Ok(public) = try std.enc.hex_decode_vec(args[1]) else { return 1 }
+        let .Ok(signature) = try std.enc.hex_decode_vec(args[2]) else { return 1 }
+        if !hypercore_crypto.verify(data, signature, public) { return 1 }
+    } else {
+        return 2
+    }
+    0
+}

@@ -2,7 +2,9 @@
 
 **24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
-**M1 integration.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
+**M1 accepted.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
+
+**M2 integration.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI. The next protocol check is HyperDHT Noise IK with JavaScript in both roles.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -35,7 +37,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-8w1e
+tk show qui-wqyj
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -53,13 +55,15 @@ blood test --engine native
 blood check
 blood lint
 interop/compact-encoding/runner/run.sh
+npm ci --ignore-scripts --no-audit --no-fund
+interop/crypto/run.sh
 ```
 
 ### Linux verification on 24 December 2026
 
 With the fork at `566882d` and Blood 0.0.22, each engine passed 92 workspace tests. All 48 original JavaScript groups, seven uint reference tests and 73 interoperability tests passed. The [lexint notes](interop/compact-encoding/lexint/README.md) describe precision loss and a range of values that cannot be decoded in isolation. Blood rejects truncated array buffers where the JavaScript reference can silently zero-fill missing bytes.
 
-The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. Both describe reference behavior. Blood interoperability still needs verification.
+The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. M2 adds five native adapters. Both engines passed the expanded 116-test workspace. UDX has its own acceptance criteria.
 
 ### Original baseline
 

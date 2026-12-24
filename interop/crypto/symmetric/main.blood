@@ -1,0 +1,41 @@
+namespace crypto_symmetric
+
+// Public-fixture CLI. Read a u32 little-endian prefix length, prefix and data.
+// Prefix = HMAC key, HKDF salt, or key[32] || counter[4 LE] || associated data.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    if input.len() < 4 { return 1 }
+    let end = 4 + std.bytes.load_u32_le(input, 0).to_u64()
+    if end > input.len() { return 1 }
+    let prefix = input.view_range(4, end)
+    let data = input.view_range(end, input.len())
+    match args[0] {
+        "hmac" => std.sys.Stdio.write_out(noise_handshake.hmac(prefix, data))?,
+        "hkdf" => {
+            let (a, b) = noise_handshake.hkdf(prefix, data)
+            defer std.mem.volatile_zero(mut a)
+            defer std.mem.volatile_zero(mut b)
+            std.sys.Stdio.write_out(a)?
+            std.sys.Stdio.write_out(b)?
+        },
+        "seal" | "open" => {
+            if prefix.len() < 36 { return 1 }
+            let key: [u8; 32] = [0; 32]
+            defer std.mem.volatile_zero(mut key)
+            for i in 0..32 { key[i] = prefix[i] }
+            let counter = std.bytes.load_u32_le(prefix, 32)
+            let ad = prefix[36..]
+            let result = if args[0] == "seal" {
+                noise_handshake.seal(key, counter, ad, data)
+            } else {
+                noise_handshake.open(key, counter, ad, data)
+            }
+            let .Some(out) = result else { return 1 }
+            std.sys.Stdio.write_out(out)?
+        },
+        _ => return 2
+    }
+    0
+}

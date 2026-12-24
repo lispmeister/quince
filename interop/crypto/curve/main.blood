@@ -1,0 +1,26 @@
+namespace crypto_curve
+
+// Disposable test vectors only. Read the seed or scalar, then the peer key.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(65)?
+    if input.len() != (if args[0] == "public" { 32 } else { 64 }) { return 1 }
+    let secret: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut secret)
+    for i in 0..32 { secret[i] = input.byte(i) }
+    if args[0] == "public" {
+        std.sys.Stdio.write_out(noise_curve_ed.public_key(secret))?
+        return 0
+    }
+    let peer: [u8; 32] = [0; 32]
+    for i in 0..32 { peer[i] = input.byte(i + 32) }
+    let result = match args[0] {
+        "seed" => noise_curve_ed.dh(peer, secret),
+        "scalar" => noise_curve_ed.dh_scalar(peer, secret),
+        _ => return 2
+    }
+    let .Some(shared) = result else { return 1 }
+    std.sys.Stdio.write_out(shared)?
+    0
+}

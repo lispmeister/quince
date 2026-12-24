@@ -1,6 +1,14 @@
 Workspace {
     members: [
         "deps/compact-encoding",
+        "deps/hypercore-crypto",
+        "deps/noise-curve-ed",
+        "deps/noise-handshake",
+        "interop/crypto/curve",
+        "interop/crypto/identity",
+        "interop/crypto/secretbox",
+        "interop/crypto/secretstream",
+        "interop/crypto/symmetric",
         "interop/compact-encoding/runner/adapter"
     ]
 }

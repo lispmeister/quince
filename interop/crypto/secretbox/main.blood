@@ -1,0 +1,25 @@
+namespace crypto_secretbox
+
+// Public-fixture adapter only. Binary stdin contains key[32], nonce[24] and
+// the message or packet. Rejection produces no stdout and exit status 1.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let input = std.sys.Stdio.read_all_bytes(1024 * 1024)?
+    if input.len() < 56 { return 1 }
+    let key: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut key)
+    let nonce: [u8; 24] = [0; 24]
+    for i in 0..32 { key[i] = input.byte(i) }
+    for i in 0..24 { nonce[i] = input.byte(32 + i) }
+    let data = input.view_range(56, input.len())
+    match args[0] {
+        "seal" => std.sys.Stdio.write_out(hypercore_crypto.secretbox_easy(key, nonce, data))?,
+        "open" => {
+            let .Some(plain) = hypercore_crypto.secretbox_open_easy(key, nonce, data) else { return 1 }
+            std.sys.Stdio.write_out(plain)?
+        },
+        _ => return 2
+    }
+    0
+}

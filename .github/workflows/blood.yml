@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  compact-encoding:
+  interoperability:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -23,15 +23,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify the pinned port and upstream test revision
+      - name: Verify submodule pins and branch ancestry
         run: |
           git submodule status --recursive
           test -z "$(git status --porcelain --ignore-submodules=none)"
-          port=deps/compact-encoding
-          pin=$(git rev-parse "HEAD:$port")
-          test "$(git -C "$port" rev-parse HEAD)" = "$pin"
-          git -C "$port" merge-base --is-ancestor "$pin" origin/blood-port
-          git -C "$port" merge-base --is-ancestor 3e126b262d07aee3c887668e175291d8ca1b50cb "$pin"
+          for port in deps/*; do
+            pin=$(git rev-parse "HEAD:$port")
+            test "$(git -C "$port" rev-parse HEAD)" = "$pin"
+            git -C "$port" merge-base --is-ancestor "$pin" origin/blood-port
+          done
+          git -C deps/compact-encoding merge-base --is-ancestor 3e126b262d07aee3c887668e175291d8ca1b50cb HEAD
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -62,5 +63,10 @@ jobs:
           blood check
           blood lint
 
-      - name: Build and verify JavaScript and Blood interoperability
+      - name: Verify Compact Encoding with JavaScript
         run: interop/compact-encoding/runner/run.sh
+
+      - name: Verify Blood cryptographic operations against locked JS and sodium
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          interop/crypto/run.sh
