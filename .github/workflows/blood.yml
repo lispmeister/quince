@@ -79,3 +79,12 @@ jobs:
 
       - name: Verify an isolated mixed HyperDHT network
         run: interop/dht/run.sh
+
+      - name: Exercise cross-network NAT traversal where namespaces are available
+        run: |
+          blood build nat_peer.main -o "$RUNNER_TEMP/nat-peer"
+          interop/nat/run.sh "$RUNNER_TEMP/nat-peer" || {
+            status=$?
+            if [[ $status != 77 ]]; then exit "$status"; fi
+            echo "::warning::NAT lab skipped because the runner lacks tools or unprivileged namespaces"
+          }

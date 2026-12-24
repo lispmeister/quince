@@ -1,0 +1,139 @@
+namespace nat_peer
+
+// Local test protocol. The rendezvous learns the address of this socket,
+// exchanges public keys, and forwards just the two Noise IK flights.
+priv fn control(socket: std.os.Fd, relay: std.sys.SocketAddr) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let start = std.sys.Clock.now()
+    let bytes = std.bytes.Bytes.with_capacity(2048)
+    while std.sys.Clock.now() - start < 5000000000 {
+        let received = try std.sys.Net.recv_from(socket, mut bytes, 2048)
+        match move received {
+            .Ok(info) => {
+                if info.addr != relay { fail std.sys.io(.Invalid, "unexpected ingress before punching") }
+                return move bytes
+            },
+            .Err(err) => {
+                if err.kind != .WouldBlock && !err.is_interrupted() { fail move err }
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+        }
+    }
+    fail std.sys.io(.Invalid, "local rendezvous timeout")
+}
+
+priv fn flight(mut session: hyperdht.Noise, id: u8) -> std.bytes.Bytes fails { std.sys.IoError } {
+    let payload = hyperdht.NoisePayload.new(0, 2)
+    payload.udx = .Some(hyperdht.UdxInfo { version: 1, reusable_socket: true, id: id.to_u64(), seq: 0 })
+    payload.secret_stream = .Some(hyperdht.SecretStreamInfo { version: 1 })
+    let .Some(packet) = session.send(payload) else { fail std.sys.io(.Invalid, "Noise write") }
+    move packet
+}
+
+priv fn payload(id: u8) -> Vec<u8> {
+    Vec.from_fn(32768) { i => ((i * 13 + id.to_u64() * 29) & 255).to_u8() }
+}
+
+priv linear struct Link {
+    socket: std.os.Fd
+    peer: std.sys.SocketAddr
+    secure: hyperswarm_secret_stream.Stream
+    wire: std.bytes.Bytes
+}
+
+priv fn connect(id: u8) -> Link
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let relay = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, 1]), 41000)
+    let local = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([10, 71, id, 2]), 30000)
+    let socket = std.sys.bind_udp(local)?
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, true)?
+    let seed = std.crypto.ed25519_keygen()?
+    defer std.mem.volatile_zero(mut seed)
+    let registration = std.bytes.Bytes.new()
+    registration.push_byte(id)
+    registration.push_bytes(std.crypto.ed25519_public(seed))
+    let _ = std.sys.Net.send_to(socket, relay, registration)?
+    let offer = control(socket, relay)?
+    if offer.len() != 38 { fail std.sys.io(.Invalid, "peer offer") }
+    let ip = std.sys.Ipv4Addr.from_bits(std.bytes.load_u32_be(offer, 0))
+    let port = std.bytes.load_u16_le(offer, 4)
+    if ip != std.sys.Ipv4Addr.from_octets([192, 0, 2, 4 - id]) || port < 10000 || port >= 20000 {
+        fail std.sys.io(.Invalid, "address outside lab")
+    }
+    let peer = std.sys.SocketAddr.v4(ip, port)
+    let public: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut public, offer.view_of()[6..])
+    let initiator = id == 1
+    let known: Option<[u8; 32]> = if initiator { .Some(public) } else { .None }
+    let session = hyperdht.Noise.start(seed, known)?
+    defer hyperdht.Noise.wipe(move session)
+    if initiator { let _ = std.sys.Net.send_to(socket, relay, flight(mut session, id)?)? }
+    let incoming = control(socket, relay)?
+    let .Some(remote) = session.recv(incoming) else { fail std.sys.io(.Invalid, "Noise read") }
+    let .Some(info) = remote.udx else { fail std.sys.io(.Invalid, "missing UDX") }
+    let .Some(stream) = remote.secret_stream else { fail std.sys.io(.Invalid, "missing SecretStream") }
+    let .Some(key) = session.peer() else { fail std.sys.io(.Invalid, "missing identity") }
+    if key[..] != public[..] || remote.error != 0 || remote.firewall != 2 || stream.version != 1
+        || info.version != 1 || info.id != 3 - id.to_u64() || info.seq != 0 || !info.reusable_socket {
+        fail std.sys.io(.Invalid, "unexpected peer or settings")
+    }
+    if !initiator { let _ = std.sys.Net.send_to(socket, relay, flight(mut session, id)?)? }
+    let tx: [u8; 32] = [0; 32]
+    let rx: [u8; 32] = [0; 32]
+    let secret: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut tx)
+    defer std.mem.volatile_zero(mut rx)
+    defer std.mem.volatile_zero(mut secret)
+    let .Some((hash, _)) = session.finish(mut tx, mut rx, mut secret)? else { fail std.sys.io(.Invalid, "Noise split") }
+    let wire = std.bytes.Bytes.new()
+    let secure = hyperswarm_secret_stream.open(initiator, tx, rx, hash, mut wire)?
+    errdefer hyperswarm_secret_stream.wipe(move secure)
+    if !hyperswarm_secret_stream.write(mut secure, payload(id), mut wire) || !hyperswarm_secret_stream.shutdown(mut secure) {
+        fail std.sys.io(.Invalid, "SecretStream write")
+    }
+    let start = control(socket, relay)?
+    if start.view_of() != b"GO" || !hyperdht.punch_consistent(socket, peer)? {
+        fail std.sys.io(.Invalid, "hole punch failed")
+    }
+    Link { socket: move socket, peer, secure: move secure, wire: move wire }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let id: u8 = match args[0] { "1" => 1, "2" => 2, _ => return 2 }
+    let link = connect(id)?
+    let Link { socket, peer, secure, wire } = move link
+    defer hyperswarm_secret_stream.wipe(move secure)
+    let transport = libudx.transport_adopt(move socket, peer)?
+    defer libudx.transport_close(move transport)
+    let stream = libudx.stream_new(id.to_u32(), 3 - id.to_u32(), 0, 0)
+    if !libudx.stream_write(mut stream, wire) || !libudx.stream_end(mut stream) { return 1 }
+    let messages: Vec<Vec<u8>> = []
+    let start = std.sys.Clock.now()
+    loop {
+        let ms = (std.sys.Clock.now() - start) / 1000000
+        if ms >= 5000 { return 1 }
+        let progress = libudx.transport_pump(mut transport, mut stream, ms)?
+        if libudx.stream_failed(stream) { return 1 }
+        if libudx.stream_read(mut stream) is .Some(chunk) {
+            if !hyperswarm_secret_stream.feed(mut secure, chunk, mut messages) { return 1 }
+        }
+        if libudx.stream_closed(stream) && !progress.more { break }
+        if progress.blocked || (progress.sent == 0 && progress.received == 0) {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    if !libudx.stream_eof(stream) || !libudx.stream_flushed(stream) || !hyperswarm_secret_stream.finish(mut secure) {
+        return 1
+    }
+    if messages.len() != 1 || messages[0] != payload(3 - id) { return 1 }
+    std.sys.Stdio.write_out("peer $id authenticated 32768 bytes from ${peer.text()}\n")?
+    0
+}

@@ -1,0 +1,78 @@
+namespace dht_direct
+
+@derive(std.Json)
+priv struct Summary {
+    local_key: str
+    remote_key: str
+    local_id: u32
+    remote_id: u32
+    remote_port: u16
+    message: str
+}
+
+priv fn loopback(peer: dht_rpc.Peer) -> bool {
+    peer.host == "127.0.0.1" && peer.port != 0
+}
+
+priv fn exchange(
+    peer: dht_rpc.Peer, remote: [u8; 32], request: [u8], deadline_ns: u64, discover: bool
+) -> u8 needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let seed = std.crypto.ed25519_keygen()?
+    defer std.mem.volatile_zero(mut seed)
+    let client = if discover {
+        let local = dht_rpc.Peer { host: "127.0.0.1", port: 0 }
+        hyperdht.discovery_connect(seed, remote, local, peer, deadline_ns, loopback)?
+    } else {
+        hyperdht.direct_connect(seed, remote, peer, deadline_ns)?
+    }
+    defer hyperdht.direct_close(move client)
+    if !hyperdht.direct_write(mut client, request) || !hyperdht.direct_end(mut client) { return 1 }
+    let messages: Vec<Vec<u8>> = []
+    loop {
+        match hyperdht.direct_pump(mut client, mut messages, deadline_ns)? {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+        if messages.len() > 1 { return 1 }
+    }
+    if messages.len() != 1 { return 1 }
+    let summary = Summary {
+        local_key: std.enc.hex_str(std.crypto.ed25519_public(seed)),
+        remote_key: std.enc.hex_str(client.remote_key),
+        local_id: client.local_id,
+        remote_id: client.remote_id,
+        remote_port: client.endpoint.port(),
+        message: std.enc.hex_str(messages[0])
+    }
+    std.sys.Stdio.write_out(std.json.encode(summary))?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Random, std.sys.Clock }
+    fails { std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    let discover = args.len() == 5 && args[4] == "discover"
+    if (!discover && args.len() != 4) || args[0] != "127.0.0.1" { return 2 }
+    let port = std.num.parse_u64(args[1]) ?? 0
+    let timeout = std.num.parse_u64(args[3]) ?? 0
+    if port == 0 || port > 65535 || timeout == 0 || timeout > 10000 { return 2 }
+    let .Ok(key) = try std.enc.hex_decode_vec(args[2]) else { return 2 }
+    if key.len() != 32 { return 2 }
+    let remote: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut remote, key)
+    let peer = dht_rpc.Peer { host: "127.0.0.1", port: port.to_u16() }
+    let input = std.sys.Stdio.read_all_bytes(65536)?
+    let deadline_ns = std.sys.Clock.now() + timeout * 1000000
+    exchange(peer, remote, input, deadline_ns, discover) catch {
+        hyperdht.DirectError.TimedOut => 3,
+        hyperdht.DirectError.Rejected => 4,
+        hyperdht.DirectError.InvalidEndpoint => 2,
+        hyperdht.DirectError.Disconnected => 5,
+        hyperdht.DirectError.BadRecord => 6,
+        _ => ?
+    }
+}

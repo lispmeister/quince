@@ -10,7 +10,11 @@
 
 **M4 accepted.** The [UDX runner](interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
 
-**M5 integration.** The [DHT runner](interop/dht/README.md) exercises isolated bootstrap, routing and signed peer records bidirectionally with JavaScript. See [M5 acceptance](.tickets/qui-5pe9.md).
+**M5 accepted.** The [DHT runner](interop/dht/README.md) exercises isolated bootstrap, routing and signed peer records bidirectionally with JavaScript. See [M5 acceptance](.tickets/qui-5pe9.md).
+
+**M6 integration.** The [direct connection driver](interop/dht/README.md) tests connecting to a HyperDHT peer through one trusted seed. See [discovery evidence](.tickets/qui-ox0d.md).
+
+**M7 accepted locally.** The [NAT lab](interop/nat/README.md) checks two isolated Linux gateways, stable IPv4 mappings and direct encrypted streams. See [the experiment](.tickets/qui-dxcg.md).
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -43,7 +47,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-5pe9
+tk show qui-ox0d
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -66,6 +70,7 @@ interop/crypto/run.sh
 interop/noise/run.sh
 interop/udx/run.sh
 interop/dht/run.sh
+interop/nat/run.sh
 ```
 
 ### Linux verification on 24 December 2026

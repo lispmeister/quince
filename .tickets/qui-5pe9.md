@@ -1,6 +1,6 @@
 ---
 id: qui-5pe9
-status: in_progress
+status: closed
 deps: [qui-fphj]
 links: []
 created: 2026-12-24T10:42:30Z
@@ -22,3 +22,7 @@ Demonstrate native participation and two-way interoperability on loopback. Verif
 **2026-12-24T10:52:22Z**
 
 Integrated dht-rpc 417ffcd and hyperdht 86221ff. Both engines passed all 28 DHT tests with Blood 0.0.22. The isolated mixed network, 400 packet checks, 246 record checks, three-endpoint retry and cancellation probe, blood check and blood lint all passed locally. Static IPv4 with explicit bootstrap and address filtering.
+
+**2026-12-24T10:55:44Z**
+
+Fresh recursive checkout of ea35859 passed pin and history checks, 171 tests each on Blood 0.0.22 VM and native, check, lint and all five interoperability runners. CI passed https://github.com/lispmeister/quince/actions/runs/51569626637

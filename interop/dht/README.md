@@ -7,3 +7,7 @@ The socket probe binds three loopback endpoints. It simulates time to check sour
 The network test creates an isolated IPv4 network with two JavaScript bootstrap nodes. A native node learns contacts, queries and signs publications and withdrawals. JavaScript also queries and modifies records on the native node. The tests compare closest contacts and check invalid tokens and signatures. The bootstrap list and allowed referrals are restricted to loopback. No public nodes or long-lived identities are needed.
 
 The current network test covers static addresses and a bounded routing table. The caller selects the seed and filters referrals. The test makes no claim about public reachability or long-running network churn.
+
+## Encrypted connections
+
+The direct adapter exercises both a pinned IPv4 endpoint and a server known only by its Ed25519 public key. The latter announces itself through an isolated JavaScript HyperDHT node. Blood resolves the record and routes the IK handshake through that node. It checks the authenticated server address before switching to direct encrypted UDX. See [the connection API](../../deps/hyperdht/DIRECT.md) for the address filter and absolute deadlines. Missing peers, refused identities and silent endpoints must fail. This test assumes reachable addresses. The [NAT lab](../nat/README.md) runs separately.

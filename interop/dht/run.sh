@@ -19,7 +19,7 @@ check_dht_port dht-rpc 3e6aa62669d41eed40a0eaeda0b56a44360d4930
 check_dht_port hyperdht 4b0f9092c44eb40e9cf9799d76d3fe8da107b329
 blood build dht_live.main -o "$work/socket"
 "$work/socket"
-for family in rpc records network; do
+for family in rpc records network direct; do
   name="dht_$family"
   if [[ $family == rpc ]]; then name=dht_rpc_adapter; fi
   blood build "$name.main" -o "$work/$family"

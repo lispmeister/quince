@@ -1,0 +1,9 @@
+Package {
+    name: "nat_peer"
+    entry: "nat_peer.main"
+    deps: [
+        Dep { name: "hyperdht", source: .Path { path: "../../../deps/hyperdht" } },
+        Dep { name: "hyperswarm_secret_stream", source: .Path { path: "../../../deps/hyperswarm-secret-stream" } },
+        Dep { name: "libudx", source: .Path { path: "../../../deps/libudx" } }
+    ]
+}

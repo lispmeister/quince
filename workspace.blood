@@ -11,6 +11,8 @@ Workspace {
         "interop/dht/rpc",
         "interop/dht/socket",
         "interop/dht/network",
+        "interop/dht/direct",
+        "interop/nat/peer",
         "interop/dht/records",
         "interop/udx/packets",
         "interop/udx/streams",
