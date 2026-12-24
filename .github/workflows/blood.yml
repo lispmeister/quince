@@ -18,8 +18,11 @@ jobs:
         include:
           - runner: ubuntu-24.04
             platform: linux-x86_64
+            transfer_mib: 1024
           - runner: macos-15
             platform: macos-arm64
+            # Syncing 64 MiB of checkpoints takes about 2.5 minutes here.
+            transfer_mib: 64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     defaults:
@@ -100,7 +103,7 @@ jobs:
           node interop/delivery/files.mjs "$RUNNER_TEMP/quince"
           python3 -I -B interop/app/recovery.py "$RUNNER_TEMP/quince"
           # Both directions must deliver mail before the file completes.
-          python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince" --mib 1024
+          python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince" --mib ${{ matrix.transfer_mib }} --require-concurrent
           interop/mail/run.sh
 
       - name: Verify Noise IK and encrypted stream interoperability

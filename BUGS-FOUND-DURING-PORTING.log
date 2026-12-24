@@ -960,3 +960,10 @@ With a fresh TMPDIR, running the archived test suite left 74
 quince-media-test-* fixture directories behind. Remove each fixture
 on teardown and keep nested harness files under its private directory.
 The isolated rerun left no test directories.
+
+2026-12-25 | qui-oq0f | C01 follow-up | 1426d2e .github/workflows/blood.yml and interop/app/transfers.py | fixed
+Hosted macOS job 159706338950 exceeded the 150s first-checkpoint timeout
+on a 1 GiB file. A prior 64 MiB run took 148.74s end to end on that runner.
+Require both deliveries strictly before completion at 64 MiB on macOS and
+1 GiB on Linux. Report checkpoint state on timeout. A local 1 GiB test
+passed and a fast 64 MiB run with a late reply correctly failed.

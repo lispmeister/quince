@@ -93,7 +93,7 @@ class Account:
             conn.close()
 
 
-def exercise(base, cli, size, stack):
+def exercise(base, cli, size, stack, require_concurrent):
     seed, a, b = [Account(base, name, cli, stack) for name in ("seed", "alice", "bob")]
     for account in (a, b):
         seed.run("allow", account.key)
@@ -133,7 +133,10 @@ def exercise(base, cli, size, stack):
     assert not target.exists()
     signed = (b.root / "inbox" / (message + ".msg")).read_bytes()
     assert b"quince:/media/report.pdf" in signed and len(signed) < 1024 * 1024
-    first = wait(lambda: (n if (n := b.items()[name]["verified"]) >= size * 1024**2 // 3 else None), 150)
+    try:
+        first = wait(lambda: (n if (n := b.items()[name]["verified"]) >= size * 1024**2 // 3 else None), 150)
+    except AssertionError as error:
+        raise AssertionError(("checkpoint timeout", b.items().get(name), a.lines[-5:], b.lines[-5:])) from error
     b.crash()
     a.crash()
     interrupted = b.items()[name]
@@ -163,7 +166,7 @@ def exercise(base, cli, size, stack):
     except AssertionError as error:
         raise AssertionError((a.lines, b.lines, b.run("queue", "--all"), b.items()[name])) from error
     reverse_at = b.items()[name]["verified"]
-    if size >= 512:
+    if require_concurrent or size >= 512:
         assert checkpoint < concurrent < size * 1024**2, concurrent
         assert checkpoint < reverse_at < size * 1024**2, reverse_at
     wait(lambda: len(b.items()) == 3 and all(i["receipt"] for i in b.items().values()), 300)
@@ -193,9 +196,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("cli", type=Path)
     parser.add_argument("--mib", type=int, default=64)
+    parser.add_argument("--require-concurrent", action="store_true",
+                        help="require both mail deliveries before completion even with a small file")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-        exercise(Path(temp).resolve(), args.cli.resolve(), args.mib, stack)
+        exercise(Path(temp).resolve(), args.cli.resolve(), args.mib, stack, args.require_concurrent)
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
     print(f"Peak RSS of a child process {peak:.1f} MiB")
     assert peak < 256

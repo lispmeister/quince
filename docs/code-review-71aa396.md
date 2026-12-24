@@ -11,7 +11,7 @@ All 20 findings and three distribution and CI observations have been addressed o
 | Native | [N01](../.tickets/qui-jqkz.md), [N02](../.tickets/qui-lytj.md), [N03](../.tickets/qui-t6fc.md), [N04](../.tickets/qui-d8tj.md), [N05](../.tickets/qui-zhmh.md), [N06](../.tickets/qui-92xd.md), [N07](../.tickets/qui-crsh.md), [N08](../.tickets/qui-oxzo.md), [N09](../.tickets/qui-lxoa.md), [N10](../.tickets/qui-cfy1.md), [N11](../.tickets/qui-y9os.md), [N12](../.tickets/qui-0zpu.md), [N13](../.tickets/qui-h21s.md), [N14](../.tickets/qui-ps6t.md) |
 | JavaScript | [J01](../.tickets/qui-yx0k.md), [J02](../.tickets/qui-ttrj.md), [J03](../.tickets/qui-p9ja.md), [J04](../.tickets/qui-poro.md) |
 | Shell harness | [T01](../.tickets/qui-8gsc.md), [T02](../.tickets/qui-sfdu.md) |
-| CI and packaging | [C01](../.tickets/qui-hl42.md), [C02](../.tickets/qui-2m1o.md), [C03](../.tickets/qui-0882.md) |
+| CI and packaging | [C01](../.tickets/qui-hl42.md), [C01 follow-up](../.tickets/qui-oq0f.md), [C02](../.tickets/qui-2m1o.md), [C03](../.tickets/qui-0882.md) |
 
 ## Original release recommendation
 
