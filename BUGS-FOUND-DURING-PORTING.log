@@ -967,3 +967,16 @@ on a 1 GiB file. A prior 64 MiB run took 148.74s end to end on that runner.
 Require both deliveries strictly before completion at 64 MiB on macOS and
 1 GiB on Linux. Report checkpoint state on timeout. A local 1 GiB test
 passed and a fast 64 MiB run with a late reply correctly failed.
+
+2026-12-25 | qui-wrzn | 026371e interop/store/peers.mjs | resolved
+Linux job 159713024403 failed with ENOTEMPTY while removing the delegation
+test account. Its deletion hook ran ahead of the hooks that stopped the
+writers. A single hook now stops and awaits all child processes before
+removing the accounts. Eight full runs passed with empty temporary roots.
+
+2026-12-25 | qui-evyf | 026371e interop/crypto/symmetric/verify.mjs | mitigated
+macOS job 159713023978 timed out in spawnSync during the maximum-record
+test. The precise cause was not reproducible locally. Use private files
+for adapter input and output on frames of at least 64 KiB to remove pipe
+backpressure from the test. Keep the 10s timeout and all byte comparisons.
+Twenty runs each of the symmetric and secretbox suites passed and cleaned up.

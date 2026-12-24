@@ -32,25 +32,38 @@ const statement = req => Buffer.from(['QINTRO/1', req.id, req.introducer, req.ta
 
 function setup(t) {
   const base = mkdtempSync(join(realpathSync(tmpdir()), 'quince-introductions-'))
-  t.after(() => rmSync(base, { recursive: true, force: true }))
+  // A later t.after hook would run after directory removal. Stop all
+  // account writers first, including agents still starting on test failure.
+  const children = []
+  t.after(async () => {
+    for (const { child } of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+    }
+    await Promise.all(children.map(({ exit }) => exit))
+    rmSync(base, { recursive: true, force: true })
+  })
   const [a, b, c] = ['a', 'b', 'c'].map(name => join(base, name))
   const [alice, bob, carol] = [a, b, c].map(root => local(root, 'init'))
-  return { a, b, c, alice, bob, carol }
+  return {
+    a, b, c, alice, bob, carol,
+    start: (...args) => start(children, ...args),
+    agent: root => agent(children, root)
+  }
 }
 
-async function start(t, ...args) {
+async function start(children, ...args) {
   const child = spawn(cli, args, { env, timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
   const exit = once(child, 'close')
-  t.after(async () => { if (child.exitCode === null) child.kill(); await exit })
+  children.push({ child, exit })
   const stream = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const { done, value } = await stream.next()
   assert(!done, args[1] + ' unexpectedly exited')
   return { output: value, exit }
 }
 
-async function agent(t, root) {
+async function agent(children, root) {
   const token = local(root, 'token')
-  const { output } = await start(t, root, 'agent', '0', '0')
+  const { output } = await start(children, root, 'agent', '0', '0')
   const url = 'http://' + host + ':' + JSON.parse(output).http_port + '/api/'
   return async (path, method = 'GET', body, status = 200) => {
     const headers = { 'Content-Type': 'application/json' }
@@ -66,8 +79,8 @@ async function agent(t, root) {
 }
 
 test('peer aliases require key confirmation, preserve queued destinations and grant no permission', async t => {
-  const { a, bob, carol } = setup(t)
-  const api = await agent(t, a)
+  const { a, bob, carol, agent } = setup(t)
+  const api = await agent(a)
   await api('peers', 'POST', { key: bob }, 401)
   await api('peers', 'POST', { key: bob, rogue: 1 }, 400)
   await api('peers', 'POST', '{"key":"' + bob + '","key":"' + carol + '"}', 400)
@@ -105,7 +118,7 @@ test('peer aliases require key confirmation, preserve queued destinations and gr
 })
 
 test('three accounts require explicit local acceptance and a separate reciprocal grant', async t => {
-  const { a, b, c, alice, bob, carol } = setup(t)
+  const { a, b, c, alice, bob, carol, start } = setup(t)
   local(a, 'allow', bob)
   execute(cli, [a, 'introduce', bob, carol], 1)
   local(a, 'allow', carol)
@@ -141,21 +154,21 @@ test('three accounts require explicit local acceptance and a separate reciprocal
   receive(b, alice, intro)
   assert.equal(list(b)[0].state, 'accepted')
   execute(cli, [b, 'introductions', 'accept', intro.id], 1)
-  const denied = await start(t, c, 'receive', host, '0')
+  const denied = await start(c, 'receive', host, '0')
   execute(cli, [b, 'send', carol, host, denied.output, 'one-way approval', 'blocked'], 75)
   assert.deepEqual(await denied.exit, [1, null])
   assert.equal(local(c, 'inbox'), '')
   local(c, 'peers', 'add', bob)
-  const ready = await start(t, c, 'receive', host, '0')
+  const ready = await start(c, 'receive', host, '0')
   const result = local(b, 'send', carol, host, ready.output, 'approved', 'mutual')
   assert.deepEqual(await ready.exit, [0, null])
   assert.equal(result, 'sent ' + local(c, 'inbox'))
 })
 
 test('delegation applies only to new requests and cannot undo rejection or revocation', async t => {
-  const { a, b, alice, bob, carol } = setup(t)
-  const send = await agent(t, a)
-  const api = await agent(t, b)
+  const { a, b, alice, bob, carol, agent } = setup(t)
+  const send = await agent(a)
+  const api = await agent(b)
   const delegate = 'peers/' + alice + '/delegate'
   local(a, 'allow', bob)
   local(a, 'allow', carol)
@@ -187,11 +200,11 @@ test('delegation applies only to new requests and cannot undo rejection or revoc
 })
 
 test('expiry is checked at reception, delivery retry and approval', async t => {
-  const { a, b, alice, bob, carol } = setup(t)
+  const { a, b, alice, bob, carol, agent } = setup(t)
   local(a, 'allow', bob)
   local(a, 'allow', carol)
   local(b, 'allow', alice)
-  const api = await agent(t, b)
+  const api = await agent(b)
   for (const ttl of ['0', '604801']) execute(cli, [a, 'introduce', bob, carol, ttl], 1)
   const short = JSON.parse(local(a, 'introduce', bob, carol, '2'))
   receive(b, alice, short)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { runFixture } from '../run-fixture.mjs'
 import { test } from 'node:test'
 import sodium from 'sodium-native'
 
@@ -13,10 +13,8 @@ const mac = sodium.crypto_secretbox_MACBYTES
 assert.equal(mac, 16)
 
 function blood(mode, k, n, data, reject = false) {
-  const { status, signal, stdout, stderr, error } = spawnSync(adapter, [mode], {
-    input: Buffer.concat([k, n, data]),
-    timeout: 10000
-  })
+  const input = Buffer.concat([k, n, data])
+  const { status, signal, stdout, stderr, error } = runFixture(adapter, mode, input)
   if (error) throw error
   assert.equal(signal, null)
   assert.equal(status, reject ? 1 : 0, mode + ' failed ' + stderr)

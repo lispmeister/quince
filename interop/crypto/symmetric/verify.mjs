@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { runFixture } from '../run-fixture.mjs'
 import { createHmac, hkdfSync } from 'node:crypto'
 import { test } from 'node:test'
 import CipherState from 'noise-handshake/cipher.js'
@@ -17,10 +17,8 @@ function uint32(value) {
 }
 
 function blood(mode, prefix, data, reject = false) {
-  const { status, signal, stdout, stderr, error } = spawnSync(adapter, [mode], {
-    input: Buffer.concat([uint32(prefix.length), prefix, data]),
-    timeout: 10000
-  })
+  const input = Buffer.concat([uint32(prefix.length), prefix, data])
+  const { status, signal, stdout, stderr, error } = runFixture(adapter, mode, input)
   if (error) throw error
   assert.equal(signal, null)
   assert.equal(status, reject ? 1 : 0, mode + ' failed ' + stderr)
