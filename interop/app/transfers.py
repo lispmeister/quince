@@ -167,7 +167,10 @@ def exercise(base, cli, size, stack):
     assert b.download(f"media/{a.key}/memo.txt", 200) == b"ten letters plus more"
     assert b.download(f"media/{a.key}/empty", 200) == b""
     with target.open("rb") as stream:
-        assert hashlib.file_digest(stream, "sha256").digest() == expected.digest()
+        digest = hashlib.sha256()
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+        assert digest.digest() == expected.digest()
     print(f"PASS {size} MiB sha256={expected.hexdigest()} concurrent mail at {concurrent} bytes, "
           f"{time.monotonic() - start:.2f}s including restart, {b.lines.count('route direct')} new direct sessions")
 

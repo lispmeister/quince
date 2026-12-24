@@ -537,3 +537,10 @@ Check the queue and archive under lock before undoing a failed submission.
 With an unsafe queue mode, HTTP returns 500 and cancels the unsent snapshots.
 SMTP returns 451, then accepts the same grant after restoring mode 0700.
 A further submission with that grant receives 550.
+
+2026-12-24 | qui-99kd | storage/files.blood and transfers_chunks.blood | fixed
+The integrated storage path uses the bounded two-second lock budget and
+rechecks the checkpoint and grant after writes outside the account lock.
+Retested the crash and two-way mail scenario on the original Btrfs disk at
+128 MiB with concurrent transfer queries. Both restarts and the final
+digest check passed. Peak child RSS was 28.6 MiB in an isolated run.

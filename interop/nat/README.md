@@ -2,7 +2,7 @@
 
 Run `interop/nat/run.sh` from the Quince checkout as an unprivileged user. The driver builds `nat_peer.main` in a temporary directory. To reuse an existing build, pass its path as the only argument. A successful run ends with both peers authenticating 32,768 bytes and exiting cleanly.
 
-This Linux test needs Bash, Python 3, GNU core utilities, util-linux `unshare` and `nsenter`, iproute2 and nftables with JSON support. The kernel must allow unprivileged user, mount, PID and network namespaces, veth pairs, bridges, UDP connection tracking and nftables SNAT. The launcher reports exit 77 for missing tools or an unavailable namespace probe. Other setup or test failures exit nonzero. A 95-second timeout bounds the network phase. There is no privileged or public-network fallback.
+This Linux test needs Bash, Python 3, GNU core utilities, util-linux `unshare` and `nsenter`, iproute2 and nftables with JSON support. The kernel must allow unprivileged user, mount, PID and network namespaces, veth pairs, bridges, UDP connection tracking and nftables SNAT. The launcher reports exit 77 for missing tools or an unavailable namespace probe. Other setup or test failures exit nonzero. A 255-second timeout bounds the network phase. There is no privileged or public-network fallback.
 
 ## Topology
 
@@ -67,3 +67,13 @@ and verifies that all control sessions close after delivery.
 
 The checks use only the disposable IPv4 topology. No external traffic,
 public DHT nodes or production credentials are involved.
+
+### Changing routes with an active transfer
+
+During the blocked native case the sender offers a 256 MiB file and
+queues another message while the receiver is pulling over the relay.
+The test checks the second delivery before the file completes, revokes
+the receiver's grant, changes both gateways to stable mappings, and
+verifies the durable byte count has stopped advancing. After a new grant
+and resume, the same transfer ID completes on a direct session. The
+fixture compares SHA-256 digests, both receipts and inbox multiplicity.
