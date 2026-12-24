@@ -17,6 +17,8 @@ the current account in z-base-32. `init`, contacts, queue destinations and
 signed mail addresses continue to use lowercase hex. Invalid encodings and
 nonzero padding are rejected before updating contacts.
 
+For large attachments, see [send and recover a native file](../docs/native-files.md).
+
 ## Run an account
 
 Use `configure FILE` or `configure -` (standard input) to save private

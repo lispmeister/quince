@@ -1,0 +1,107 @@
+# Send and recover a native Quince attachment
+
+Use two native accounts with a route and mutual key grants. The
+[private bootstrap example](../app/README.md#host-a-private-bootstrap-node)
+starts both on one machine. Keep both services running until the sender
+has a receipt. The sender must be reachable for the recipient to fetch
+the bytes, even after the mail arrives.
+
+## Send a file
+
+`init` creates a private `media` folder. Choose a file you own directly
+inside it. Names can contain 1–180 ASCII letters, digits, underscores,
+hyphens and periods. A name cannot start with a period or hyphen, end in
+a period, or contain consecutive periods. Links, nested paths and escaped
+names are rejected.
+
+With `bob` set to the recipient's public key, run the following in a
+directory where `report.pdf` is a file you want to share.
+
+```sh
+cp report.pdf ./alice/media/report.pdf
+quince ./alice enqueue "$bob" "For review" "See the report" --file report.pdf
+quince ./alice queue --all
+quince ./alice transfers --all
+```
+
+Repeat `--file` for several files. The name `quince:/media/report.pdf`
+also works as its argument. Only explicit selection takes a snapshot.
+Subsequent edits to the source won't change the offered bytes. A forwarded
+link by itself authorizes nothing.
+
+For an HTTP client, send the file names in the `files` array of
+`POST /api/send`. Use the recipient's key or a configured alias.
+A 202 response gives you the queued message ID.
+
+```json
+{"to":"bob","subject":"For review","files":["report.pdf","tables.csv"]}
+```
+
+For SMTP, use `quince ./alice stage "$bob" report.pdf` first. Enter the
+returned ID in an `X-Quince-Stage` header and include
+`quince:/media/report.pdf` on a line by itself in the plain-text body.
+The grant is single-use, expires after 24 hours, and is bound to the
+recipient. See [SMTP submission](../agent/README.md#smtp-submission)
+for encoding and ordering rules.
+
+## On the receiving account
+
+The mail contains a readable reference and a signed manifest. Read it
+immediately with POP3, the CLI or HTTP. The recipient then requests
+missing chunks over separate encrypted sessions. A failed transfer
+doesn't redeliver the message.
+
+```sh
+quince ./bob inbox
+quince ./bob transfers
+quince ./bob transfers --all
+```
+
+Each JSON line has its own transfer `id` and the associated `message` ID.
+Check `verified` against `total` in bytes. Use the returned `path` relative
+to Bob's account only after completion. For example, a file can appear at
+`media/<alice-key>/report.pdf`. If a name is taken, the receiver chooses a
+different name. A whole-file digest check and fresh permission checks
+precede publication. A receipt releases the sender's private snapshot.
+
+| State | What to do |
+| --- | --- |
+| `pending` | Ensure the offer has been delivered. Check the sender's queue and that both accounts are running. |
+| `active` | Watch verified bytes advance. The service yields between sessions for other traffic. |
+| `interrupted` | Allow automatic reconnects. Restarting `run` rechecks partial data and requests only missing or invalid chunks. |
+| `blocked` | Check grants on both accounts. Restore permission only after verifying the keys. Then resume. |
+| `failed` | Check disk space, private file permissions and the sender's retained snapshot. Correct the problem before resuming. |
+| `cancelled` | The local partial file or snapshot has been discarded. A new send requires fresh selection. |
+| `complete` | Open the published path on the receiver. A pending receipt can still be retried independently. |
+
+Use the **transfer ID** in the following commands. Cancellation is final
+and local. It does not recall a delivered message or a published file.
+
+```sh
+quince ./bob transfers resume TRANSFER_ID
+quince ./bob transfers cancel TRANSFER_ID
+```
+
+Authenticated clients can use `GET /api/transfers?all=true`,
+`GET /api/transfers/ID` and `POST /api/transfers/ID/resume` or
+`POST /api/transfers/ID/cancel`. Subscribe to `transfer.updated` on
+`/api/events`. Refresh the list after reconnecting. To download, send
+an authenticated GET to `/` followed by the returned path. A single
+byte range such as `Range: bytes=0-9` is supported. Never serve the
+account directory with a general-purpose web server.
+
+## Limits and fallback
+
+QFILE/1 uses 256 KiB chunks and BLAKE2b-256 digests. Up to 32 attachments
+can share a message. The out-of-band files can total up to 4 GiB. Only
+the signed manifest and MIME content count toward the 10 MiB mail limit.
+Allow room for a private copy on each side. The account budget is 16 GiB
+and 4,096 reserved or retained files. Move received files out of the media
+folder to reclaim space. Moving a file also removes its HTTP availability.
+
+If `queue --all` reports `unsupported QFILE/1`, the peer declined this
+mode before mail submission. Cancel the queued job before sending a new
+message. For a small file, check the current source, then use
+`--inline report.pdf` or HTTP `"inline":["report.pdf"]`. Base64 expansion
+counts toward the mail limit. A regular positional file argument also
+uses inline MIME. No third-party storage service is involved.
