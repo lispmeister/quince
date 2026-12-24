@@ -32,7 +32,7 @@ priv fn transmit(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer
     let client = dial(seed, remote, peer, true)?
     defer hyperdht.direct_close(move client)
     if !quince_store.allowed(root, std.enc.hex_str(remote)) { return false }
-    quince_delivery.send_status(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
+    quince_delivery.send_status(mut client, root, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
 priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, id: str, mime: str) -> u8

@@ -21,7 +21,7 @@ pub fn directory_serve(mut socket: hyperdht.DirectClient, root: str, deadline: u
 }
 
 pub fn directory_query(mut socket: hyperdht.DirectClient, query: quince_store.ListingRequest, deadline: u64)
-    -> Option<Vec<quince_store.Listing>> needs { std.sys.Net, std.sys.Clock }
+    -> Option<Vec<quince_store.Listing>> needs { std.os.Libc, std.sys.Net, std.sys.Clock }
     fails { hyperdht.DirectError, std.sys.IoError }
 {
     let out = std.bytes.Bytes.new()

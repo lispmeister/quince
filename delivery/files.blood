@@ -144,7 +144,7 @@ pub fn serve_file(mut socket: hyperdht.DirectClient, root: str, first: [u8], dea
             // an empty file or a restart with all chunks already durable.
             return file_denied(mut socket, deadline_ns)
         }
-        let replies = exchange_until(mut socket, mut out, deadline_ns, FILE_TURN_NS)?
+        let replies = exchange_until(mut socket, mut out, deadline_ns, FILE_TURN_NS, "")?
         if replies.is_empty() { return file_close(mut socket, [], false, deadline_ns) }
         if replies.len() != 1 { return file_denied(mut socket, deadline_ns) }
         let .Some((next_id, next_op)) = file_operation(replies[0]) else { return file_denied(mut socket, deadline_ns) }
@@ -169,7 +169,7 @@ priv fn append_file_reply(mut body: std.bytes.Bytes, header: [u8], count: u64, r
 // length fields control allocation. Extra data or a premature EOF cannot
 // turn into a short last chunk.
 priv fn file_request(mut socket: hyperdht.DirectClient, id: str, op: u64, n: u64, deadline_ns: u64)
-    -> FileReply needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError }
+    -> FileReply needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError }
 {
     let command = file_command(id, op)
     let out = std.bytes.Bytes.new()

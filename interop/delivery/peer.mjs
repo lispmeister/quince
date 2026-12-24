@@ -22,7 +22,7 @@ function local(root, ...args) {
   return result.stdout.trim()
 }
 
-async function smtp(socket, mode, sender, recipient) {
+async function smtp(socket, mode, sender, recipient, root) {
   assert.equal(socket.remotePublicKey.toString('hex'), sender)
   const lines = createInterface({ input: socket, crlfDelay: Infinity })[Symbol.asyncIterator]()
   async function expect(command, reply) {
@@ -33,7 +33,14 @@ async function smtp(socket, mode, sender, recipient) {
   await expect('EHLO quince.local', '250 test.local')
   await expect('MAIL FROM:<user@' + sender + '.quincemail.com>', '250 OK')
   await expect('RCPT TO:<user@' + recipient + '.quincemail.com>', '250 OK')
-  await expect('DATA', '354 Send message')
+  await expect('DATA')
+  if (mode === 'revoke') local(root, 'disallow', recipient)
+  socket.write('354 Send message\r\n')
+  if (mode === 'revoke') {
+    assert.equal((await lines.next()).done, true, 'unexpected message after revocation')
+    socket.end()
+    return
+  }
 
   // Trigger the stock SecretStream keepalive deterministically while the
   // attachment still exceeds the native 256 KiB send queue.
@@ -59,6 +66,7 @@ async function smtp(socket, mode, sender, recipient) {
   if (mode === 'no-250') {
     socket.end()
   } else {
+    if (mode === 'revoke-final') local(root, 'disallow', recipient)
     socket.write('250 Message stored\r\n')
     await expect('QUIT')
     if (mode === 'no-221') socket.end()
@@ -68,6 +76,8 @@ async function smtp(socket, mode, sender, recipient) {
 }
 
 for (const [mode, description] of [
+  ['revoke', 'outbound revocation before 354 stops unsent DATA'],
+  ['revoke-final', 'outbound revocation after sending DATA preserves the final 250'],
   ['normal', 'JS peer accepts DATA and closes normally'],
   ['no-221', 'missing QUIT reply preserves a positive DATA receipt'],
   ['no-250', 'EOF without a DATA receipt keeps the message queued'],
@@ -93,7 +103,7 @@ for (const [mode, description] of [
       firewall: (key, _, from) => from.host !== host || key.toString('hex') !== sender
     }, peer => {
       socket = peer
-      session = smtp(peer, mode, sender, recipient)
+      session = smtp(peer, mode, sender, recipient, root)
       session.catch(() => peer.destroy())
     })
     await server.listen()
@@ -116,7 +126,7 @@ for (const [mode, description] of [
     assert.equal(signal, null, 'sender exceeded deadline')
     assert(session, 'sender never connected')
     const mime = await session
-    const accepted = mode !== 'no-250' && mode !== 'early'
+    const accepted = mode !== 'revoke' && mode !== 'no-250' && mode !== 'early'
     assert.equal(code, accepted ? 0 : 75)
     const id = output.trim().split(' ')[1]
     assert.match(id, /^[0-9a-f]{32}$/)

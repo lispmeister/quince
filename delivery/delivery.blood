@@ -26,24 +26,31 @@ priv fn flush(
 // A response before the current command has been queued is out of sequence.
 priv fn exchange(
     mut socket: hyperdht.DirectClient, mut out: std.bytes.Bytes, deadline_ns: u64
-) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Clock }
+) -> Vec<Vec<u8>> needs { std.os.Libc, std.sys.Net, std.sys.Clock }
     fails { hyperdht.DirectError, std.sys.IoError }
 {
-    exchange_until(mut socket, mut out, deadline_ns, 0)?
+    exchange_until(mut socket, mut out, deadline_ns, 0, "")?
 }
 
 // File sends can span multiple idle intervals. Only a transport ACK that
 // frees queue space extends the wait. Retransmissions and keepalives do
 // not count, and the outer connection budget still applies.
 priv fn exchange_until(
-    mut socket: hyperdht.DirectClient, mut out: std.bytes.Bytes, deadline_ns: u64, idle_ns: u64
-) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Clock }
+    mut socket: hyperdht.DirectClient, mut out: std.bytes.Bytes, deadline_ns: u64, idle_ns: u64, root: str
+) -> Vec<Vec<u8>> needs { std.os.Libc, std.sys.Net, std.sys.Clock }
     fails { hyperdht.DirectError, std.sys.IoError }
 {
     let messages: Vec<Vec<u8>> = []
     let cursor: u64 = 0
+    let peer = if root.is_empty() { "" } else { std.enc.hex_str(socket.remote_key) }
     let until = if idle_ns == 0 { deadline_ns } else { std.num.min(deadline_ns, std.sys.Clock.now() + idle_ns) }
     loop {
+        // Recheck local SMTP grants at each command and each bounded
+        // transport refill. After the last byte, still honor a final 250.
+        if !root.is_empty() && !out.is_empty() && !quince_store.allowed(root, peer) {
+            out.clear()
+            return []
+        }
         let queued = flush(mut socket, mut out, mut cursor, until)?
         let space = hyperdht.direct_writable(socket)
         let state = hyperdht.direct_pump(mut socket, mut messages, until)?
@@ -101,7 +108,7 @@ priv fn finish(
 priv fn quit(
     mut socket: hyperdht.DirectClient, mut client: quince_mail.Client,
     mut out: std.bytes.Bytes, deadline_ns: u64
-) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
     while !client.closed() && !hyperdht.direct_eof(socket) {
         let messages = exchange(mut socket, mut out, deadline_ns)?
         if messages.is_empty() { break }
@@ -124,26 +131,27 @@ priv fn linger(mut socket: hyperdht.DirectClient, deadline_ns: u64) needs { std.
 }
 
 /// Deliver one pre-signed message to the authenticated remote key. The
-/// caller checks outbound policy and owns the durable queue and direct_close.
+/// caller owns the durable queue and direct_close. Recheck outbound policy here.
 /// All I/O uses the same absolute std.sys.Clock.now() deadline in nanoseconds.
 pub fn send(
-    mut socket: hyperdht.DirectClient, local: [u8; 32], mime: str, deadline_ns: u64
-) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+    mut socket: hyperdht.DirectClient, root: str, local: [u8; 32], mime: str, deadline_ns: u64
+) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
     let unsupported = false
-    send_status(mut socket, local, mime, deadline_ns, mut unsupported)?
+    send_status(mut socket, root, local, mime, deadline_ns, mut unsupported)?
 }
 
 pub fn send_status(
-    mut socket: hyperdht.DirectClient, local: [u8; 32], mime: str, deadline_ns: u64, mut unsupported: bool
-) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+    mut socket: hyperdht.DirectClient, root: str, local: [u8; 32], mime: str, deadline_ns: u64, mut unsupported: bool
+) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
     unsupported = false
+    if root.is_empty() { return false }
     check_time(deadline_ns)?
     let out = std.bytes.Bytes.new()
     let .Some(client) = quince_mail.Client.new(local, socket.remote_key, mime) else {
         return finish(mut socket, mut out, false, deadline_ns)?
     }
     while !client.closed() {
-        let messages = exchange(mut socket, mut out, deadline_ns)?
+        let messages = exchange_until(mut socket, mut out, deadline_ns, 0, root)?
         if messages.is_empty() { break }
         for message in messages {
             if !out.is_empty() || !client.feed(message, mut out) {

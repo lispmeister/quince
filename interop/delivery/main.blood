@@ -105,7 +105,7 @@ pub fn main() -> u8
     }
     if mode == "invalid" { mime.push("forged") }
     let until = if mode == "timeout" { std.sys.Clock.now() } else { deadline }
-    let delivered = quince_delivery.send(mut socket, local_key, mime, until) catch {
+    let delivered = quince_delivery.send(mut socket, root, local_key, mime, until) catch {
         hyperdht.DirectError.TimedOut => return TIMED_OUT,
         _ => ?
     }

@@ -662,3 +662,11 @@ One scoped worker handles authenticated local file selections. Other
 clients stay on the agent loop. Concurrent selections receive HTTP 409.
 The 128 MiB regression passes for both endpoints and on one CPU. Disconnect
 and supervised shutdown during a send left one job and one transfer.
+
+2026-12-24 | qui-lyz9 | delivery/delivery.blood | resolved
+A local disallow between DATA and the peer's 354 still sent the signed
+body. Confirmed on the 0548373 native CLI with a local test peer. Check
+the bound key before each command and each bounded transport refill.
+Stop unsent DATA on revocation and keep the blocked queue entry. If all
+bytes have already been submitted, preserve the peer's final positive
+receipt. Both cases passed alongside transport backpressure and EOF.
