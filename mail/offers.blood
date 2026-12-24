@@ -1,0 +1,23 @@
+namespace quince_mail
+
+/// QFILE/1 carries BLAKE2b-256 digests as lowercase hex. The chunk table
+/// concatenates one digest per chunk, in order, without separators.
+pub const FILE_CHUNK: u64 = 262144
+pub const MAX_FILE_BYTES: u64 = 4294967296
+
+@derive(std.Json)
+pub struct Offer {
+    pub id: str
+    pub message: str
+    pub sender: str
+    pub recipient: str
+    pub name: str
+    pub size: u64
+    pub chunk: u64
+    pub digest: str
+    pub hashes: str
+}
+
+pub fn media_name(name: str) -> bool {
+    valid_label(name, 180) && !name.starts_with("-")
+}

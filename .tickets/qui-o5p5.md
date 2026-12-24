@@ -1,0 +1,18 @@
+---
+id: qui-o5p5
+status: open
+deps: [qui-9tuc, qui-tgwk, qui-yrgp, qui-zdy8, qui-832d]
+links: []
+created: 2026-12-24T14:54:09Z
+type: task
+priority: 1
+assignee: lispmeister
+---
+# M14 · Review cross-feature behavior and resolve regressions
+
+Review authorization, recovery and resource bounds independently.
+
+## Acceptance Criteria
+
+Record independent findings and regression evidence for resolved blockers.
+
