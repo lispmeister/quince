@@ -2,7 +2,10 @@
   "username": "alice",
   "smtpPort": 2525,
   "pop3Port": 1110,
-  "peers": {
-    "bob": "b0b5pubkey1234567890abcdef1234567890abcdef1234567890abcdef1234"
-  }
+  "httpPort": 8080,
+  "bind": "127.0.0.1",
+  "udpPort": 0,
+  "bootstrap": [],
+  "allowedHosts": [],
+  "publicDht": false
 }

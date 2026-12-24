@@ -66,6 +66,16 @@ fi
 grep -q 'archive checksum mismatch' bad-log
 cmp "$bin" quince/bin/quince
 
+"${isolated[@]}" "$bin" --help > help
+for command in search reindex transfers stage introductions presence directory; do
+  grep -qw "$command" help
+done
+cmp "$root/config.example.json" quince/config.example.json
+"${isolated[@]}" "$bin" local init >/dev/null
+"${isolated[@]}" "$bin" local configure quince/config.example.json
+"${isolated[@]}" "$bin" local config > config
+grep -Fq '"bootstrap":[]' config
+grep -Fq '"publicDht":false' config
 alice=$("${isolated[@]}" "$bin" alice init)
 bob=$("${isolated[@]}" "$bin" bob init)
 [[ $alice =~ ^[0-9a-f]{64}$ && $bob =~ ^[0-9a-f]{64}$ && $alice != "$bob" ]]
@@ -96,6 +106,22 @@ verify_delivery() {
   tail -c "$((${#body} + 2))" message.eml | cmp expected-body -
 }
 verify_delivery "$id" 'Local test'
+"${isolated[@]}" "$bin" bob reindex
+"${isolated[@]}" "$bin" bob search 'subject=Release+smoke&q=Local' > matches
+grep -Fq "$id" matches
+"${isolated[@]}" "$bin" alice peers alias review "$bob"
+"${isolated[@]}" "$bin" alice peers show review > peer
+grep -Fq "$bob" peer
+"${isolated[@]}" "$bin" alice disallow "$bob"
+if "${isolated[@]}" "$bin" alice enqueue review Revoked Forbidden >denied 2>&1; then
+  echo 'Revoked alias was able to queue mail' >&2
+  exit 1
+fi
+"${isolated[@]}" "$bin" alice peers show review > peer
+grep -Fq '"allowed":false' peer
+"${isolated[@]}" "$bin" alice allow "$bob"
+"${isolated[@]}" "$bin" alice queue status "$id" > status
+grep -Fq '"sent"' status
 echo "PASS  verified archive, installed without JS, rejected corruption and delivered signed loopback mail"
 
 # No JS rendezvous or external daemon. Check that the installed program
@@ -135,6 +161,18 @@ await_output "$sender" alice.log "sent $id"
 remaining=$("${isolated[@]}" "$bin" alice queue)
 [[ -z $remaining ]]
 verify_delivery "$id" 'By key'
+printf 'Native file\n' > alice/media/note.txt
+queued=$("${isolated[@]}" "$bin" alice enqueue review "Side file" "For Bob" --file note.txt)
+file_id=${queued#queued }
+await_output "$sender" alice.log "sent $file_id"
+for ((i = 0; i < 400; i++)); do
+  "${isolated[@]}" "$bin" bob transfers --all > progress
+  if grep -Fq '"receipt":true' progress; then break; fi
+  sleep 0.05
+done
+grep -Fq '"receipt":true' progress
+grep -Fq "$file_id" progress
+cmp alice/media/note.txt "bob/media/$alice/note.txt"
 kill "$sender" "$receiver"
 wait "$sender"
 sender=
@@ -143,4 +181,7 @@ receiver=
 kill "$seed_pid"
 wait "$seed_pid"
 seed_pid=
-echo 'PASS  supervised private DHT, registration, delivery by key and shutdown without JavaScript'
+[[ $("${isolated[@]}" "$bin" bob init) == "$bob" ]]
+"${isolated[@]}" "$bin" bob search 'subject=Side+file' > matches
+grep -Fq "$file_id" matches
+echo 'PASS  native example, grants, revocation, search, private DHT, signed mail, verified file and restart without JavaScript'

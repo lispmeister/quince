@@ -23,7 +23,10 @@ Use `quince --help` for the full command list. See [peer grants, presence and in
 
 Use `configure FILE` or `configure -` (standard input) to save private
 settings. This example starts local clients with network delivery disabled.
-Send SIGINT or SIGTERM to stop the service before changing its settings.
+Use the [sample file](../config.example.json) for the same setup with an
+explicit loopback UDP bind. Send SIGINT or SIGTERM and wait for shutdown
+before changing settings. Use `quince` in place of `./quince` when the
+installed executable is on your PATH.
 
 ```sh
 ./quince ./alice init
@@ -38,6 +41,24 @@ HTTP, SMTP and POP3. Configure the mail client with host `127.0.0.1`,
 username `alice` and that token as its password. Use SMTP AUTH PLAIN or
 LOGIN and POP3 USER/PASS. Keep the plaintext client interfaces on loopback.
 See [agent commands and limits](../agent/README.md).
+
+### Back up and restore an account
+
+Stop the supervisor and any manual listeners, workers or clients writing
+to the account. Wait for them to exit. Copy the entire account directory
+to private encrypted storage, preserving file modes. This keeps `id` and
+`id_pub` together with `agent_token`, contact decisions, settings, inbox,
+queue, sent history, staged grants, file checkpoints and media. Treat the
+backup as a copy of the account's signing authority.
+
+Restore into a private directory on a trusted host. Keep account directories
+at 0700 and private regular files at 0600 under the service owner. Avoid
+symlinks and shared links. Verify both identity files exist **before**
+running `init` because a fresh empty directory creates a different key.
+Compare the printed public key with your saved value. Review restored
+permissions, queued recipients and grants before resuming `run`. Only one
+copy of a restored identity should be active. A stale backup may contain
+previously delivered jobs or revoked contacts.
 
 ### Deliver by public key
 
@@ -179,7 +200,10 @@ SMTP runs directly over an authenticated HyperDHT Noise IK and SecretStream conn
 |---|---|
 | `contacts`, `allow KEY`, `disallow KEY` | Read or change permitted public keys. Both parties must allow each other. |
 | `inbox`, `read ID`, `remove ID` | List IDs, write exact MIME, or delete one stored message. |
-| `enqueue KEY SUBJECT BODY [FILE ...]` | Sign mail and persist it for later delivery. |
+| `search [QUERY]`, `reindex` | [Filter decoded mail](../agent/README.md#inbox-search) or rebuild its local index. |
+| `enqueue KEY_OR_ALIAS SUBJECT BODY [OPTIONS]` | Sign and queue mail. Use a path for MIME, `--inline NAME` for MIME from the media folder or `--file NAME` for a resumable snapshot. |
+| `stage KEY_OR_ALIAS NAME [NAME ...]` | Create a one-use, recipient-bound SMTP grant. |
+| `transfers [--all]`, `transfers resume ID`, `transfers cancel ID` | Inspect verified bytes, resume eligible work or discard a local snapshot or partial. |
 | `queue [--all]` | List pending IDs. Use `--all` for delivery details in JSON lines. |
 | `queue status ID`, `queue retry ID`, `queue cancel ID` | Inspect, retry with identical signed bytes or cancel an unsent job. |
 | `queue clear --confirm` | Cancel all queued jobs except those in flight. Inspect skipped IDs before trying again. |
@@ -219,6 +243,11 @@ node interop/app/verify.mjs ./quince
 node interop/app/discover.mjs ./quince
 node interop/app/service.mjs ./quince
 node interop/agent/verify.mjs ./quince
+python3 -I -B interop/agent/workflows.py ./quince
+node interop/delivery/files.mjs ./quince
+python3 -I -B interop/app/transfers.py ./quince
+python3 -I -B interop/app/peering.py ./quince
+python3 -I -B interop/app/directory.py ./quince
 ```
 
 On Linux with unprivileged user and network namespaces and nftables, build `nat_peer.main` and pass the peer binary and Quince binary to `interop/nat/run.sh`. See [the workflow](../.github/workflows/blood.yml) for the full verification sequence.

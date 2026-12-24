@@ -16,3 +16,9 @@ Update README, setup, CLI, configuration and guides, verify a clean user journey
 
 Exercise native installation, mail, peers, files, intro and failure handling following the guides.
 
+
+## Notes
+
+**2026-12-24T15:42:40Z**
+
+Made the native README the primary entry point. Preserved the original reference guide separately. Added a packaged offline config, backup and restore, private seed, mail and file recovery instructions. Expanded installed smoke checks for example config, grants, revocation, search, signed delivery, separate file receipt and restart.

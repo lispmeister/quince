@@ -74,6 +74,12 @@ precede publication. A receipt releases the sender's private snapshot.
 | `cancelled` | The local partial file or snapshot has been discarded. A new send requires fresh selection. |
 | `complete` | Open the published path on the receiver. A pending receipt can still be retried independently. |
 
+To check recovery, stop Bob's service while verified bytes are between
+zero and the total. Restart it with `quince ./bob run`. Leave Alice running
+and compare `transfers --all` against the checkpoint. A verified file can
+be opened before Alice sees the final receipt. Use `queue status MESSAGE_ID`
+on Alice to inspect the mail independently.
+
 Use the **transfer ID** in the following commands. Cancellation is final
 and local. It does not recall a delivered message or a published file.
 
@@ -95,7 +101,10 @@ account directory with a general-purpose web server.
 QFILE/1 uses 256 KiB chunks and BLAKE2b-256 digests. Up to 32 attachments
 can share a message. The out-of-band files can total up to 4 GiB. Only
 the signed manifest and MIME content count toward the 10 MiB mail limit.
-Allow room for a private copy on each side. The account budget is 16 GiB
+The data stream uses 16 KiB records. A six-second idle timer advances
+with the transfer, within each bounded connection. A link too slow to
+finish even one 256 KiB chunk within the session budget cannot progress.
+Retry on a faster route. Allow room for a private copy on each side. The account budget is 16 GiB
 and 4,096 reserved or retained files. Move received files out of the media
 folder to reclaim space. Moving a file also removes its HTTP availability.
 

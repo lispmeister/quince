@@ -41,6 +41,7 @@ for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
   cp "$tools/$name" "$tree/licenses/blood/"
 done
 cp release/USAGE.md "$tree/README.md"
+cp config.example.json "$tree/"
 mkdir "$tree/docs"
 cp docs/native-files.md docs/native-peers.md "$tree/docs/"
 

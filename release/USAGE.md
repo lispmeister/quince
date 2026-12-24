@@ -1,14 +1,30 @@
 # Quince native build
 
-This experimental build contains one native executable in `bin/quince`. It runs without a JavaScript runtime. Keep the included licenses and notices with any copy you distribute. See [the CLI guide](app/README.md), [storage details](storage/README.md) [agent interface](agent/README.md) and [file transfer guide](docs/native-files.md).
+The executable in `bin/quince` runs without a JavaScript runtime. Keep the included licenses and notices with any copy you distribute. The archive is experimental. Use disposable accounts and test data pending an independent security review. Mail and keys are stored locally in plaintext.
 
-Use a disposable private directory. The account contains plaintext mail and keys, and the cryptography has no independent production security review. Do not point the native program at an existing JavaScript account.
+## First account
+
+From the extracted `quince` directory, verify the files, create a fresh account and save the [local example](config.example.json).
 
 ```sh
-./bin/quince ./test-account init
-./bin/quince ./test-account inbox
+shasum -a 256 -c SHA256SUMS
+export PATH="$PWD/bin:$PATH"
+quince --help
+quince ./alice init
+quince ./alice configure config.example.json
+quince ./alice run
 ```
 
-For a private network, follow [the bootstrap example](app/README.md#host-a-private-bootstrap-node). Use `./bin/quince` for the commands in the guide.
+The example starts local SMTP, POP3 and HTTP on IPv4 loopback with username `alice`. Read `quince ./alice token` in a private terminal for the password or HTTP bearer credential. Never expose these plaintext ports. The default configuration leaves network delivery off.
 
-The archive includes `MANIFEST.txt` with the platform, Quince and dependency revisions, compiler and standard library hashes, and the binary checksum. From the extracted `quince` directory, run `shasum -a 256 -c SHA256SUMS` to check the contents.
+## Exchange mail and files
+
+Stop `run` before changing settings. Follow the [private bootstrap example](app/README.md#host-a-private-bootstrap-node) to start two accounts and a private seed on loopback. Replace `./quince` in the source guide with `quince` from the PATH above. Wait for registration before testing delivery. Inspect `queue --all` for blocked jobs and `transfers --all` for verified bytes and receipt status.
+
+- [Account configuration, routes and identity backup](app/README.md)
+- [Grants, introductions, presence and optional directory](docs/native-peers.md)
+- [Selecting, resuming and verifying files](docs/native-files.md)
+- [SMTP, POP3, HTTP, typed replies, search and events](agent/README.md)
+- [Mail formats](mail/README.md) and [private storage](storage/README.md)
+
+`MANIFEST.txt` records the platform, Quince and dependency revisions, compiler and standard library hashes, and executable checksum. Verify the archive's origin independently. Preserve the account directory and use a separate native account from any legacy JavaScript installation.

@@ -1,5 +1,7 @@
 # Quince Blood rewrite — implementation handover
 
+> **Historical baseline for Plan 001.** [Plan 002](QUINCE-BLOOD-PLAN-002.md) adds resumable attachments, typed mail, search, contact management and introductions. Use the [current guide](README.md) for the native application.
+
 **24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
 Build the [native application](app/README.md), [run two accounts with a private bootstrap node](app/README.md#host-a-private-bootstrap-node) or [install a tested archive](release/README.md). The executable supplies the account service, private discovery node and relay. JavaScript and C peers are retained for development and interoperability checks.
