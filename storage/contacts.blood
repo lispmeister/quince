@@ -7,20 +7,24 @@ priv fn marker(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } {
 }
 
 pub fn contacts(root: str) -> Option<Vec<str>> needs { std.os.Libc } {
-    let .Ok(base) = try locked(root) else { return .None }
+    try load_contacts(root)
+}
+
+pub fn load_contacts(root: str) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let base = locked(root)?
     defer std.os.DirFd.close_quiet(move base)
-    let .Ok(dir) = try folder(base, "contacts") else { return .None }
+    let dir = folder(base, "contacts")?
     defer std.os.DirFd.close_quiet(move dir)
-    let .Ok(entries) = try dir.list_dir() else { return .None }
+    let .Ok(entries) = try dir.list_dir() else { fail std.os.Errno { code: std.os.EIO } }
     let keys: Vec<str> = []
     for entry in entries {
         if entry.name.starts_with(".tmp-") { continue }
-        let .Some(key) = canonical_key(entry.name) else { return .None }
-        if key != entry.name || !marker(dir, key) { return .None }
+        let .Some(key) = canonical_key(entry.name) else { fail std.os.Errno { code: std.os.EIO } }
+        if key != entry.name || !marker(dir, key) { fail std.os.Errno { code: std.os.EIO } }
         keys.push(move key)
     }
     keys.sort()
-    .Some(move keys)
+    move keys
 }
 
 pub fn allowed(root: str, key: str) -> bool needs { std.os.Libc } {

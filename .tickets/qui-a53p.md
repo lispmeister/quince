@@ -69,3 +69,7 @@ The links below lead to reproduction details, implementation lines and suggested
 Linux x86-64, Blood 0.0.22. The coordinating run passed 248/248 tests on the VM and 248/248 on the native engine, check, lint, release compilation, service, CLI, local agent, encrypted delivery and installer smoke checks. The reviewers also exercised 109 storage checks, 73 compact-encoding comparisons, 799 utility fixtures and selected crypto, Noise, DHT, UDX and relay cases. Additional in-memory UDX tests reproduced findings 16 and 18 on both engines. Negative observations came from targeted tests outside the normal green suites. Reproduction fixtures were temporary.
 
 Tests used synthetic mail and disposable accounts. No public DHT, production keys, macOS rerun or actual power interruption was involved. Cryptographic coverage was limited to implementation behavior and interoperability. Independent security review is still outstanding. No implementation or submodule changes were made.
+
+**2026-12-24T13:12:22Z**
+
+Resolved findings 01 through 20 in order in qui-5mr4, qui-a48z, qui-fh34, qui-swgu, qui-ow0t, qui-kakn, qui-y6rt, qui-yxgi, qui-x623, qui-ulkh, qui-ui35, qui-ram5, qui-66yk, qui-zhbz, qui-943d, qui-monf, qui-i8c0, qui-poix, qui-tl9a, qui-7cte. Follow-up qui-38wa covers late persistent relay arrivals. See the dated resolutions in BUGS-FOUND-DURING-PORTING.log and the individual tickets for test evidence.

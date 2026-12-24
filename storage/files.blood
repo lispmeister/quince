@@ -36,6 +36,10 @@ priv fn folder(parent: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.L
 // Hold one exclusive directory lock for the entire read-modify-write operation.
 // Open every component relative to a pinned directory without following links.
 priv fn locked(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    locked_for(root, 100)?
+}
+
+priv fn locked_for(root: str, attempts: u64) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
     if root.is_empty() || root.contains("\0") { fail std.os.Errno { code: std.os.EINVAL } }
     let dir = std.os.DirFd.open_dir_nofollow(if root.starts_with("/") { "/" } else { "." })?
     errdefer std.os.DirFd.close_quiet(move dir)
@@ -49,7 +53,7 @@ priv fn locked(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.E
     if !private_mode(dir.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
     // Bound contention in the SMTP and agent paths. Polling a negative
     // descriptor sleeps for the timeout without watching any actual fd.
-    for _ in 0..100 {
+    for _ in 0..attempts {
         let lock = try std.os.Libc.flock(dir.raw_fd(), std.os.flock_flags(.ExclusiveNonBlocking))
         match lock {
             .Ok(_) => return move dir,
@@ -62,29 +66,69 @@ priv fn locked(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.E
     fail std.os.Errno { code: std.os.EAGAIN }
 }
 
+// A no-clobber publish can be interrupted between link and unlink. Repair
+// only our private two-name state, while holding the account lock. Never
+// follow links or accept additional links outside the pinned directory.
+priv fn checked_file(dir: std.os.DirFd, name: str, st: std.sys.CStat) -> bool needs { std.os.Libc } {
+    if private_mode(st, false) { return true }
+    if name.starts_with(".tmp-") || std.sys.stat_nlink(st) != 2 ||
+        std.sys.stat_mode(st).to_u32() != (0x8000 | FILE_MODE) ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) { return false }
+    // list_dir may have advanced the original descriptor during an inbox
+    // or queue scan. A fresh open has an independent directory cursor.
+    let .Ok(scan) = try dir.open_dir_at_nofollow(".") else { return false }
+    defer std.os.DirFd.close_quiet(move scan)
+    let .Ok(entries) = try scan.list_dir() else { return false }
+    for entry in entries {
+        let temp = entry.name
+        if temp.len() != 37 || !temp.starts_with(".tmp-") { continue }
+        let nonce: [u8; 16] = [0; 16]
+        if !get_hex(temp[5..], mut nonce) || std.enc.hex_str(nonce) != temp[5..] { continue }
+        let .Ok(other) = try dir.fstatat(temp, std.os.AT_SYMLINK_NOFOLLOW) else { continue }
+        if std.sys.stat_dev(st) != std.sys.stat_dev(other) || std.sys.stat_ino(st) != std.sys.stat_ino(other) {
+            continue
+        }
+        if (try dir.unlink_at(temp, 0)).is_err() || (try dir.sync()).is_err() { return false }
+        let .Ok(final) = try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+        return private_mode(final, false) && std.sys.stat_dev(st) == std.sys.stat_dev(final) &&
+            std.sys.stat_ino(st) == std.sys.stat_ino(final)
+    }
+    false
+}
+
 priv fn exists(dir: std.os.DirFd, name: str) -> Option<bool> needs { std.os.Libc } {
     let stat = try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)
     match stat {
-        .Ok(st) => if private_mode(st, false) { .Some(true) } else { .None },
+        .Ok(st) => if checked_file(dir, name, st) { .Some(true) } else { .None },
         .Err(err) => if err.code == std.os.ENOENT { .Some(false) } else { .None }
     }
 }
 
 priv fn load(dir: std.os.DirFd, name: str, limit: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    read_record(dir, name, limit, .None)?
+}
+
+priv fn read_record(dir: std.os.DirFd, name: str, limit: u64, prefix: Option<u64>) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno }
+{
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
     let fd = dir.open_at_bytes(name, flags, 0)?
     defer std.os.close_quiet(move fd)
     let st = fd.fstat()?
-    if !private_mode(st, false) { fail std.os.Errno { code: std.os.EPERM } }
+    if !checked_file(dir, name, st) { fail std.os.Errno { code: std.os.EPERM } }
     let size = std.sys.stat_size(st)
     if size < 0 || size.to_u64() > limit { fail std.os.Errno { code: std.os.EFBIG } }
-    let data = std.bytes.Bytes.with_capacity(size.to_u64() + 1)
+    let count = prefix.unwrap_or(size.to_u64())
+    // Both inbox and queue prefixes must be followed by a message.
+    if prefix.is_some() && count >= size.to_u64() { fail std.os.Errno { code: std.os.EIO } }
+    let capacity = if prefix.is_some() { count } else { count + 1 }
+    let data = std.bytes.Bytes.with_capacity(capacity)
     errdefer data.zeroize()
-    while data.len() <= size.to_u64() {
-        let n = size.to_u64() + 1 - data.len()
+    while data.len() < capacity {
+        let n = capacity - data.len()
         if data.read_from_fd_upto(fd, n)? == 0 { break }
     }
-    if data.len() != size.to_u64() { fail std.os.Errno { code: std.os.EIO } }
+    if data.len() != count { fail std.os.Errno { code: std.os.EIO } }
     move data
 }
 

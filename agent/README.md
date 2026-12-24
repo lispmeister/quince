@@ -80,10 +80,15 @@ stable message numbers within that session. STAT, LIST, UIDL, RETR, DELE,
 RSET, NOOP, CAPA and QUIT are available. DELE marks a message for removal
 at QUIT. RSET cancels these marks. Disconnecting before QUIT discards them.
 The HTTP and CLI interfaces can independently delete a listed message.
+If another delivery reuses its ID, an older POP3 session cannot retrieve
+or delete that replacement. Sizes include the final CRLF and exclude
+the extra dot used for transport. For previously signed mail that lacks
+a final CRLF, POP3 must add it. Use the raw HTTP endpoint or `quince ROOT
+read ID` to verify those original bytes.
 
 ## Verification
 
-Run the following from the workspace with the locked Node dependencies installed.
+Run the following from the workspace with the locked Node dependencies and Python 3 installed. The client test uses Python's standard `poplib`.
 
 ```sh
 blood test quince_agent --engine vm

@@ -36,8 +36,8 @@ pub fn resolve(root: str, text: str) -> Option<str> needs { std.os.Libc } {
     canonical_key(id)
 }
 
-/// Do not let two supervisors deliver the same jobs. The kernel releases
-/// this independent lock even when the parent crashes.
+/// Workers inherit this lock from the supervisor. The kernel releases it
+/// after the last holder exits, including after a supervisor crash.
 pub fn service_lock(root: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
     account_lock(root, "service.lock", .ExclusiveNonBlocking)?
 }

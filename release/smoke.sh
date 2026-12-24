@@ -86,9 +86,16 @@ wait "$receiver"
 receiver=
 id=$("${isolated[@]}" "$bin" bob inbox)
 [[ $id =~ ^[0-9a-f]{32}$ && $sent == "sent $id" ]]
-[[ -z $("${isolated[@]}" "$bin" alice queue) ]]
-mime=$("${isolated[@]}" "$bin" bob read "$id")
-[[ $mime == *"X-Quince-Signature: "* && $mime == *"Local test" ]]
+remaining=$("${isolated[@]}" "$bin" alice queue)
+[[ -z $remaining ]]
+verify_delivery() {
+  local id=$1 body=$2
+  "${isolated[@]}" "$bin" bob read "$id" > message.eml
+  grep -q '^X-Quince-Signature: ' message.eml
+  printf '%s\r\n' "$body" > expected-body
+  tail -c "$((${#body} + 2))" message.eml | cmp expected-body -
+}
+verify_delivery "$id" 'Local test'
 echo "PASS  verified archive, installed without JS, rejected corruption and delivered signed loopback mail"
 
 # No JS rendezvous or external daemon. Check that the installed program
@@ -125,9 +132,9 @@ queued=$("${isolated[@]}" "$bin" alice enqueue "$bob" "Native seed" "By key")
 id=${queued#queued }
 [[ $id =~ ^[0-9a-f]{32}$ ]]
 await_output "$sender" alice.log "sent $id"
-[[ -z $("${isolated[@]}" "$bin" alice queue) ]]
-mime=$("${isolated[@]}" "$bin" bob read "$id")
-[[ $mime == *"X-Quince-Signature: "* && $mime == *"By key" ]]
+remaining=$("${isolated[@]}" "$bin" alice queue)
+[[ -z $remaining ]]
+verify_delivery "$id" 'By key'
 kill "$sender" "$receiver"
 wait "$sender"
 sender=

@@ -86,11 +86,12 @@ jobs:
 
       - name: Build native Quince and verify signed mail, queue and agent access
         run: |
-          blood build quince.main --release -o "$RUNNER_TEMP/quince"
+          release/build.sh "$RUNNER_TEMP/quince"
           node interop/app/verify.mjs "$RUNNER_TEMP/quince"
           node interop/app/discover.mjs "$RUNNER_TEMP/quince"
           node interop/app/service.mjs "$RUNNER_TEMP/quince"
           node interop/agent/verify.mjs "$RUNNER_TEMP/quince"
+          node interop/delivery/peer.mjs "$RUNNER_TEMP/quince"
           interop/mail/run.sh
 
       - name: Verify Noise IK and encrypted stream interoperability
@@ -117,6 +118,14 @@ jobs:
 
       - name: Package native Quince and verify installation without JavaScript
         run: |
+          cp "$RUNNER_TEMP/quince" "$RUNNER_TEMP/stale"
+          cp "$RUNNER_TEMP/quince.build" "$RUNNER_TEMP/stale.build"
+          printf 'changed' >> "$RUNNER_TEMP/stale"
+          if release/package.sh "$RUNNER_TEMP/stale" "$RUNNER_TEMP/rejected" 2>"$RUNNER_TEMP/package-error"; then
+            echo 'Packager accepted an executable that differs from the tested build'
+            exit 1
+          fi
+          grep -q 'differ from the build receipt' "$RUNNER_TEMP/package-error"
           release/package.sh "$RUNNER_TEMP/quince" "$RUNNER_TEMP/native-artifacts" "${{ matrix.platform }}"
           release/smoke.sh "$RUNNER_TEMP/native-artifacts/quince-${{ matrix.platform }}.tar.gz"
 

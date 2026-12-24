@@ -375,3 +375,115 @@ failed during identity initialization. All five passed with the canonical
 path to that same directory. The store intentionally refuses symlink
 components. Resolve the test directory in fixture setup as the hosted
 workflow does, retaining the production path checks.
+
+2026-12-24 | qui-5mr4 | qui-a53p 01 | storage/queue.blood, app/rendezvous.blood | fixed
+Read 80-byte prefixes under short locks and load only the selected MIME. The
+526 MiB Linux queue listed in about 4 ms with 14 MiB peak RSS and a successful
+concurrent contacts read. The service test covers a 96 MiB address space for
+listing, a 1.25 s account lock and delivery beside 40 deferred jobs.
+
+2026-12-24 | qui-a48z | qui-a53p 02 | app/supervisor.blood | fixed
+Worker-held service and delivery locks outlive the parent. After SIGKILL
+during an outbound mapping sample, immediate restart, reconfiguration and
+manual flush fail until the old workers finish. Restart then succeeds with one
+stored copy and an empty queue.
+
+2026-12-24 | qui-fh34 | qui-a53p 03 | delivery/delivery.blood | fixed
+A positive DATA reply commits delivery. Bounded QUIT cleanup and a short
+receiver drain handle missing 221 and a lost final ACK. The proxy observes the
+repeated FIN and a second ACK. Missing DATA receipts still leave mail queued.
+
+2026-12-24 | qui-swgu | qui-a53p 04 | storage/inbox.blood, agent/pop3.blood | fixed
+Bind retrieval and deletion to a per-publication generation under the storage
+lock. Two stale sessions cannot read or delete an identical replacement after
+HTTP deletion. Legacy records remain readable.
+
+2026-12-24 | qui-ow0t | qui-a53p 05 | delivery/delivery.blood | fixed
+Filter empty encrypted records during backpressure and close. A JS peer
+receives the complete 1 MiB attachment with a keepalive. A premature nonempty
+response leaves the job queued.
+
+2026-12-24 | qui-kakn | qui-a53p 06 | hyperdht 99dd301, libudx f36c772 | fixed
+Replay a direct reply only for the exact request and endpoint during a
+one-second handoff, at most twice. Lost replies recover while changed requests
+and alternate senders receive no replay.
+
+2026-12-24 | qui-y6rt | qui-a53p 07 | hyperdht a10cc58 | fixed
+An empty successful routing reply permits the next verified registration.
+Isolated two-seed tests confirm failover and preserve terminal authenticated
+denial.
+
+2026-12-24 | qui-yxgi | qui-a53p 08 | blind-relay 45d1a54 | fixed
+Poll both listeners and the waiting control. EOF on either port releases the
+pair. The previous binary confirmed abandoned requests when a partner joined
+80 ms later. The new mixed fixture observes zero confirmations in that case.
+
+2026-12-24 | qui-x623 | qui-a53p 09 | mail/mime.blood, agent/pop3.blood | fixed
+Sign locally generated MIME including final CRLF. Count exact unstuffed POP3
+bytes. New text and multipart retrieval verifies against the JS reference.
+Legacy unterminated signatures remain verifiable through raw HTTP and CLI
+reads.
+
+2026-12-24 | qui-ulkh | qui-a53p 10 | mail/mime.blood | fixed
+Encode generated text parts with overlong lines as 76-column base64. Python
+poplib retrieves long plain and multipart mail and the decoded text matches.
+
+2026-12-24 | qui-ui35 | qui-a53p 11 | storage/files.blood | fixed
+Under lock, repair a second link only for an exact private temporary name and
+the same inode. Simulated interrupted inbox and queue publication recover.
+Foreign hard links remain rejected. The initial repair scan shared an
+exhausted directory cursor, so it now opens a fresh descriptor.
+
+2026-12-24 | qui-ram5 | qui-a53p 12 | app/supervisor.blood | fixed
+Isolate worker process groups and signal shutdown through the existing
+liveness pipes. Sending SIGINT to the entire foreground service group exits
+cleanly and the seed no longer lists its registration.
+
+2026-12-24 | qui-66yk | qui-a53p 13 | app/settings.blood | fixed
+Check decoded field names before map decoding. Duplicate aliases including
+JSON escapes and unknown or repeated relay and bootstrap fields fail without
+altering the previous configuration.
+
+2026-12-24 | qui-zhbz | qui-a53p 14 | agent/routes.blood | fixed
+Unfold a continued Subject for the HTTP summary while preserving raw signed
+MIME. The agent integration test compares both views.
+
+2026-12-24 | qui-943d | qui-a53p 15 | release/build.sh, release/manifest.sh, release/package.sh | fixed
+Bind source, dependency pins, compiler and platform to the executable at build
+time. Packaging rejects a missing receipt, a substituted binary and stale
+inputs. Repeat packaging of identical inputs matches.
+
+2026-12-24 | qui-monf | qui-a53p 16 | libudx 458353f | fixed
+Account for retransmission attempts per outstanding packet. The 22-packet
+reordering regression passes on both engines and the abandoned-peer timeout
+still fires.
+
+2026-12-24 | qui-i8c0 | qui-a53p 17 | blind-relay 45d1a54 | fixed
+Drain controls for up to 200 ms after both FINs are acknowledged. The mixed
+fixture passes with the last data ACK delayed by 25 ms and also bounds waiting
+when the client reset is lost.
+
+2026-12-24 | qui-poix | qui-a53p 18 | libudx 40d97ee | fixed
+Rebuild a queued state ACK after peer ID migration. A full 64-stream batch now
+sends the ACK with the new ID on VM and native.
+
+2026-12-24 | qui-tl9a | qui-a53p 19 | release/smoke.sh | fixed
+Check queue command success before testing for an empty result. Corrupt queue
+entries cause failure in both the direct and supervised phases. Valid archives
+pass both.
+
+2026-12-24 | qui-7cte | qui-a53p 20 | interop/app, interop/agent, interop/delivery, interop/store, interop/nat | fixed
+Resolve the temporary base directory for test accounts. Symlinked TMPDIR runs
+succeed while production path checks still refuse symlinks.
+
+2026-12-24 | qui-38wa | follow-up to 08 | app/network.blood, blind-relay 45d1a54 | fixed
+An idle persistent relay formerly charged wait time against the active pair.
+With a 500 ms listener deadline and the second client joining 750 ms after the
+first, the old relay timed out. A fresh finite session budget on first accept
+allows delivery. The one-shot control still honors its original deadline.
+
+2026-12-24 | qui-x623 | interop/app/verify.mjs, discover.mjs, release/smoke.sh | fixed during integration
+The app test helpers trimmed the new signed CRLF from CLI output and the
+release assertions expected an unterminated body. Both direct and relay
+verification failed after canonicalization. Preserve every byte returned
+by read and compare the final CRLF in both phases of the installer test.

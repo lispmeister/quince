@@ -51,3 +51,4 @@ my-claude-rules.md
 
 # Local native Quince executable
 /quince
+/quince.build

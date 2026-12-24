@@ -170,7 +170,9 @@ priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
                 { _ => true }, { public => authorized(contacts, public) })?
         } else {
             // A new pair always has fresh control streams and pairing state.
-            let result: Option<blind_relay.Stats> = try blind_relay.serve_live(move a, move b, seed, deadline,
+            let session_ns: u64 = if persistent { 2 * IO_NS } else { 0 }
+            let result: Option<blind_relay.Stats> = try blind_relay.serve_live_with_timeout(
+                move a, move b, seed, deadline, session_ns,
                 { _ => true }, { public => authorized(contacts, public) })
             let .Some(active) = result else {
                 if !persistent { return 1 }

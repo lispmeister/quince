@@ -81,11 +81,25 @@ test('native multipart text and binary attachment round-trip through the JS sign
   const boundary = /multipart\/mixed; boundary="([^"]+)"/.exec(mime)[1]
   const parts = mime.split('--' + boundary)
   assert.equal(parts.length, 4)
+  assert.equal(parts[3], '--\r\n')
   assert(parts[1].endsWith('\r\n\r\nfirst\r\n.\r\nlast\r\n'))
   assert(parts[2].includes('Content-Disposition: attachment; filename="test.bin"'))
   const encoded = parts[2].split('\r\n\r\n')[1].trim()
   assert(encoded.split('\r\n').every(line => line.length <= 76))
   assert.deepEqual(Buffer.from(encoded, 'base64'), Buffer.from(Array.from({ length: 256 }, (_, i) => i)))
+  assert.equal(run('receive', smtp(mime)), mime)
+})
+
+test('long multipart text preserves Unicode and the exact signed transfer encoding', () => {
+  const text = 'é'.repeat(500) + '\n.\nafter'
+  const mime = run('compose', text)
+  assert(valid(mime))
+  const boundary = /multipart\/mixed; boundary="([^"]+)"/.exec(mime)[1]
+  const part = mime.split('--' + boundary)[1]
+  assert(part.includes('Content-Transfer-Encoding: base64'))
+  const encoded = part.split('\r\n\r\n')[1].trim()
+  assert(encoded.split('\r\n').every(line => line.length <= 76))
+  assert.equal(Buffer.from(encoded, 'base64').toString(), text.replaceAll('\n', '\r\n'))
   assert.equal(run('receive', smtp(mime)), mime)
 })
 

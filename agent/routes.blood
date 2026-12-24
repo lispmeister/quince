@@ -14,7 +14,9 @@ priv struct Summary {
 priv fn summary(id: str, move raw: str, include_body: bool) -> Summary {
     let result = Summary { id: id.clone() }
     let end = raw.find("\r\n\r\n") ?? 0
-    for line in raw[..end].clone().split("\r\n") {
+    // Unfold presentation headers without altering the signed message.
+    let unfolded = raw[..end].clone().replace("\r\n ", " ").replace("\r\n\t", "\t")
+    for line in unfolded.split("\r\n") {
         let .Ok(colon) = try line.find(":") else { continue }
         let name = std.text.ascii_lower_str(line[..colon].clone())
         let value = line[colon + 1..].trim()
@@ -141,14 +143,6 @@ priv fn send(
     json(mut state, 202, "{\"queued\":true,\"sent\":false,\"id\":\"$id\",\"messageId\":\"<$id@quincemail.com>\"}")
 }
 
-@derive(std.Json)
-priv struct Pending {
-    id: str
-    to: str
-    attempts: u64
-    next_ms: u64
-}
-
 priv fn route(
     mut state: Session, root: str, req: Request, body: str, mut events: Events
 ) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
@@ -167,10 +161,9 @@ priv fn route(
     } else if req.method == "POST" && req.path == "/api/send" {
         send(mut state, root, body, mut events)
     } else if req.method == "GET" && req.path == "/api/queue" {
-        let .Some(pending) = quince_store.due(root, std.u64.MAX) else { problem(mut state, 500, "queue unavailable"); return }
-        let entries: Vec<Pending> = []
-        for item in pending {
-            entries.push(Pending { id: item.id.clone(), to: item.to.clone(), attempts: item.attempts, next_ms: item.next_ms })
+        let .Ok(entries) = try quince_store.scheduled(root, std.u64.MAX) else {
+            problem(mut state, 500, "queue unavailable")
+            return
         }
         json(mut state, 200, "{\"messages\":${std.json.encode(entries)}}")
     } else {

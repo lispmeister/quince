@@ -2,6 +2,7 @@ namespace quince_agent
 
 priv struct Slot {
     id: str
+    generation: str
     size: u64
     deleted: bool = false
 }
@@ -12,7 +13,13 @@ priv struct Maildrop {
     slots: Vec<Slot> = []
 }
 
-// Snapshot numbers and sizes at login. Never retain all message bodies in RAM.
+// POP3 counts unstuffed bytes, including the final CRLF. Older signed
+// messages may need that CRLF for framing. Keep their stored bytes intact.
+priv fn pop_size(raw: str) -> u64 {
+    if raw.ends_with("\r\n") { raw.len() } else { raw.len() + 2 }
+}
+
+// Snapshot numbers, generations and sizes without retaining message bodies.
 priv fn login(
     root: str, mut pop: Maildrop, password: str, token: str
 ) -> bool needs { std.os.Libc } {
@@ -22,8 +29,8 @@ priv fn login(
     let .Some(ids) = quince_store.inbox(root) else { return false }
     let slots: Vec<Slot> = []
     for id in ids {
-        let .Some(raw) = quince_store.read(root, id) else { return false }
-        slots.push(Slot { id: id.clone(), size: raw.len() })
+        let .Some(entry) = quince_store.read_entry(root, id, .None) else { return false }
+        slots.push(Slot { id: id.clone(), generation: move entry.generation, size: pop_size(entry.mime) })
     }
     pop.slots = move slots
     pop.authenticated = true
@@ -78,12 +85,13 @@ priv fn pop_message(
         "UIDL" => out.push_str("+OK $n ${pop.slots[i].id}\r\n"),
         "LIST" => out.push_str("+OK $n ${pop.slots[i].size}\r\n"),
         _ => {
-            let .Some(raw) = quince_store.read(root, pop.slots[i].id) else {
+            let slot = pop.slots[i]
+            let .Some(entry) = quince_store.read_entry(root, slot.id, .Some(slot.generation.clone())) else {
                 out.push_str("-ERR message unavailable\r\n")
                 return
             }
-            out.push_str("+OK ${raw.len()} octets\r\n")
-            pop_body(raw, mut out)
+            out.push_str("+OK ${slot.size} octets\r\n")
+            pop_body(entry.mime, mut out)
         }
     }
 }
@@ -96,7 +104,7 @@ priv fn pop_line(
     let arg = if split < line.len() { line[split + 1..].trim() } else { "" }
     if cmd == "QUIT" {
         for slot in pop.slots {
-            if slot.deleted && !quince_store.remove(root, slot.id) {
+            if slot.deleted && !quince_store.remove_entry(root, slot.id, .Some(slot.generation.clone())) {
                 out.push_str("-ERR deletion failed\r\n")
                 return true
             }

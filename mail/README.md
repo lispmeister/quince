@@ -14,6 +14,8 @@ The [local agent](../agent/README.md) authenticates SMTP users separately from t
 
 Submission builds fresh From, To, Message-ID and signature headers. It retains Subject, Date, In-Reply-To, References, MIME-Version, Content-Type, Content-Disposition, Content-ID, Content-Language, Content-Description and Content-Transfer-Encoding with their continuations. Duplicate retained headers, invalid field names, malformed folds, bare CR or LF and embedded NUL are rejected. The UTF-8 MIME body remains byte-for-byte intact after SMTP dot unstuffing, including encoded binary attachments and nested multipart boundaries. Quince does not extract files to disk from untrusted MIME. Generated binary parts use standard base64 wrapped to 76 columns. Non-ASCII filenames use the UTF-8 extended parameter form.
 
+Locally composed MIME ends with CRLF before signing so POP3 retrieval preserves the signed bytes. When any generated text line exceeds 998 octets, the composer encodes that text part as base64 with 76-column lines. The same rule applies to the text part of multipart mail.
+
 ## Receiving
 
 1. Call `Server.new(local_key, remote_key, allowed, mut out)` and send its greeting or refusal.

@@ -63,7 +63,7 @@ blood --version
 gh auth status --hostname github.com
 ```
 
-Use disposable test keys and private data directories. All integration tests use local peers with explicit endpoints. The NAT lab needs a Linux kernel with unprivileged user and network namespaces and nftables.
+Use disposable test keys and private data directories. All integration tests use local peers with explicit endpoints. The POP3 client test uses Python 3 and its standard library. The NAT lab needs a Linux kernel with unprivileged user and network namespaces and nftables.
 
 Select an available ticket with `tk ready`, inspect it with `tk show <id>` and run `tk start <id>`. Use separate checkouts for parallel workers. Keep family changes in their assigned modules and tests. The integration owner merges the commits on `blood-port` and updates the Quince pin after testing.
 
@@ -83,21 +83,22 @@ interop/udx/run.sh
 interop/dht/run.sh
 interop/relay/run.sh
 interop/mail/run.sh
-blood build quince.main --release -o /tmp/quince
-node interop/app/verify.mjs /tmp/quince
-node interop/app/discover.mjs /tmp/quince
-node interop/app/service.mjs /tmp/quince
-node interop/agent/verify.mjs /tmp/quince
 out=$(mktemp -d)
-release/package.sh /tmp/quince "$out"
+release/build.sh "$out/quince"
+node interop/app/verify.mjs "$out/quince"
+node interop/app/discover.mjs "$out/quince"
+node interop/app/service.mjs "$out/quince"
+node interop/delivery/peer.mjs "$out/quince"
+node interop/agent/verify.mjs "$out/quince"
+release/package.sh "$out/quince" "$out"
 release/smoke.sh "$out"/quince-*.tar.gz
 ```
 
 On a Linux host with the required namespace support, run the signed mail test across both gateways.
 
 ```sh
-blood build nat_peer.main -o /tmp/nat-peer
-interop/nat/run.sh /tmp/nat-peer /tmp/quince
+blood build nat_peer.main -o "$out/nat-peer"
+interop/nat/run.sh "$out/nat-peer" "$out/quince"
 ```
 
 ### Integrated application and networking

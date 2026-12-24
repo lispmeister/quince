@@ -9,6 +9,14 @@ pub struct Queued {
     pub next_ms: u64
 }
 
+@derive(std.Json)
+pub struct Pending {
+    pub id: str
+    pub to: str
+    pub attempts: u64
+    pub next_ms: u64
+}
+
 // The outgoing record is a 64-hex recipient, two little-endian u64 fields,
 // then the unmodified MIME. This keeps metadata and content atomic.
 priv fn save_job(dir: std.os.DirFd, id: str, to: str, mime: str, attempts: u64, next_ms: u64, replace: bool)
@@ -51,17 +59,75 @@ pub fn enqueue(root: str, to: str, mime: str, now_ms: u64) -> bool needs { std.o
     save_job(dir, id, key, mime, 0, now_ms, false)
 }
 
-/// Pass std.u64.MAX to list all pending jobs, including future retries.
-pub fn due(root: str, now_ms: u64) -> Option<Vec<Queued>> needs { std.os.Libc } {
-    let .Ok(base) = try locked(root) else { return .None }
+priv fn queue_names(root: str) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    let dir = folder(base, "queue")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { fail std.os.Errno { code: std.os.EIO } }
+    move names
+}
+
+/// Read only fixed-size queue metadata. Limit each account lock to one
+/// directory snapshot or a batch of prefixes. Another worker may archive
+/// a different destination between batches. Pass u64.MAX for all entries.
+pub fn scheduled(root: str, now_ms: u64) -> Vec<Pending> needs { std.os.Libc } fails { std.os.Errno } {
+    let names = queue_names(root)?
+    let jobs = Vec.new<Pending>()
+    let at: u64 = 0
+    while at < names.len() {
+        let base = locked(root)?
+        defer std.os.DirFd.close_quiet(move base)
+        let dir = folder(base, "queue")?
+        defer std.os.DirFd.close_quiet(move dir)
+        let end = std.num.min(names.len(), at + 32)
+        for i in at..end {
+            let id = names[i]
+            let head = read_record(dir, "$id.msg", 80 + quince_mail.MAX_MAIL_BYTES, .Some(80)) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.ENOENT { continue }
+                    fail std.os.Errno { code }
+                }
+            }
+            let .Ok(to) = try head.to_str_range(0, 64) else { fail std.os.Errno { code: std.os.EIO } }
+            if canonical_key(to) != .Some(to.clone()) { fail std.os.Errno { code: std.os.EIO } }
+            let next_ms = std.bytes.load_u64_le(head, 72)
+            if next_ms <= now_ms {
+                jobs.push(Pending { id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64), next_ms })
+            }
+        }
+        at = end
+    }
+    move jobs
+}
+
+// After selecting a job, allow up to about two seconds of contention,
+// especially when archiving a message that already has a remote receipt.
+priv fn delivery_base(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    locked_for(root, 1000)?
+}
+
+/// Fetch and validate one body immediately before sending. Never deliver
+/// to a destination other than the one the caller authorized.
+pub fn queued(root: str, expected: Pending) -> Option<Queued> needs { std.os.Libc } {
+    if !valid_id(expected.id) { return .None }
+    let .Ok(base) = try delivery_base(root) else { return .None }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "queue") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(names) = ids(dir) else { return .None }
+    let .Some(job) = load_job(dir, expected.id) else { return .None }
+    if job.to != expected.to || job.attempts != expected.attempts || job.next_ms != expected.next_ms { return .None }
+    .Some(move job)
+}
+
+/// Compatibility helper for callers that explicitly request all MIME
+/// bodies. Workers and mailbox listings use scheduled and queued instead.
+pub fn due(root: str, now_ms: u64) -> Option<Vec<Queued>> needs { std.os.Libc } {
+    let .Ok(entries) = try scheduled(root, now_ms) else { return .None }
     let jobs = Vec.new<Queued>()
-    for id in names {
-        let .Some(job) = load_job(dir, id) else { return .None }
-        if job.next_ms <= now_ms { jobs.push(move job) }
+    for entry in entries {
+        let .Some(job) = queued(root, entry) else { return .None }
+        jobs.push(move job)
     }
     .Some(move jobs)
 }
@@ -74,7 +140,7 @@ priv fn retry_delay(attempts: u64) -> u64 {
 /// mail until the caller explicitly confirms delivery.
 pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.sys.Random } {
     if !valid_id(id) { return false }
-    let .Ok(base) = try locked(root) else { return false }
+    let .Ok(base) = try delivery_base(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
@@ -85,7 +151,7 @@ pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.s
 
 pub fn sent(root: str, id: str) -> bool needs { std.os.Libc } {
     if !valid_id(id) { return false }
-    let .Ok(base) = try locked(root) else { return false }
+    let .Ok(base) = try delivery_base(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)

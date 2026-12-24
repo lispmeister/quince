@@ -59,6 +59,14 @@ test "agent events: bounded replay, filter and keepalive" {
     assert session.output.to_str()? == ": keepalive\n\n"
 }
 
+test "agent HTTP: unfold subject continuations only in the summary" {
+    let raw = "Subject: First\r\n second\r\n\tthird: café\r\nX-Test: hello\r\n\r\n body"
+    let entry = summary("id", raw.clone(), true)
+    assert entry.subject == "First second\tthird: café"
+    assert entry.body == .Some(raw.clone())
+    assert summary("id", move raw, false).subject == entry.subject
+}
+
 test "agent POP3: byte-stuff complete lines and add exactly one terminator" {
     let out = std.bytes.Bytes.new()
     pop_body(".\r\n...abc\r\n.\r\n", mut out)
@@ -66,12 +74,14 @@ test "agent POP3: byte-stuff complete lines and add exactly one terminator" {
     out.clear()
     pop_body("Hello\r\n.world", mut out)
     assert out.to_str()? == "Hello\r\n..world\r\n.\r\n"
+    assert pop_size("Hello\r\n.world") == 15
+    assert pop_size("Hello\r\n.world\r\n") == 15
 }
 
 test "agent POP3: deleted slots keep remaining numbers stable" {
     let pop = Maildrop { slots: [
-        Slot { id: "one", size: 15, deleted: true },
-        Slot { id: "two", size: 10 }
+        Slot { id: "one", generation: "", size: 15, deleted: true },
+        Slot { id: "two", generation: "", size: 10 }
     ] }
     let out = std.bytes.Bytes.new()
     pop_list(pop, "UIDL", mut out)

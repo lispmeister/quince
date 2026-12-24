@@ -96,10 +96,17 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
     if args[0] == "send" { return compose(root, seed, remote, peer, args[4..])? }
     loop {
         if !quince_store.allowed(root, recipient) { return 1 }
-        let .Some(jobs) = quince_store.due(root, now_ms()) else { return 1 }
+        let jobs = quince_store.scheduled(root, now_ms()) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN || args[0] == "flush" { return 1 }
+                std.sys.Clock.sleep(std.time.millis(250))
+                continue
+            }
+        }
         let status: u8 = 0
-        for job in jobs {
-            if job.to != recipient { continue }
+        for entry in jobs {
+            if entry.to != recipient { continue }
+            let .Some(job) = quince_store.queued(root, entry) else { return 1 }
             let result = attempt(root, seed, remote, peer, job.id, job.mime)?
             if result == 1 { return 1 }
             if result != 0 { status = result }

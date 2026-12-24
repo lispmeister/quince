@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +22,7 @@ function local(...args) {
   const proc = spawnSync(cli, args, { timeout: 5000, encoding: 'utf8', env })
   if (proc.error) throw proc.error
   assert.equal(proc.status, 0, proc.stderr)
-  return proc.stdout.trim()
+  return args[1] === 'read' ? proc.stdout : proc.stdout.trim()
 }
 
 async function bootstrapper() {
@@ -38,7 +38,7 @@ async function bootstrapper() {
 for (const allowed of [true, false]) {
   const outcome = allowed ? 'delivers signed mail' : 'rejects an unlisted sender'
   test('native rendezvous ' + outcome, { timeout: 25000 }, async t => {
-    const dir = await mkdtemp(join(tmpdir(), 'quince-rendezvous-'))
+    const dir = await mkdtemp(join(await realpath(tmpdir()), 'quince-rendezvous-'))
     const seed = await bootstrapper()
     t.after(async () => {
       await seed.destroy()
@@ -102,7 +102,7 @@ for (const allowed of [true, false]) {
     const signature = raw.match(/^X-Quince-Signature: ([a-f0-9]{128})\r?$/m)
     assert(signature)
     const text = raw.slice(raw.indexOf('\r\n\r\n') + 4)
-    assert.equal(text, body.replaceAll('\n', '\r\n'))
+    assert.equal(text, body.replaceAll('\n', '\r\n') + '\r\n')
     assert(crypto.verify(crypto.hash(Buffer.from(text)), Buffer.from(signature[1], 'hex'), Buffer.from(senderKey, 'hex')))
   })
 }

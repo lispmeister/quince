@@ -44,27 +44,51 @@ priv fn allowed_route(config: Settings, peer: dht_rpc.Peer) -> bool {
     config.allowedHosts.contains(peer.host)
 }
 
-priv fn unique_fields(text: str) -> bool {
-    let .Ok(doc) = try std.json.Doc.parse(text) else { return false }
-    let node = doc.root()
-    let names: Vec<str> = []
+// Check the source fields before the map decoder can collapse duplicate
+// aliases. Compare decoded keys so JSON escapes do not mask duplicates.
+@derive(Copy)
+priv enum Schema { Account, Aliases, Relay, Bootstrap }
+
+priv fn unique_fields(node: std.json.DocNode, schema: Schema) -> bool {
+    if !node.is_object() { return false }
+    let names = Set.new<str>()
     let fields = node.fields()
     while fields.next(node) is .Some(field) {
         let name = field.key_str()
-        match name {
-            "username" | "peers" | "smtpPort" | "pop3Port" | "httpPort" | "bind" | "udpPort" |
-            "publicDht" | "bootstrap" | "allowedHosts" | "relay" => {},
-            _ => return false
+        if !names.insert(name.clone()) { return false }
+        match schema {
+            .Aliases => if !label(name) { return false },
+            .Bootstrap => if name != "host" && name != "port" { return false },
+            .Relay => match name {
+                "publicKey" | "host" | "port" | "ownerPort" => {},
+                _ => return false
+            },
+            .Account => match name {
+                "username" | "smtpPort" | "pop3Port" | "httpPort" | "bind" | "udpPort" |
+                "publicDht" | "allowedHosts" => {},
+                "peers" | "relay" => {
+                    let nested = if name == "peers" { Schema.Aliases } else { Schema.Relay }
+                    if !field.value.is_null() && !unique_fields(field.value, nested) { return false }
+                },
+                "bootstrap" => {
+                    if !field.value.is_array() || field.value.len() > 8 { return false }
+                    let entries = field.value.elems()
+                    while entries.next(field.value) is .Some(item) {
+                        if !unique_fields(item, .Bootstrap) { return false }
+                    }
+                },
+                _ => return false
+            }
         }
-        if names.contains(name) { return false }
-        names.push(move name)
     }
     true
 }
 
 priv fn settings(text: str) -> Option<Settings> {
-    if text.len() > 65536 || !unique_fields(text) { return .None }
-    let .Ok(cfg) = try std.json.decode<Settings>(text) else { return .None }
+    if text.len() > 65536 { return .None }
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return .None }
+    if !unique_fields(doc.root(), .Account) { return .None }
+    let .Ok(cfg) = try doc.decode<Settings>() else { return .None }
     if !label(cfg.username) || cfg.bootstrap.len() > 8 || cfg.allowedHosts.len() > 128 ||
        endpoint(cfg.bind, "0", true).is_none() { return .None }
     if (cfg.httpPort != 0 && (cfg.httpPort == cfg.pop3Port || cfg.httpPort == cfg.smtpPort)) ||

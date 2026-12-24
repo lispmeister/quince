@@ -34,6 +34,9 @@ priv fn exchange(
     loop {
         let queued = flush(mut socket, mut out, mut cursor, deadline_ns)?
         let state = hyperdht.direct_pump(mut socket, mut messages, deadline_ns)?
+        // JS HyperDHT's encrypted keepalives are empty records. They carry
+        // no SMTP bytes, even while DATA is waiting for transport space.
+        messages.retain { message => !message.is_empty() }
         if !messages.is_empty() || hyperdht.direct_eof(socket) {
             if !queued {
                 out.clear()
@@ -66,7 +69,7 @@ priv fn finish(
         }
         let state = hyperdht.direct_pump(mut socket, mut messages, deadline_ns)?
         if !messages.is_empty() {
-            clean = false
+            for message in messages { if !message.is_empty() { clean = false } }
             messages.clear()
         }
         match state {
@@ -74,6 +77,33 @@ priv fn finish(
             .Progress => {},
             .Closed => return clean && ended && hyperdht.direct_eof(socket)
         }
+    }
+}
+
+// QUIT is a courtesy after a successful DATA reply. Give it a bounded
+// opportunity to complete, independent of the delivery result.
+priv fn quit(
+    mut socket: hyperdht.DirectClient, mut client: quince_mail.Client,
+    mut out: std.bytes.Bytes, deadline_ns: u64
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+    while !client.closed() && !hyperdht.direct_eof(socket) {
+        let messages = exchange(mut socket, mut out, deadline_ns)?
+        if messages.is_empty() { break }
+        for message in messages { if !client.feed(message, mut out) { break } }
+    }
+    finish(mut socket, mut out, true, deadline_ns)?
+}
+
+// Keep the receiver's transport briefly available for a repeated FIN if
+// its last ACK was lost. This covers the 200 ms minimum retransmission time.
+priv fn linger(mut socket: hyperdht.DirectClient, deadline_ns: u64) needs { std.sys.Net, std.sys.Clock } {
+    let until = std.num.min(deadline_ns, std.sys.Clock.now() + 250000000)
+    let messages: Vec<Vec<u8>> = []
+    while std.sys.Clock.now() < until {
+        let progress: Option<hyperdht.DirectProgress> = try hyperdht.direct_pump(mut socket, mut messages, until)
+        if progress.is_none() { break }
+        if !messages.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(2))
     }
 }
 
@@ -96,13 +126,18 @@ pub fn send(
                 out.clear()
                 return finish(mut socket, mut out, false, deadline_ns)?
             }
+            if client.accepted() {
+                let until = std.num.min(deadline_ns, std.sys.Clock.now() + 1000000000)
+                let _ = quit(mut socket, mut client, mut out, until) ?? false
+                return true
+            }
         }
         if hyperdht.direct_eof(socket) && !client.closed() {
             out.clear()
             break
         }
     }
-    finish(mut socket, mut out, client.closed() && client.accepted(), deadline_ns)?
+    finish(mut socket, mut out, false, deadline_ns)?
 }
 
 /// Serve one transaction. Recheck the whitelist at delivery time and send
@@ -135,5 +170,7 @@ pub fn receive(
         }
         if hyperdht.direct_eof(socket) { break }
     }
-    finish(mut socket, mut out, server.closed() && server.accepted(), deadline_ns)?
+    let clean = finish(mut socket, mut out, server.closed() && server.accepted(), deadline_ns)?
+    if clean { linger(mut socket, deadline_ns) }
+    clean
 }

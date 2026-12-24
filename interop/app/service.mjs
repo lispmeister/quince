@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -35,22 +35,25 @@ async function until(fn, description, ms = 13000) {
 }
 
 function run(root, ...args) {
-  const child = spawn(cli, [root, ...(args.length ? args : ['run'])], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(cli, [root, ...(args.length ? args : ['run'])], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   const closed = once(child, 'close')
   const lines = []
   createInterface({ input: child.stdout }).on('line', line => lines.push(line))
   let error = ''
   child.stderr.setEncoding('utf8').on('data', data => { error += data })
   return {
-    child, lines,
+    child, lines, closed,
     async expect(prefix) {
       return until(() => {
         assert.equal(child.exitCode, null, error)
         return lines.find(line => line.startsWith(prefix))
       }, () => prefix + ' after ' + JSON.stringify(lines) + ' ' + error)
     },
-    async stop() {
-      if (child.exitCode === null) child.kill('SIGTERM')
+    async stop(interruptGroup = false) {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (interruptGroup) process.kill(-child.pid, 'SIGINT')
+        else child.kill('SIGTERM')
+      }
       const [code] = await closed
       assert.equal(code, 0, error)
       assert.equal(error, '')
@@ -72,7 +75,7 @@ async function seedNode() {
 }
 
 test('private configuration is atomic, offline by default and exclusively supervised', { timeout: 20000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'quince-local-'))
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'quince-local-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'source.json')
   await writeFile(file, JSON.stringify(defaults))
@@ -85,6 +88,19 @@ test('private configuration is atomic, offline by default and exclusively superv
     invoke(dir, ['configure', '-'], 1, JSON.stringify(bad))
     assert.equal(invoke(dir, ['config']), config)
   }
+  const first = '1'.repeat(64)
+  const second = '2'.repeat(64)
+  for (const raw of [
+    `{"peers":{"bob":"${first}","bob":"${second}"}}`,
+    `{"peers":{"bob":"${first}","b\\u006fb":"${second}"}}`,
+    `{"relay":{"host":"${host}","port":4242,"ownerport":4444,"publicKey":"${first}"}}`,
+    `{"relay":{"host":"${host}","port":4242,"port":4444,"publicKey":"${first}"}}`,
+    `{"bootstrap":[{"host":"${host}","port":42,"bad":true}]}`,
+    `{"bootstrap":[{"host":"${host}","port":42,"port":43}]}`
+  ]) {
+    invoke(dir, ['configure', '-'], 1, raw)
+    assert.equal(invoke(dir, ['config']), config)
+  }
   const server = run(dir)
   try {
     await server.expect('{')
@@ -95,7 +111,7 @@ test('private configuration is atomic, offline by default and exclusively superv
 })
 
 test('service retries by key, reuses registration and applies live contact revocation', { timeout: 50000 }, async t => {
-  const base = await mkdtemp(join(tmpdir(), 'quince-service-'))
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-service-'))
   const seed = await seedNode()
   const a = join(base, 'sender')
   const b = join(base, 'recipient')
@@ -169,7 +185,7 @@ with smtplib.SMTP('127.0.0.1', int(sys.argv[1]), local_hostname='localhost', tim
 })
 
 test('private native seed handles signed registrations, mail, withdrawal and JS lookups', { timeout: 50000 }, async t => {
-  const base = await mkdtemp(join(tmpdir(), 'quince-bootstrap-'))
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-bootstrap-'))
   const a = join(base, 'first')
   const b = join(base, 'second')
   const c = join(base, 'seed')
@@ -210,7 +226,132 @@ test('private native seed handles signed registrations, mail, withdrawal and JS 
   const lookup = () => client.request({ target: HyperDHT.hash(Buffer.from(bob, 'hex')), command: 2 }, { host, port })
   const record = await lookup()
   assert.equal(record.value.subarray(0, 32).toString('hex'), bob)
-  await receiver.stop()
+  await receiver.stop(true)
   receiver = null
   assert.equal((await lookup()).value, null)
+})
+
+test('an in-flight worker retains ownership after supervisor death', { timeout: 35000 }, async t => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-restart-'))
+  const slow = createSocket('udp4')
+  slow.bind(0, host)
+  await once(slow, 'listening')
+  const a = join(base, 'a')
+  const b = join(base, 'b')
+  const c = join(base, 'seed')
+  const alice = invoke(a, ['init'])
+  const bob = invoke(b, ['init'])
+  invoke(a, ['allow', bob])
+  invoke(b, ['allow', alice])
+  for (const key of [alice, bob]) invoke(c, ['allow', key])
+  const server = run(c, 'bootstrap', host, '0')
+  let sender, receiver, crash
+  t.after(async () => {
+    slow.close()
+    if (crash) await crash
+    else await sender?.stop()
+    await receiver?.stop()
+    await server.stop()
+    await rm(base, { recursive: true, force: true })
+  })
+  const port = Number((await server.expect('bootstrap ')).split(' ')[1])
+  const config = JSON.stringify({ ...defaults, bootstrap: [{ host, port }] })
+  invoke(b, ['configure', '-'], 0, config)
+  receiver = run(b)
+  await receiver.expect('registered ')
+  invoke(a, ['configure', '-'], 0, JSON.stringify({
+    ...defaults, bootstrap: [{ host, port }, { host, port: slow.address().port }]
+  }))
+  sender = run(a)
+  await sender.expect('registered ')
+  // The secondary seed intentionally leaves a mapping sample unanswered.
+  // Stop the supervisor while its worker owns a real delivery attempt.
+  const sampling = once(slow, 'message')
+  const id = invoke(a, ['enqueue', bob, 'Restart', 'Only once']).slice(7)
+  await sampling
+  const exited = once(sender.child, 'exit')
+  crash = sender.closed
+  sender.child.kill('SIGKILL')
+  await exited
+  invoke(a, ['run'], 1)
+  invoke(a, ['configure', '-'], 1, config)
+  invoke(a, ['flush', bob, host, '1'], 1)
+  await crash
+  assert.equal(invoke(a, ['queue']), '')
+  assert.equal(invoke(b, ['inbox']), id)
+  invoke(a, ['configure', '-'], 0, config)
+  const next = run(a)
+  try {
+    await next.expect('registered ')
+    await receiver.expect('received direct')
+    assert.equal(receiver.lines.filter(line => line === 'received direct').length, 1)
+  } finally { await next.stop() }
+})
+
+test('queue summaries and startup stay bounded with large deferred messages', { timeout: 45000 }, async t => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-backlog-'))
+  const a = join(base, 'a')
+  const b = join(base, 'b')
+  const c = join(base, 'seed')
+  const alice = invoke(a, ['init'])
+  const bob = invoke(b, ['init'])
+  invoke(a, ['allow', bob])
+  invoke(c, ['allow', alice])
+  const active = join(base, 'active')
+  const recipient = invoke(active, ['init'])
+  invoke(active, ['allow', alice])
+  invoke(c, ['allow', recipient])
+  const attachment = join(base, 'large.bin')
+  await writeFile(attachment, Buffer.alloc(2 * 1024 * 1024))
+  const ids = []
+  for (let i = 0; i < 40; i++) {
+    ids.push(invoke(a, ['enqueue', bob, 'Backlog', 'Deferred', attachment]).slice(7))
+  }
+  invoke(a, ['disallow', bob])
+  if (process.platform === 'linux') {
+    // The total MIME exceeds this address space. A metadata scan fits.
+    const capped = spawnSync('python3', ['-c', [
+      'import resource, os, sys',
+      'resource.setrlimit(resource.RLIMIT_AS,(96*1024**2,)*2)',
+      'os.execv(sys.argv[1],sys.argv[1:])'
+    ].join('\n'), cli, a, 'queue'], { encoding: 'utf8', timeout: 8000 })
+    assert.equal(capped.status, 0, capped.stderr)
+    assert.deepEqual(capped.stdout.trim().split('\n'), ids.sort())
+  }
+  const server = run(c, 'bootstrap', host, '0')
+  let sender, recipientService
+  t.after(async () => {
+    await sender?.stop()
+    await recipientService?.stop()
+    await server.stop()
+    await rm(base, { recursive: true, force: true })
+  })
+  const port = Number((await server.expect('bootstrap ')).split(' ')[1])
+  const config = JSON.stringify({ ...defaults, bootstrap: [{ host, port }] })
+  invoke(a, ['configure', '-'], 0, config)
+  invoke(active, ['configure', '-'], 0, config)
+  recipientService = run(active)
+  await recipientService.expect('registered ')
+  sender = run(a)
+  await sender.expect('registered ')
+  for (let n = 0; n < 6; n++) {
+    await sleep(100)
+    assert.equal(invoke(a, ['contacts']), '')
+    assert.deepEqual(invoke(a, ['queue']).split('\n'), ids.sort())
+    assert.equal(sender.child.exitCode, null)
+  }
+  // Hold the account past several ordinary lock budgets. Neither the
+  // scheduler nor the contact refresh should tear down the service.
+  const lock = spawnSync('python3', ['-c', [
+    'import fcntl, os, sys, time',
+    'fd = os.open(sys.argv[1], os.O_RDONLY)',
+    'fcntl.flock(fd, fcntl.LOCK_EX)',
+    'time.sleep(1.25)'
+  ].join('\n'), a], { encoding: 'utf8', timeout: 5000 })
+  assert.equal(lock.status, 0, lock.stderr)
+  invoke(a, ['allow', recipient])
+  const id = invoke(a, ['enqueue', recipient, 'Backlog', 'Authorized', attachment]).slice(7)
+  await sender.expect('sent ' + id)
+  assert.equal(invoke(active, ['inbox']), id)
+  assert.deepEqual(invoke(a, ['queue']).split('\n'), ids.sort())
 })

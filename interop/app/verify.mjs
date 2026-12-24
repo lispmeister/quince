@@ -2,7 +2,7 @@ import z32 from "z32"
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { tmpdir } from 'node:os'
@@ -23,7 +23,7 @@ function execute(root, args, expected = 0, env = {}) {
   })
   if (result.error) throw result.error
   assert.equal(result.status, expected, args[0] + ' ' + result.stderr)
-  return result.stdout.trimEnd()
+  return args[0] === 'read' ? result.stdout : result.stdout.trimEnd()
 }
 
 function start(t, root, args, env = {}) {
@@ -41,7 +41,7 @@ function start(t, root, args, env = {}) {
 }
 
 async function setup(t) {
-  const base = await mkdtemp(join(tmpdir(), 'quince-native-'))
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-native-'))
   t.after(() => rm(base, { recursive: true, force: true }))
   const a = join(base, 'sender')
   const b = join(base, 'recipient')
@@ -130,12 +130,12 @@ test('a silent direct route falls back to an authorized encrypted relay', async 
   assert.equal(result, 'sent ' + id)
   const raw = execute(b, ['read', id])
   assert(verifyMessage(raw, alice).valid)
-  assert.match(raw, /relayed mail$/)
+  assert.match(raw, /relayed mail\r\n$/)
   assert.equal(execute(relay, ['inbox']), '')
 })
 
 test('invalid commands leave no account or private keys behind', async t => {
-  const base = await mkdtemp(join(tmpdir(), 'quince-invalid-'))
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-invalid-'))
   t.after(() => rm(base, { recursive: true, force: true }))
   const root = join(base, 'absent')
   for (const args of [['--help'], ['typo'], ['receive'], ['worker'], ['allow', 'bad'], ['agent', '-1', '0']]) {

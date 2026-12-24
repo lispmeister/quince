@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
@@ -105,6 +106,55 @@ test('Blood peers reconnect after rebinding the same port and identity', { timeo
   assert.deepEqual(await nativeExchange(second, randomBytes(17)), await peer.accepted())
   await peer.finish(0)
 })
+
+test('direct handoff replays only the identical request from the bound endpoint after reply loss',
+  { timeout: 10000 }, async t => {
+    const peer = listener(t, 'any')
+    const { port, key } = await peer.address()
+    const proxy = createSocket('udp4')
+    const other = createSocket('udp4')
+    for (const socket of [proxy, other]) {
+      t.after(() => socket.close())
+      socket.bind(0, host)
+      await once(socket, 'listening')
+    }
+    let remote
+    const requests = []
+    const replies = []
+    const stray = []
+    other.on('message', data => stray.push(data))
+    proxy.on('message', (data, from) => {
+      if (from.address !== host) return
+      if (from.port !== port) {
+        remote ??= from.port
+        if (from.port !== remote) return
+        if (data[0] !== 255) requests.push(data)
+        proxy.send(data, port, host)
+      } else {
+        if (data[0] !== 255) {
+          replies.push(data)
+          if (replies.length === 1) {
+            // Drop this reply. Neither a changed request nor another source
+            // should get a cached answer while the real client waits to retry.
+            const changed = Buffer.from(requests[0])
+            changed[changed.length - 1] ^= 1
+            proxy.send(changed, port, host)
+            other.send(requests[0], port, host)
+            return
+          }
+        }
+        proxy.send(data, remote, host)
+      }
+    })
+    const ids = await nativeExchange({ port: proxy.address().port, key }, randomBytes(23001))
+    assert.deepEqual(await peer.accepted(), ids)
+    await peer.finish(0)
+    assert.equal(requests.length, 2)
+    assert.deepEqual(requests[1], requests[0])
+    assert.equal(replies.length, 2)
+    assert.deepEqual(replies[1], replies[0])
+    assert.deepEqual(stray, [])
+  })
 
 test('unauthorized initiator gets an authenticated rejection and no stream', { timeout: 10000 }, async t => {
   const peer = listener(t, HyperDHT.keyPair().publicKey.toString('hex'))

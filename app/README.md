@@ -74,6 +74,10 @@ reuses its UDP socket and requests withdrawal on shutdown. Each role runs
 in the same native binary as a supervised subprocess. Allow up to 55 seconds
 for in-flight work to finish. Explicit `send`, `worker` and `flush` require
 the automatic delivery worker to be stopped. `enqueue` stays available.
+Ctrl+C signals the supervisor, which asks each worker to finish over a
+private pipe. If the supervisor dies, its workers keep the account and
+delivery locks until they finish their current work. A conflicting restart
+or configuration change fails while those locks are held.
 
 | Setting | Default and behavior |
 | --- | --- |
@@ -134,7 +138,8 @@ in its account, then run `./quince ./relay relay-serve 192.0.2.1 41501 41502`.
 Use `port` 41501 and `ownerPort` 41502. The mail receiver supplies the
 pairing token and connects to the owner port. The relay handles one pair
 at a time. Between pairs it reloads contacts, resets the session and
-reopens the same two ports. For a single pair, use `relay-live` with
+reopens the same two ports. The first accepted connection starts a fresh
+60-second session budget. For a single pair, use `relay-live` with
 the same arguments.
 
 The peers authenticate through Noise, exchange a fresh pairing credential

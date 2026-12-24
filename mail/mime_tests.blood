@@ -5,9 +5,25 @@ test "MIME: signed direct-key text and normalized newlines" {
     let alice = std.crypto.ed25519_public(seed)
     let bob = std.crypto.ed25519_public([2u8; 32])
     let mime = compose(seed, bob, "example", "Testing", "line\n.\nend", []).get()?
-    assert mime.ends_with("\r\n\r\nline\r\n.\r\nend")
+    assert mime.ends_with("\r\n\r\nline\r\n.\r\nend\r\n")
+    assert compose(seed, bob, "example", "Testing", "line\n.\nend\n", []) == .Some(mime.clone())
     assert message_id(mime) == .Some("example")
     assert verify(mime, alice, bob)
+}
+
+test "MIME: text line lengths use octets and base64 wraps at 76" {
+    let mime = ""
+    let text = ""
+    for _ in 0..499 { text.push("é") }
+    assert text_part(mut mime, text)
+    assert mime.contains("Content-Transfer-Encoding: 8bit")
+    text.push("x")
+    mime = ""
+    assert text_part(mut mime, text)
+    assert mime.contains("Content-Transfer-Encoding: base64")
+    let body = mime.split("\r\n\r\n")[1]
+    for line in body.split("\r\n") { assert line.len() <= 76 }
+    assert body.replace("\r\n", "") == std.enc.base64_str(text, .Standard)
 }
 
 test "MIME: multipart files use safe names and base64 wrapped at 76 columns" {
@@ -19,6 +35,7 @@ test "MIME: multipart files use safe names and base64 wrapped at 76 columns" {
     let mime = compose(seed, bob, "example", "Testing", "...", files).get()?
     assert verify(mime, alice, bob)
     assert mime.contains("multipart/mixed")
+    assert mime.ends_with("--\r\n")
     assert mime.contains("Content-Disposition: attachment; filename=\"test file.bin\"")
     assert mime.contains("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4\r\nOQ==")
     assert !verify(mime.replace("OQ==", "AA=="), alice, bob)

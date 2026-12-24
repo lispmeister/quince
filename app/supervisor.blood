@@ -16,7 +16,7 @@ priv fn child(root: str, role: str) -> std.sys.IoChild
         stdout: .Inherit, stderr: .Inherit, timeout_ns: 0
     }
     let options = std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true
     }
     std.sys.spawn_io(command, options)?
 }
@@ -31,12 +31,22 @@ priv fn finish_worker(move worker: std.sys.IoChild) needs { std.sys.Process } {
     }
 }
 
-priv fn supervise(root: str, config: Settings) -> u8
+// Keep the same open-file description in parent and workers. A parent crash
+// closes the liveness pipes but cannot release a lock while a worker is still
+// transmitting, archiving a message or withdrawing the account registration.
+priv fn inherit_lock(fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = std.os.Libc.fcntl(fd.borrow().raw_fd(), std.os.F_SETFD, 0)?
+}
+
+priv fn supervise(root: str) -> u8
     needs { std.sys.Signals, std.sys.Process, std.sys.Env, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno }
 {
     let lock = quince_store.service_lock(root)?
     defer std.os.close_quiet(move lock)
+    inherit_lock(lock)?
+    let .Some(text) = quince_store.config(root) else { return 1 }
+    let .Some(config) = settings(text) else { return 1 }
     let watch = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { if (try watch.close()).is_err() {} }
     let local = child(root, "--local")?
@@ -49,6 +59,7 @@ priv fn supervise(root: str, config: Settings) -> u8
     }
     let automatic = quince_store.delivery_lock(root, true)?
     defer std.os.close_quiet(move automatic)
+    inherit_lock(automatic)?
     let incoming = child(root, "--incoming")?
     defer finish_worker(move incoming)
     let outgoing = child(root, "--outgoing")?

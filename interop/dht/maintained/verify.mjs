@@ -290,7 +290,7 @@ test('endpoint policy blocks a referral before any packet is sent to it', { time
   assert(!b.trace.some(e => e.command === 2))
 })
 
-test('skip an earlier stale registration and try a fresh forwarding node', { timeout }, async t => {
+async function staleRegistration(t, expire) {
   const stale = await seed(t)
   const fresh = await seed(t)
   const unused = await bind()
@@ -302,6 +302,15 @@ test('skip an earlier stale registration and try a fresh forwarding node', { tim
   stale.dht._router.set(target, {
     relay: { host, port: unused.address().port }, record, onconnect: null, onholepunch: null
   })
+  if (expire) {
+    // Let FIND_PEER succeed, then expire the record before the real JS
+    // router handles PEER_HANDSHAKE and replies with a null value.
+    const handle = stale.dht.onrequest.bind(stale.dht)
+    stale.dht.onrequest = req => {
+      if (req.command === 0) stale.dht._router.delete(target)
+      return handle(req)
+    }
+  }
   // Suppress the fresh seed's first FIND_PEER result to force the stale
   // route to win. The repeated lookup must still consider the fresh one.
   const inbound = fresh.dht.onrequest.bind(fresh.dht)
@@ -317,6 +326,23 @@ test('skip an earlier stale registration and try a fresh forwarding node', { tim
   assert(dropped)
   assert(stale.trace.some(e => e.command === 0))
   assert(fresh.trace.some(e => e.command === 0))
+  if (expire) assert.equal(stale.trace.filter(e => e.command === 0).length, 1)
+}
+
+test('skip an earlier stale registration and try a fresh forwarding node', { timeout },
+  t => staleRegistration(t, false))
+
+test('try a fresh node after the first registration expires between lookup and handshake', { timeout },
+  t => staleRegistration(t, true))
+
+test('an authenticated denial stops negotiation even with another registered relay', { timeout }, async t => {
+  const seeds = [await seed(t), await seed(t)]
+  const server = start(t, 'serve', ...seeds)
+  const [, , count] = await server.line('ready')
+  assert.equal(count, '2')
+  const client = start(t, 'denied', ...seeds)
+  await Promise.all([client.exit(4), server.exit(4)])
+  assert.equal(seeds.filter(s => s.trace.some(e => e.command === 0)).length, 1)
 })
 
 async function stockPeer(t, createSeed) {

@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { get } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import crypto from 'hypercore-crypto'
+import { signMessage, verifyMessage } from '../../src/crypto.ts'
 
 const cli = process.argv[2]
 assert(cli, 'Usage: node verify.mjs PATH_TO_QUINCE')
@@ -99,8 +101,8 @@ async function login(t, port, token) {
     assert.match(response, expect)
     return response
   }
-  async function multi(text) {
-    await command(text)
+  async function multi(text, expect) {
+    await command(text, expect)
     const result = []
     while (true) {
       const line = await read()
@@ -117,8 +119,19 @@ async function login(t, port, token) {
   return { command, multi, close: () => socket.destroy() }
 }
 
+async function retrieve(pop, raw) {
+  const size = Buffer.byteLength(raw)
+  assert.equal(await pop.command('STAT'), '+OK 1 ' + size)
+  assert.equal(await pop.command('LIST 1'), '+OK 1 ' + size)
+  assert.deepEqual(await pop.multi('LIST'), ['1 ' + size])
+  const lines = await pop.multi('RETR 1', new RegExp('^\\+OK ' + size + ' octets$'))
+  const wire = lines.map(line => line + '\r\n').join('')
+  assert.equal(wire, raw)
+  return wire
+}
+
 test('loopback agent shares durable signed mail with the peer CLI', { timeout: 30000 }, async t => {
-  const tmp = await mkdtemp(join(tmpdir(), 'quince-agent-'))
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-agent-'))
   const alice = join(tmp, 'alice')
   const bob = join(tmp, 'bob')
   const aliceKey = run(alice, 'init')
@@ -153,7 +166,7 @@ test('loopback agent shares durable signed mail with the peer CLI', { timeout: 3
   assert(signature)
   const digest = crypto.hash(Buffer.from(mime.slice(mime.indexOf('\r\n\r\n') + 4)))
   assert(crypto.verify(digest, Buffer.from(signature[1], 'hex'), Buffer.from(aliceKey, 'hex')))
-  assert(mime.endsWith(mail.body))
+  assert(mime.endsWith(mail.body + '\r\n'))
 
   const deliver = async subject => {
     const peer = await start(t, alice, 'receive', host, '0')
@@ -184,10 +197,8 @@ test('loopback agent shares durable signed mail with the peer CLI', { timeout: 3
   assert.equal((await restarted.request('queue')).messages[0].id, queued.id)
   assert.equal(await restarted.request('inbox/' + id + '/raw'), raw)
   const pop = await login(t, restarted.pop, token)
-  assert.match(await pop.command('STAT'), /^\+OK 1 /)
   assert.deepEqual(await pop.multi('UIDL'), ['1 ' + id])
-  assert.deepEqual(await pop.multi('LIST'), ['1 ' + Buffer.byteLength(raw)])
-  assert.equal((await pop.multi('RETR 1')).join('\r\n'), raw.replace(/\r\n$/, ''))
+  assert(verifyMessage(await retrieve(pop, raw), bobKey).valid)
   await pop.command('DELE 1')
   await pop.command('RETR 1', /^-ERR/)
   await pop.command('RSET')
@@ -209,6 +220,95 @@ test('loopback agent shares durable signed mail with the peer CLI', { timeout: 3
   assert.equal(run(alice, 'inbox'), '')
   assert.equal((await restarted.request('inbox')).total, 0)
   await restarted.stop()
+})
+
+test('POP3 preserves legacy signed bytes in storage and counts its required final CRLF', async t => {
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-old-pop-'))
+  const root = join(tmp, 'account')
+  const recipient = run(root, 'init')
+  const token = run(root, 'token')
+  const sender = crypto.keyPair(Buffer.alloc(32, 1))
+  const key = sender.publicKey.toString('hex')
+  const headers = 'From: user@' + key + '.quincemail.com\r\nTo: user@' + recipient + '.quincemail.com\r\n'
+  const raw = signMessage(headers + 'Message-ID: <legacy@quincemail.com>\r\n\r\n.hello', sender.secretKey.toString('hex'))
+  await mkdir(join(root, 'inbox'), { mode: 0o700, recursive: true })
+  const path = join(root, 'inbox', 'legacy.msg')
+  await writeFile(path, key + raw, { mode: 0o600 })
+  const service = await serve(t, root, token)
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const pop = await login(t, service.pop, token)
+  await retrieve(pop, raw + '\r\n')
+  await pop.command('QUIT')
+  const stored = await service.request('inbox/legacy/raw')
+  assert.equal(stored, raw)
+  assert(verifyMessage(stored, key).valid)
+  assert.equal(await readFile(path, 'utf8'), key + raw)
+})
+
+test('POP3 sessions cannot retrieve or delete a new delivery after HTTP deletion', { timeout: 30000 }, async t => {
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-pop-replay-'))
+  const alice = join(tmp, 'alice')
+  const bob = join(tmp, 'bob')
+  const aliceKey = run(alice, 'init')
+  const bobKey = run(bob, 'init')
+  run(alice, 'allow', bobKey)
+  run(bob, 'allow', aliceKey)
+  const token = run(bob, 'token')
+  const service = await serve(t, bob, token)
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const id = run(alice, 'enqueue', bobKey, 'Repeat', 'Identical signed mail').split(' ')[1]
+  const flush = async () => {
+    const peer = await start(t, bob, 'receive', host, '0')
+    assert.equal(run(alice, 'flush', bobKey, host, peer.line), 'sent ' + id)
+    assert.deepEqual(await peer.exit, [0, null])
+  }
+  await flush()
+  const raw = await service.request('inbox/' + id + '/raw')
+  const reader = await login(t, service.pop, token)
+  const deleter = await login(t, service.pop, token)
+  await deleter.command('DELE 1')
+  await service.request('inbox/' + id, 200, 'DELETE')
+  // Replay the original signed delivery, including the same ID and body.
+  await rename(join(alice, 'sent', id + '.msg'), join(alice, 'queue', id + '.msg'))
+  await flush()
+  await reader.command('RETR 1', /^-ERR/)
+  await deleter.command('QUIT', /^-ERR/)
+  assert.equal(await service.request('inbox/' + id + '/raw'), raw)
+  const fresh = await login(t, service.pop, token)
+  assert(verifyMessage(await retrieve(fresh, raw), aliceKey).valid)
+  await fresh.command('QUIT')
+})
+
+test('Python poplib retrieves long CLI text with and without an attachment', { timeout: 30000 }, async t => {
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-pop-long-'))
+  const alice = join(tmp, 'alice')
+  const bob = join(tmp, 'bob')
+  const aliceKey = run(alice, 'init')
+  const bobKey = run(bob, 'init')
+  run(alice, 'allow', bobKey)
+  run(bob, 'allow', aliceKey)
+  const token = run(bob, 'token')
+  const service = await serve(t, bob, token)
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const file = join(tmp, 'extra.txt')
+  await writeFile(file, 'extra')
+  const text = 'x'.repeat(5000)
+  for (const files of [[], [file]]) {
+    const peer = await start(t, bob, 'receive', host, '0')
+    const id = run(alice, 'send', bobKey, host, peer.line, 'Long line', text, ...files).split(' ')[1]
+    assert.deepEqual(await peer.exit, [0, null])
+    const raw = await service.request('inbox/' + id + '/raw')
+    const client = fileURLToPath(new URL('./retrieve.py', import.meta.url))
+    const result = spawnSync('python3', ['-I', '-B', client], {
+      input: JSON.stringify({ port: service.pop, token, text, attached: files.length > 0 }),
+      encoding: 'utf8', timeout: 10000
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, raw)
+    assert(verifyMessage(result.stdout, aliceKey).valid)
+    await service.request('inbox/' + id, 200, 'DELETE')
+  }
 })
 
 async function smtpClient(t, port) {
@@ -242,7 +342,7 @@ async function smtpClient(t, port) {
 const b64 = value => Buffer.from(value).toString('base64')
 
 test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachments', { timeout: 30000 }, async t => {
-  const tmp = await mkdtemp(join(tmpdir(), 'quince-submit-'))
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-submit-'))
   const alice = join(tmp, 'alice')
   const bob = join(tmp, 'bob')
   const aliceKey = run(alice, 'init')
@@ -296,7 +396,7 @@ test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachment
   const headers = [
     'From: forged@example.org', 'To: wrong@example.org', 'Cc: no@example.org', 'Bcc: hidden@example.org',
     'Reply-To: impersonator@example.org', 'Sender: forged@example.org', 'X-Quince-Signature: wrong',
-    'Message-ID: <forged@quincemail.com>', 'Subject: Re: Café', 'MIME-Version: 1.0',
+    'Message-ID: <forged@quincemail.com>', 'Subject: Re:', ' Café', 'MIME-Version: 1.0',
     'Content-Type: multipart/mixed;', ' boundary="q"'
   ].join('\r\n')
   const body = [
@@ -326,7 +426,16 @@ test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachment
   assert.equal(run(alice, 'flush', bobKey, host, receiver.line), 'sent ' + id)
   assert.deepEqual(await receiver.exit, [0, null])
   assert.equal(run(bob, 'inbox'), id)
-  assert.deepEqual((await readFile(join(bob, 'inbox', id + '.msg'))).subarray(64), Buffer.from(mime))
+  const stored = await readFile(join(bob, 'inbox', id + '.msg'))
+  assert.match(stored.subarray(0, 34).toString(), /^Q1[0-9a-f]{32}$/)
+  assert.equal(stored.subarray(34, 98).toString(), aliceKey)
+  assert.deepEqual(stored.subarray(98), Buffer.from(mime))
+  const mailbox = await serve(t, bob, run(bob, 'token'))
+  assert.equal((await mailbox.request('inbox')).messages[0].subject, 'Re: Café')
+  assert.equal((await mailbox.request('inbox/' + id)).subject, 'Re: Café')
+  assert.equal(await mailbox.request('inbox/' + id + '/raw'), mime)
+  assert(mime.includes('Subject: Re:\r\n Café\r\n'))
+  await mailbox.stop()
   const login = await smtpClient(t, smtp)
   await login.command('AUTH LOGIN', 334)
   await login.command(b64('alice'), 334)

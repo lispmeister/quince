@@ -153,7 +153,7 @@ def coordinate(relay, routers, expected):
 
 
 def deliver_mail(stack, cli, peers, endpoints):
-    base = stack.enter_context(tempfile.TemporaryDirectory())
+    base = os.path.realpath(stack.enter_context(tempfile.TemporaryDirectory()))
     accounts = {i: os.path.join(base, str(i)) for i in SIDES}
 
     def invoke(i, *args):
@@ -238,7 +238,7 @@ def expect_line(child, prefix, seconds=12):
 def automatic(stack, cli, peers, routers, scenario):
     for i in SIDES:
         automatic_rules(i, routers[i], scenario)
-    base = stack.enter_context(tempfile.TemporaryDirectory())
+    base = os.path.realpath(stack.enter_context(tempfile.TemporaryDirectory()))
     accounts = {i: os.path.join(base, str(i)) for i in SIDES}
 
     def invoke(i, *args):

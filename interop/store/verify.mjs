@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import crypto from 'hypercore-crypto'
 
 assert(process.argv[2], 'usage: node verify.mjs PATH_TO_STORE_ADAPTER')
 const adapter = resolve(process.argv[2])
-const scratch = mkdtempSync(join(tmpdir(), 'quince-store-'))
+const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'quince-store-'))
 const root = join(scratch, 'account')
 const other = join(scratch, 'other')
 const mode = path => statSync(path).mode & 0o777
@@ -96,6 +96,19 @@ try {
   run('incoming', [otherKey], mime('too-large', 'x'.repeat(10 * 1024 * 1024)), 1)
   assert.deepEqual(JSON.parse(run('inbox')), [id])
   assert.equal(run('read', [id]), body)
+  // Recreate a stop between linkat and unlinkat. Recovery must require the
+  // same private inode and an internal nonce, never just a matching prefix.
+  const inboxFile = join(root, 'inbox', id + '.msg')
+  const pendingLink = join(root, 'inbox', '.tmp-' + 'b'.repeat(32))
+  const unrelated = join(root, 'inbox', '.tmp-unrelated')
+  linkSync(inboxFile, unrelated)
+  run('inbox', [], '', 1)
+  assert.equal(statSync(inboxFile).nlink, 2)
+  unlinkSync(unrelated)
+  linkSync(inboxFile, pendingLink)
+  assert.deepEqual(JSON.parse(run('inbox')), [id])
+  assert.equal(statSync(inboxFile).nlink, 1)
+  assert.equal(run('read', [id]), body)
   assert.deepEqual(JSON.parse(run('inbox', [], '', 0, other)), [])
   run('read', [id], '', 1, other)
   for (const invalid of ['..', '../id', '/', 'inbox/../id', 'a'.repeat(129)]) {
@@ -109,6 +122,10 @@ try {
   const all = '18446744073709551615'
   const due = now => JSON.parse(run('due', [now]))
   run('enqueue', [otherKey, 1000], body)
+  const queueFile = join(root, 'queue', id + '.msg')
+  linkSync(queueFile, join(root, 'queue', '.tmp-' + 'a'.repeat(32)))
+  assert.equal(due(1000)[0].mime, body)
+  assert.equal(statSync(queueFile).nlink, 1)
   run('enqueue', [key, 1000], mime(id, 'collision'), 1)
   assert.deepEqual(due(999), [])
   assert.deepEqual(due(1000), [{ id, to: otherKey, mime: body, attempts: 0, next_ms: 1000 }])

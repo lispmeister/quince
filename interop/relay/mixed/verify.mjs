@@ -38,8 +38,8 @@ function launch(t, ...args) {
   return { status, input: child.stdin, line: async () => (await output.next()).value }
 }
 
-async function nativeRelay(t) {
-  const server = launch(t)
+async function nativeRelay(t, ...args) {
+  const server = launch(t, ...args)
   const ports = (await server.line()).split(' ').map(Number)
   assert.equal(ports.length, 2)
   assert.notEqual(ports[0], ports[1])
@@ -232,17 +232,82 @@ test('different pairing tokens terminate both authenticated control connections'
   assert.deepEqual(await Promise.all([service.status, a.status, b.status]), [11, 13, 13])
 })
 
-async function controlClient(t, id, port) {
+async function openControl(t, id, port) {
   const dht = await localDHT(t, id)
   const socket = dht.connect(key, { relayAddresses: [{ host, port }], localConnection: false })
   socket.on('error', () => {})
   await once(socket, 'connect')
   const client = relay.Client.from(socket, { id: socket.publicKey })
+  await once(client, 'open')
+  return { client, socket, dht }
+}
+
+async function controlClient(t, id, port) {
+  const { client, socket, dht } = await openControl(t, id, port)
   const raw = dht.createRawStream({ framed: true })
   raw.on('error', () => {})
   const [remoteId] = await once(client.pair(id === 1, token, raw), 'data')
   return { client, remoteId, socket }
 }
+
+for (const index of [0, 1]) {
+  test(`port ${index + 1} opens and observes control EOF before its partner connects`, { timeout: 5000 }, async t => {
+    const service = await nativeRelay(t)
+    const { client, socket } = await openControl(t, index + 1, service.ports[index])
+    client.pair(index === 0, token, { id: 5 }).on('error', () => {}).on('data', assert.fail)
+    socket.end()
+    assert.equal(await service.status, 13)
+  })
+}
+
+test('a pending PAIR followed by EOF cancels both live controls without confirmation', { timeout: 5000 }, async t => {
+  const service = await nativeRelay(t)
+  const [a, b] = await Promise.all(service.ports.map((port, i) => openControl(t, i + 1, port)))
+  const confirmations = []
+  function request(client, owner, id) {
+    client.pair(owner, token, { id }).on('error', () => {}).on('data', id => confirmations.push(id))
+  }
+  request(a.client, true, 5)
+  await pause(30)
+  a.socket.end()
+  await pause(80)
+  if (!b.client.closed) request(b.client, false, 6)
+  assert.equal(await service.status, 13)
+  await pause(30)
+  assert.deepEqual(confirmations, [])
+})
+
+test('the second port accepts and retains a PAIR before the first connects', { timeout: 5000 }, async t => {
+  const service = await nativeRelay(t)
+  const b = await openControl(t, 2, service.ports[1])
+  const paired = once(b.client.pair(false, token, { id: 6 }), 'data')
+  await pause(30)
+  const a = await openControl(t, 1, service.ports[0])
+  await Promise.all([paired, once(a.client.pair(true, token, { id: 5 }), 'data')])
+  a.client.unpair(token)
+  assert.equal(await service.status, 13)
+})
+
+test('one-shot pairing retains its absolute deadline with one active control', { timeout: 5000 }, async t => {
+  const service = await nativeRelay(t, 'absolute')
+  const { client } = await openControl(t, 1, service.ports[0])
+  client.pair(true, token, { id: 5 }).on('error', () => {}).on('data', assert.fail)
+  assert.equal(await service.status, 10)
+})
+
+test('a timed relay can pair and deliver after the listener deadline', { timeout: 10000 }, async t => {
+  const service = await nativeRelay(t, 'timed')
+  const a = nativePeer(t, 1, service.ports[0], true)
+  const b = nativePeer(t, 2, service.ports[1], false)
+  b.receive(await a.offer())
+  const offer = await b.offer()
+  // B can connect now. Withhold A's Noise reply until the one-second
+  // accept deadline has passed, within B's five-second session budget.
+  await pause(1250)
+  a.receive(offer)
+  await service.finish()
+  await Promise.all([a.finish(), b.finish()])
+})
 
 test('relay ignores unrelated source ports and stream IDs then honors authenticated unpair', { timeout: 12000 }, async t => {
   const service = await nativeRelay(t)
@@ -267,18 +332,99 @@ test('relay ignores unrelated source ports and stream IDs then honors authentica
 
 test('cancelling the sole pending request stops the relay while its other client is idle', { timeout: 5000 }, async t => {
   const service = await nativeRelay(t)
-  const controls = await Promise.all(service.ports.map(async (port, i) => {
-    const dht = await localDHT(t, i + 1)
-    const socket = dht.connect(key, { relayAddresses: [{ host, port }], localConnection: false })
-    socket.on('error', () => {})
-    await once(socket, 'connect')
-    const client = relay.Client.from(socket, { id: socket.publicKey })
-    await once(client, 'open')
-    return client
-  }))
-  const client = controls[0]
+  const [{ client }] = await Promise.all(service.ports.map((port, i) => openControl(t, i + 1, port)))
   client.pair(true, token, { id: 5 }).on('error', () => {}).on('data', assert.fail)
   await pause(30)
   client.unpair(token)
   assert.equal(await service.status, 13)
+})
+
+// One private UDP mapping per client. Keep relay data and control on the
+// same socket so losing or delaying a packet does not change the endpoint.
+async function relayProxy(t, port, forward) {
+  const proxy = createSocket('udp4')
+  let remote
+  proxy.bind(0, host)
+  await once(proxy, 'listening')
+  t.after(() => proxy.close())
+  proxy.on('message', (packet, from) => {
+    if (from.address !== host) return
+    const reply = from.port === port
+    if (!reply) remote ??= from.port
+    if (!remote || (!reply && from.port !== remote)) return
+    forward(packet, reply, () => proxy.send(packet, reply ? remote : port, host))
+  })
+  return proxy.address().port
+}
+
+test('a live control retries two lost handshake replies before its partner connects', { timeout: 5000 }, async t => {
+  const service = await nativeRelay(t)
+  const replies = []
+  const retry = Promise.withResolvers()
+  const proxy = await relayProxy(t, service.ports[1], (packet, reply, send) => {
+    if (reply && packet[0] !== 255) {
+      replies.push(packet)
+      if (replies.length < 3) return
+      retry.resolve()
+    }
+    send()
+  })
+  const a = nativePeer(t, 1, service.ports[0], true)
+  const b = nativePeer(t, 2, proxy, false)
+  b.receive(await a.offer())
+  const offer = await b.offer()
+  await retry.promise
+  a.receive(offer)
+  await Promise.all([a.finish(), b.finish()])
+  await service.finish()
+  assert.equal(replies.length, 3)
+  assert.deepEqual(replies[1], replies[0])
+  assert.deepEqual(replies[2], replies[0])
+})
+
+async function reorderFinalAck(t, dropResets) {
+  const service = await nativeRelay(t)
+  const acked = [false, false]
+  let delayed = false
+  let dropped = 0
+  const peers = await Promise.all(service.ports.map(async (port, i) => {
+    let finAck, timer
+    t.after(() => clearTimeout(timer))
+    const proxy = await relayProxy(t, port, (packet, reply, send) => {
+      const udx = packet.length >= 20 && packet[0] === 255 && packet[1] === 1
+      if (!reply) {
+        if (udx && (packet[2] & 2)) finAck = (packet.readUInt32LE(12) + 1) >>> 0
+        if (dropResets && udx && (packet[2] & 16)) {
+          dropped++
+          return
+        }
+        return send()
+      }
+      // The fixture uses data stream IDs 4001 and 4002. Delay the final
+      // standalone acknowledgment while passing all control traffic through.
+      if (udx && packet.readUInt32LE(4) === 4001 + i && packet.readUInt32LE(16) === finAck) {
+        acked[i] = true
+        if (packet[2] === 0 && acked.every(Boolean) && !delayed) {
+          delayed = true
+          timer = setTimeout(send, 25)
+          return
+        }
+      }
+      send()
+    })
+    return nativePeer(t, i + 1, proxy, i === 0)
+  }))
+  await negotiate(...peers)
+  await Promise.all(peers.map(peer => peer.finish()))
+  await service.finish()
+  assert(delayed)
+  if (dropResets) assert(dropped > 0)
+}
+
+test('a delayed final data ACK reaches its peer before control teardown', { timeout: 5000 }, async t => {
+  await reorderFinalAck(t, false)
+})
+
+test('the relay bounds its final drain when client control resets are lost', { timeout: 5000 }, async t => {
+  await reorderFinalAck(t, true)
 })

@@ -50,14 +50,14 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         std.sys.Stdio.write_err_bytes("Check configuration fields and stop the account service before replacing settings.\n")?
         return 1
     }
-    if action == "config" || action == "run" || action.starts_with("--") {
+    if action == "run" { return supervise(root)? }
+    if action == "config" || action.starts_with("--") {
         let .Some(text) = quince_store.config(root) else {
             std.sys.Stdio.write_err_bytes("Use configure FILE or configure - to set up this account.\n")?
             return 1
         }
         let .Some(cfg) = settings(text) else { return 1 }
         if action == "config" { std.sys.Stdio.write_out("$text\n")?; return 0 }
-        if action == "run" { return supervise(root, cfg)? }
         if !parent_running() { return 1 }
         if action == "--incoming" { return incoming_service(root, cfg, seed)? }
         if action == "--outgoing" { return outbox_service(root, cfg, seed)? }
@@ -94,7 +94,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         return 0
     }
     if action == "queue" {
-        let .Some(jobs) = quince_store.due(root, std.u64.MAX) else { return 1 }
+        let .Ok(jobs) = try quince_store.scheduled(root, std.u64.MAX) else { return 1 }
         for job in jobs { std.sys.Stdio.write_out("${job.id}\n")? }
         return 0
     }
