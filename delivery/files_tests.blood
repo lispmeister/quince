@@ -1,0 +1,60 @@
+namespace quince_delivery
+
+priv const FILE_TEST_ID: str = "0123456789abcdef0123456789abcdef"
+
+test "QFILE: require an exact capability in a single positive greeting" {
+    assert file_greeting("220 quince.local ESMTP quince QFILE/1\r\n")
+    assert file_greeting("220 QFILE/1 QPEER/1\r\n")
+    for line in [
+        "", "220 QFILE/1", "220 SMTP\r\n", "554 QFILE/1\r\n", "220-QFILE/1\r\n",
+        "220 \0 QFILE/1\r\n", "220 XQFILE/1\r\n", "220 QFILE/10\r\n", "220 X\r\n220 QFILE/1\r\n"
+    ] { assert !file_greeting(line) }
+}
+
+test "QFILE: strict fixed-size commands and little-endian control codes" {
+    for index in [0u64, 256, 16383, FILE_PREPARE, FILE_RECEIPT] {
+        let wire = file_command(FILE_TEST_ID, index)
+        assert wire.len() == 44
+        let (id, value) = file_operation(wire).get()?
+        assert id == FILE_TEST_ID && value == index
+        assert file_operation(wire.view_of()[..43]).is_none()
+        wire.push_byte(0)
+        assert file_operation(wire).is_none()
+    }
+    let wire = file_command(FILE_TEST_ID, 0x1234)
+    assert wire.byte(40) == 0x34 && wire.byte(41) == 0x12
+    assert file_operation(file_command("0123456789abcdef0123456789abcdeA", 0)).is_none()
+    assert file_operation(file_command("0123456789abcdef0123456789abcde/", 0)).is_none()
+    assert file_operation("QFILE/2 0123456789abcdef0123456789abcdefxxxx").is_none()
+}
+
+test "QFILE: only signed file size determines chunk bounds" {
+    let n = quince_mail.FILE_CHUNK
+    let size = quince_mail.MAX_FILE_BYTES
+    assert chunk_bytes(0, 0).is_none()
+    assert chunk_bytes(1, 0) == .Some(1)
+    assert chunk_bytes(n, 0) == .Some(n)
+    assert chunk_bytes(n, 1).is_none()
+    assert chunk_bytes(n + 7, 1) == .Some(7)
+    assert chunk_bytes(size, (size / n) - 1) == .Some(n)
+    assert chunk_bytes(size, size / n).is_none()
+    assert chunk_bytes(size + 1, 0).is_none()
+    assert chunk_bytes(size, std.u64.MAX).is_none()
+}
+
+test "QFILE: exact data echo, bounded records, and no bytes after completion" {
+    let command = file_command(FILE_TEST_ID, 5)
+    let reply = std.bytes.Bytes.new()
+    assert !append_file_reply(mut reply, command, 5, file_command(FILE_TEST_ID, 6))
+    assert !append_file_reply(mut reply, command, 5, file_command("ffffffffffffffffffffffffffffffff", 5))
+    assert !append_file_reply(mut reply, command, 5, [])
+    assert !append_file_reply(mut reply, command, 5, "tail")
+    assert append_file_reply(mut reply, command, 5, command)
+    assert append_file_reply(mut reply, command, 5, "12")
+    assert !append_file_reply(mut reply, command, 5, "3456")
+    assert append_file_reply(mut reply, command, 5, "345")
+    assert !append_file_reply(mut reply, command, 5, "6")
+    assert std.bytes.eq(reply.view_of()[FILE_HEADER..], "12345")
+    let huge = std.Vec.filled(RECORD_BYTES + 1, 0u8)
+    assert !append_file_reply(mut reply, command, quince_mail.FILE_CHUNK, huge)
+}
