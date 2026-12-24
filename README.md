@@ -89,7 +89,7 @@ Search each inbox with `thread` set to the URL-encoded original Message-ID. Each
 
 - [Account configuration, backups and routing](app/README.md) and [persistent storage](storage/README.md)
 - [Peer grants, revocation, presence, introductions and optional directory](docs/native-peers.md)
-- [Plan 002](QUINCE-BLOOD-PLAN-002.md), [verification workflow](.github/workflows/blood.yml), [release checks](release/README.md) and [porting defects](BUGS-FOUND-DURING-PORTING.log)
+- [Plan 002](QUINCE-BLOOD-PLAN-002.md), [acceptance report and checksums](docs/native-acceptance.md), [verification workflow](.github/workflows/blood.yml), [release checks](release/README.md) and [porting defects](BUGS-FOUND-DURING-PORTING.log)
 - [MIT license](LICENSE)
 
 ## Original JavaScript application

@@ -735,3 +735,10 @@ A declared name still excludes the attachment body when a section is
 missing or malformed. Existing I1 caches rebuild as I2 from signed mail.
 Verified the I1 to I2 transition with a real message from 0548373.
 interop/agent/workflows.py checks SMTP, raw POP3 retrieval and search.
+
+2026-12-24 | qui-sgis | app/rendezvous.blood and app/file_service.blood | resolved
+The shared destination lock and mail priority passed macOS ARM64's native
+application and transfer step in job 159543519783. Both directions arrived
+during the clean Linux 1 GiB restart at 372,768,768 and 464,519,168
+verified bytes. The slower 128 MiB disk run also delivered both directions
+before completion.

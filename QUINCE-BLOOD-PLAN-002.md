@@ -2,9 +2,9 @@
 
 **Feature completion plan** · 24 December 2026 · `blood-rewrite` · [HTML edition](QUINCE-BLOOD-PLAN-002.html)
 
-**M1–M10 are complete. Start with M11.** Two authorized native Quince accounts should be able to exchange signed mail, transfer large files without putting the bytes in MIME, resume after a restart and continue exchanging mail during the transfer.
+**M11–M14 passed on 24 December 2026.** Two authorized native Quince accounts can exchange signed mail, transfer large files without putting the bytes in MIME, resume after a restart and continue exchanging mail during the transfer. See the [acceptance report](docs/native-acceptance.md) for the tested revisions, results and limits.
 
-Budget **2–4 hours for M11** and **6–12 hours for all four milestones** with the same parallel agent capacity as the port. These are elapsed-time forecasts. The [effort breakdown](#6-effort-and-sequencing) explains what they include.
+We estimated **2–4 hours for M11** and **6–12 hours for all four milestones** with the same parallel agent capacity as the port. These were elapsed-time forecasts. The [effort breakdown](#6-effort-and-sequencing) explains what they include.
 
 ## 1. Native baseline
 
@@ -17,7 +17,7 @@ Budget **2–4 hours for M11** and **6–12 hours for all four milestones** with
 | M7–M8 · Connectivity across networks | [Isolated NAT tests](interop/nat/README.md) and [blind relay fallback](interop/relay/README.md) |
 | M9–M10 · Native mail and agent access | [Signed SMTP with durable delivery](interop/delivery/README.md), [inbox and queue](storage/README.md), [HTTP, SSE and POP3](agent/README.md), [supervised accounts](app/README.md) |
 
-The baseline passed 254 tests on each Blood engine, Linux x86-64 and macOS ARM64 CI, and five local network namespace scenarios. The hosted Linux runner skipped the namespace lab. Those results cover the existing mail system. M11–M14 still need their own evidence.
+The baseline passed 254 tests on each Blood engine, Linux x86-64 and macOS ARM64 CI, and five local network namespace scenarios. The hosted Linux runner skipped the namespace lab. Those results cover the existing mail system. The [acceptance report](docs/native-acceptance.md) records the separate M11–M14 results.
 
 ## 2. Scope decisions
 
