@@ -742,3 +742,104 @@ application and transfer step in job 159543519783. Both directions arrived
 during the clean Linux 1 GiB restart at 372,768,768 and 464,519,168
 verified bytes. The slower 128 MiB disk run also delivered both directions
 before completion.
+
+2026-12-24 | qui-1vmv | N01 P1 | 71aa396 agent/files.blood:20 and storage/transfers_publish.blood:95,147 | open
+Receive report.pdf, move it out of media, then receive different bytes with
+the same name from the same peer. Both completed records advertise the
+same path. HTTP GET for the original message returns 200 with the new bytes.
+
+2026-12-24 | qui-1vmv | N02 P2 | 71aa396 storage/transfers.blood:237,391 and storage/transfers_publish.blood:147 | open
+Copy a stopped account preserving modes and timestamps. The restored
+attachment is byte-identical and marked complete, but HTTP changes from
+200 to 404. The saved inode and ctime also govern retained quota accounting.
+
+2026-12-24 | qui-1vmv | N03 P2 | 71aa396 delivery/files.blood:101,257 and app/file_service.blood:84 | open
+Cancel a sender snapshot before flushing or after delivery. The receiver
+gets a temporary yield when the sender cannot open the removed hash table.
+Two manual fetches and repeated automatic attempts remained interrupted
+at zero bytes with no prospect of retrieving the cancelled file.
+
+2026-12-24 | qui-1vmv | N04 P2 | 71aa396 storage/inbox.blood:85 and storage/transfers.blood:282 | open
+Allow the account's own key and send to it. Plain mail arrived. Adding
+--file returned 75 and left the job queued. The incoming offer conflicts
+with its own outgoing checkpoint. Supervised delivery also kept retrying.
+
+2026-12-24 | qui-1vmv | N05 P2 | 71aa396 app/outgoing.blood:96 and app/file_service.blood:21 | open
+Run an empty manual worker for a peer who already sent an offer.
+Fetching from that peer fails before dialing. Stopping only the worker
+makes the same fetch succeed. Idle polling holds the destination lock.
+
+2026-12-24 | qui-1vmv | N06 P2 | 71aa396 app/network.blood:104,159 | open
+Grant a peer after serve reports readiness. The first send queued with
+exit 75 and the second arrived. The first relay-serve control open also
+failed after a new grant. Both use a contact list read before waiting.
+
+2026-12-24 | qui-1vmv | N07 P2 | hyperdht e222898 negotiated.blood:215 and punch.blood:74 | open
+With two supervised accounts and an isolated JS 6.29.0 seed, losing the
+first routed handshake reply left both repeated requests unanswered.
+The receiver was already waiting for punch messages. Delivery needed
+a new queue attempt. The control delivered on the first attempt.
+
+2026-12-24 | qui-1vmv | N08 P2 | 71aa396 app/bootstrap.blood:17 and storage/contacts.blood:9 | open
+Hold the disposable bootstrap account directory lock for three seconds
+after readiness. The server exited 1 after about 2.3 seconds, dropping
+registrations. Contact refresh loses the temporary lock error.
+
+2026-12-24 | qui-1vmv | N09 P2 | 71aa396 mail/metadata.blood:25 and mail/parsed.blood:244 | open
+Submit References containing <topic=abc@example.net> and a second parent
+over SMTP. Both survived in raw mail. Detail omitted the first, thread
+search returned zero and using the first for an HTTP reply returned 422.
+
+2026-12-24 | qui-1vmv | N10 P2 | 71aa396 storage/search.blood:46,80,109 | open
+Submit 53,300 lines of id followed by 126 tabs and CRLF as tab-separated
+text. The 6,929,453-byte message was accepted, but escaped cache JSON
+exceeded 12 MiB. Reindex exited 1. Search matched without saving an index.
+
+2026-12-24 | qui-1vmv | N11 P3 | 71aa396 storage/transfers.blood:146 | open
+Terminate both processes after 524,288 bytes of a manual fetch. With
+neither process alive the recipient still displayed active and the
+sender interrupted. Only outgoing sessions have a lease check on display.
+
+2026-12-24 | qui-1vmv | N12 P3 | 71aa396 agent/routes.blood:63,76 | open
+Reply to a message with an ancestor and explicitly send references: [].
+The old ancestor is inherited and searchable just as when the field is
+omitted. The API documents inheritance for omitted references.
+
+2026-12-24 | qui-1vmv | N13 P3 | 71aa396 agent/server.blood:62,87 | undocumented limit
+Submit 160,083 bytes via HTTP at 5,000 bytes per half second. The client
+received a broken pipe after 15.5 seconds despite progress. Nothing was
+queued. The HTTP read timer is absolute. The guide describes idle closure.
+
+2026-12-24 | qui-1vmv | N14 P3 | 71aa396 storage/queue.blood:91 and README.md:56 | open
+A timed-out send and a rejected delivery each incremented attempts but
+left reason empty. Troubleshooting advises checking a stored reason.
+Only blocked recipients and unsupported file mode produce text.
+
+2026-12-24 | qui-1vmv | J01 P2 | Quince 0.1.2 src/queue/queue.ts:19,98,158 | open in JS reference
+Load a queued message with a 100 ms delay. No due event after 210 ms.
+For two jobs added 45 ms apart, removing the first on success leaves
+the second due without an event. Neither path rearms the timer.
+
+2026-12-24 | qui-1vmv | J02 P2 | Quince 0.1.2 src/http/server.ts:129 | open in JS reference
+Split the UTF-8 bytes of the final character in café between socket
+events for a JSON send request. The compiled handler delivered two
+replacement characters because it decoded each piece separately.
+
+2026-12-24 | qui-1vmv | J03 P2 | Quince 0.1.2 src/inbox.ts:39,83 | open in JS reference
+Store a message with only From and To headers. Body lines beginning
+Subject: meeting and X-Quince-Message-Type: review-request became inbox
+metadata because extraction searched the whole message.
+
+2026-12-24 | qui-1vmv | J04 P3 | Quince 0.1.2 src/gate-rules.ts:88 and src/http/handlers.ts:614 | open in JS reference
+Reorder two gate rules as [A,A,B]. Reloading returned three entries.
+The handler accepts repeated IDs and reorderRules persists each copy.
+
+2026-12-24 | qui-1vmv | T01 P1 | 71aa396 test/run-tests.sh:59,72,1133 | open in archived harness
+Inspection shows setup and exit both signal processes on six fixed ports,
+including native SMTP and POP3 defaults, and remove a shared temporary
+directory. This can stop unrelated services. The script was not run.
+
+2026-12-24 | qui-1vmv | T02 P3 | 71aa396 test/run-tests.sh:862,904 | open in archived harness
+Inspection shows any Message-ID in the newest file passes the delivery
+check. When the expected subject appears, both branches of the count
+check pass. These assertions can miss incorrect delivery or filtering.
