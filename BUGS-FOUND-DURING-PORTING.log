@@ -498,3 +498,17 @@ only that automatic probe in the fixture kept 100/100 peers firewalled.
 The suite now checks the firewall flag as well as the absent remote address
 and the actual punch port change. Both stock roles and all 20 maintained
 route cases passed on Linux. No production networking changes.
+
+2026-12-24 | qui-ocnr | 4d2cfaf agent/routes.blood:102–146 | observed README compatibility gap
+Send to an allowed alias with contentType text/html, messageType review-request
+and a valid inReplyTo value. Two native accounts on a private seed delivered
+the message after HTTP 202. The raw MIME contained text/plain and neither
+X-Quince-Message-Type nor In-Reply-To. No error warns the caller about
+lost metadata. The native API currently documents a smaller request schema.
+
+2026-12-24 | qui-ocnr | 4d2cfaf agent/routes.blood:54–68 | observed README compatibility gap
+With one stored message, query /api/inbox separately with unmatched from,
+subject, q, type, thread and in-reply-to values and a future after timestamp.
+All seven requests returned 200 and the unrelated message. Only limit and
+offset changed the selection. Agents relying on the original filters can
+act on the wrong mail. See BLOOD-README-COMPARISON.md for the assessment.

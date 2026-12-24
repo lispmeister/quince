@@ -9,6 +9,8 @@ Use [account configuration and delivery](app/README.md#run-an-account) for the s
 ~/.local/bin/quince ./my-account init
 ```
 
+Before moving an existing account or agent, read [what changes for users on the Blood branch](BLOOD-README-COMPARISON.md). Use a separate account directory. Native and original Quince daemons use different mail protocols and storage formats.
+
 ## Original JavaScript application
 
 The remainder of this README documents the reference implementation.
