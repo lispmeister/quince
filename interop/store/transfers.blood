@@ -25,6 +25,9 @@ priv fn files(root: str, args: [str]) -> u8
         for offer in values {
             if !quince_store.register_locked(base, offer) { return 1 }
         }
+    } else if op == "work" {
+        let .Some(rows) = quince_store.transfer_work(root) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(rows))?
     } else if op == "list" {
         let .Some(rows) = quince_store.transfers(root) else { return 1 }
         std.sys.Stdio.write_out(std.json.encode(rows))?

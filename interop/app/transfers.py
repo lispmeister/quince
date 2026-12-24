@@ -184,6 +184,10 @@ def exercise(base, cli, size, stack):
 
 
 if __name__ == "__main__":
+    # An exec from a build shell can inherit earlier child peaks (e.g.
+    # the compiler). Measure only processes spawned by this exercise.
+    if resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss:
+        sys.exit(subprocess.call([sys.executable, "-I", "-B", *sys.argv]))
     parser = argparse.ArgumentParser()
     parser.add_argument("cli", type=Path)
     parser.add_argument("--mib", type=int, default=64)

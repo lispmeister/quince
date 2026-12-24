@@ -635,3 +635,17 @@ one durable chunk, then delivers just the remaining chunk in over 8 s.
 SIGKILL also skipped outgoing active -> interrupted. The server now holds
 a kernel lease on the manifest. Views show a stopped sender as interrupted
 even before restart. Verified sender-only recovery with unchanged progress.
+
+2026-12-24 | qui-kd4e | storage/transfers.blood and app/file_service.blood | resolved
+Terminal transfers retained up to 1 MiB of chunk hashes each outside
+quota. Idle workers decoded the whole history four times a second.
+Release sidecars on cancellation or acknowledged completion and retain
+the offer fingerprint and summary. Check directory versions before
+polling work markers. Reconcile coarse timestamps every ten seconds.
+Tested 32 stage/cancel cycles, interrupted cleanup and receipt replay.
+
+2026-12-24 | qui-kd4e | interop/app/transfers.py | resolved
+The RSS assertion reported a 1001.6 MiB peak after exec from a build
+shell with compiler usage in RUSAGE_CHILDREN. Use a fresh child in that
+case. With a preceding 300 MB allocation the 64 MiB restart exercise
+now records 28.2 MiB.

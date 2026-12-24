@@ -52,9 +52,20 @@ priv fn transfer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
     let lock = quince_store.transfer_lock(root)?
     defer std.os.close_quiet(move lock)
     let backoff = Map.new<str, FileRetry>()
+    let version = ""
+    let refresh: u64 = 0
+    let items: Vec<quince_store.Transfer> = []
     while parent_running() {
         std.sys.Clock.sleep(std.time.millis(250))
-        let .Some(items) = quince_store.transfers(root) else { continue }
+        // Directory updates include both checkpoint and contact changes.
+        // Fall back to a periodic scan on coarse timestamp filesystems.
+        let current = quince_store.mail_versions(root)
+        if current.transfers != version || now_ms() >= refresh {
+            let .Some(work) = quince_store.transfer_work(root) else { continue }
+            items = move work
+            version = move current.transfers
+            refresh = now_ms() + 10000
+        }
         let next = Map.new<str, FileRetry>()
         for item in items {
             if !parent_running() { return 0 }

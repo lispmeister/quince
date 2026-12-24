@@ -164,6 +164,7 @@ try {
   assert.equal(item(b, id).path, offer.name)
   assert.equal(item(b, id).state, 'complete')
   assert.equal(item(b, id).receipt, false)
+  assert(JSON.parse(file(b, 'work')).some(row => row.offer.id === id))
   assert(media(offer.name).equals(bytes))
   file(a, 'receipt', [id, carol], '', 1)
   file(a, 'receipt', [id, bob])
@@ -172,6 +173,10 @@ try {
   file(b, 'receipt', [id, alice])
   assert(item(b, id).receipt)
   register(offer)
+  for (const root of [a, b]) {
+    assert(!existsSync(join(root, 'transfers', id + '.hashes')))
+    assert(!JSON.parse(file(root, 'work')).some(row => row.offer.id === id))
+  }
   assert.equal(item(b, id).state, 'complete')
   file(b, 'control', [id, 'cancel'], '', 1)
   file(a, 'read', [id, bob, 0], '', 1)
@@ -253,6 +258,19 @@ try {
   assert(!existsSync(part(c, extra.id)))
   file(c, 'control', [large.id, 'cancel'])
   register(extra, 0, c)
+  assert(!existsSync(join(c, 'transfers', large.id + '.hashes')))
+  const before = JSON.parse(file(a, 'work'))
+  const history = JSON.parse(file(a, 'list')).length
+  for (let i = 0; i < 32; ++i) {
+    const next = stage()
+    file(a, 'control', [next.id, 'cancel'])
+    assert(!existsSync(join(a, 'transfers', next.id + '.hashes')))
+  }
+  // Recover a crash after a durable terminal checkpoint, before unlink.
+  writeFileSync(join(a, 'transfers', cancel.id + '.hashes'), cancel.hashes, { mode: 0o600 })
+  assert.deepEqual(JSON.parse(file(a, 'work')), before)
+  assert(!existsSync(join(a, 'transfers', cancel.id + '.hashes')))
+  assert.equal(JSON.parse(file(a, 'list')).length, history + 32)
   console.log(`QFILE durable store: ${checks} process calls passed`)
 } finally {
   rmSync(scratch, { recursive: true, force: true })

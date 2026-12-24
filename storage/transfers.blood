@@ -160,7 +160,7 @@ priv fn find_transfer(root: str, id: str, full: bool) -> Option<Transfer> needs 
     let .Ok(dir) = try folder(base, "transfers") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let .Some(cp) = checkpoint(dir, id) else { return .None }
-    if full {
+    if full && !compacted(cp.item) {
         let .Some(offer) = manifest(dir, cp) else { return .None }
         cp.item.offer = move offer
     }
@@ -176,13 +176,17 @@ pub fn transfer_summary(root: str, id: str) -> Option<Transfer> needs { std.os.L
 }
 
 priv fn transfer_ids(dir: std.os.DirFd) -> Option<Vec<str>> needs { std.os.Libc } {
+    record_ids(dir, ".meta")
+}
+
+priv fn record_ids(dir: std.os.DirFd, suffix: str) -> Option<Vec<str>> needs { std.os.Libc } {
     let .Ok(scan) = try dir.open_dir_at_nofollow(".") else { return .None }
     defer std.os.DirFd.close_quiet(move scan)
     let .Ok(entries) = try scan.list_dir() else { return .None }
     let result: Vec<str> = []
     for entry in entries {
-        if entry.name.ends_with(".meta") {
-            let id = entry.name[..entry.name.len() - 5]
+        if entry.name.ends_with(suffix) {
+            let id = entry.name[..entry.name.len() - suffix.len()]
             if !file_id(id) { return .None }
             result.push(id.clone())
         }
@@ -191,20 +195,37 @@ priv fn transfer_ids(dir: std.os.DirFd) -> Option<Vec<str>> needs { std.os.Libc 
     .Some(move result)
 }
 
+priv fn compacted(item: Transfer) -> bool {
+    item.state == "cancelled" || item.receipt
+}
+
 pub fn transfers(root: str) -> Option<Vec<Transfer>> needs { std.os.Libc } {
+    scan_transfers(root, false)
+}
+
+// The digest table doubles as a durable work marker. Retain it through
+// publication until the receipt is acknowledged, including empty files.
+// Terminal metadata alone proves replay and keeps the history readable.
+pub fn transfer_work(root: str) -> Option<Vec<Transfer>> needs { std.os.Libc } {
+    scan_transfers(root, true)
+}
+
+priv fn scan_transfers(root: str, work: bool) -> Option<Vec<Transfer>> needs { std.os.Libc } {
     let .Ok(base) = try locked(root) else { return .None }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "transfers") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(ids) = transfer_ids(dir) else { return .None }
+    let .Some(ids) = record_ids(dir, if work { ".hashes" } else { ".meta" }) else { return .None }
     let rows: Vec<Transfer> = []
     for id in ids {
+        // A crash during registration can leave an orphan sidecar.
+        if work && available(dir, "$id.meta") { continue }
         let .Some(cp) = checkpoint(dir, id) else { return .None }
-        // A crash between terminal metadata and unlink must not retain
-        // a staged snapshot or cancelled partial indefinitely.
-        if (cp.item.state == "cancelled" || (cp.item.outgoing && cp.item.receipt)) &&
-           exists(dir, "$id.part") == .Some(true) {
-            let _ = remove_part(dir, id)
+        if compacted(cp.item) {
+            if !available(dir, "$id.hashes") || !available(dir, "$id.part") {
+                let _ = remove_part(dir, id)
+            }
+            if work { continue }
         }
         rows.push(show_transfer(base, move cp.item))
     }
@@ -274,6 +295,8 @@ pub fn can_register_locked(base: std.os.DirFd, files: [quince_mail.Offer]) -> bo
 priv fn remove_part(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
     let .Some(found) = exists(dir, "$id.part") else { return false }
     if found && (try dir.unlink_at("$id.part", 0)).is_err() { return false }
+    let .Some(table) = exists(dir, "$id.hashes") else { return false }
+    if table && (try dir.unlink_at("$id.hashes", 0)).is_err() { return false }
     (try dir.sync()).is_ok()
 }
 
@@ -290,7 +313,7 @@ pub fn register_locked(base: std.os.DirFd, offer: quince_mail.Offer) -> bool nee
     if found {
         let .Some(cp) = checkpoint(dir, id) else { return false }
         if cp.item.outgoing || cp.proof != fingerprint(std.json.encode(offer)) { return false }
-        if manifest(dir, cp).is_none() && (try persist(dir, "$id.hashes", offer.hashes, true)).is_err() {
+        if !compacted(cp.item) && manifest(dir, cp).is_none() && (try persist(dir, "$id.hashes", offer.hashes, true)).is_err() {
             return false
         }
         return (try dir.sync()).is_ok()
@@ -358,7 +381,7 @@ pub fn receipt(root: str, id: str, peer: str) -> bool needs { std.os.Libc, std.s
         cp.item.verified = cp.item.offer.size
         if !save_checkpoint(dir, cp, true) { return false }
     }
-    !cp.item.outgoing || remove_part(dir, id)
+    remove_part(dir, id)
 }
 
 priv fn stamp(st: std.sys.CStat) -> str {
