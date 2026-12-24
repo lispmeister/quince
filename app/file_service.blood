@@ -18,6 +18,8 @@ priv fn fetch_file(root: str, seed: [u8; 32], id: str, peer: dht_rpc.Peer) -> bo
     let .Some(item) = quince_store.transfer_summary(root, id) else { return false }
     if !eligible(item) || !quince_store.allowed(root, item.offer.sender) { return false }
     let .Some(remote) = key(item.offer.sender) else { return false }
+    let session = quince_store.destination_lock(root, remote)?
+    defer std.os.close_quiet(move session)
     let client = dial(seed, remote, peer, true)?
     defer hyperdht.direct_close(move client)
     quince_delivery.pull_file(mut client, root, id, std.sys.Clock.now() + IO_NS)?
@@ -63,6 +65,11 @@ priv fn transfer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
                 next.insert(id.clone(), move retry)
                 continue
             }
+            let .Some(remote) = key(item.offer.sender) else { continue }
+            let .Ok(session) = try quince_store.destination_lock(root, remote) else { continue }
+            defer std.os.close_quiet(move session)
+            let .Ok(due) = try quince_store.scheduled(root, now_ms()) else { continue }
+            if (due.any { job => job.to == item.offer.sender }) { continue }
             let result = pull_by_key(root, cfg, seed, id, item.offer.sender) ?? false
             if !result {
                 let _ = quince_store.transfer_state(root, id, "interrupted")

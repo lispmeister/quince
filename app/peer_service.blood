@@ -6,6 +6,8 @@ priv fn notify_peer(root: str, cfg: Settings, seed: [u8; 32], peer: str, request
 {
     let .Some(remote) = key(peer) else { return false }
     if !quince_store.allowed(root, peer) { return false }
+    let session = quince_store.destination_lock(root, remote)?
+    defer std.os.close_quiet(move session)
     let client = connect_by_key(cfg, seed, remote)?
     defer hyperdht.direct_close(move client)
     quince_delivery.update_peer(mut client, root, request, std.sys.Clock.now() + 6000000000)?

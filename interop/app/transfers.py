@@ -153,9 +153,14 @@ def exercise(base, cli, size, stack):
     reverse = b.run("enqueue", a.key, "Reply", "Got it").split()[1]
     wait(lambda: follow in b.run("inbox").splitlines())
     concurrent = b.items()[name]["verified"]
-    wait(lambda: reverse in a.run("inbox").splitlines())
+    try:
+        wait(lambda: reverse in a.run("inbox").splitlines())
+    except AssertionError as error:
+        raise AssertionError((a.lines, b.lines, b.run("queue", "--all"), b.items()[name])) from error
+    reverse_at = b.items()[name]["verified"]
     if size >= 512:
         assert checkpoint < concurrent < size * 1024**2, concurrent
+        assert checkpoint < reverse_at < size * 1024**2, reverse_at
     wait(lambda: len(b.items()) == 3 and all(i["receipt"] for i in b.items().values()), 300)
     assert all(i["receipt"] for i in a.items().values())
     assert b.items()[name]["id"] == ident and b.items()[name]["verified"] == size * 1024**2
@@ -171,7 +176,7 @@ def exercise(base, cli, size, stack):
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
         assert digest.digest() == expected.digest()
-    print(f"PASS {size} MiB sha256={expected.hexdigest()} concurrent mail at {concurrent} bytes, "
+    print(f"PASS {size} MiB sha256={expected.hexdigest()} concurrent mail at {concurrent}/{reverse_at} bytes, "
           f"{time.monotonic() - start:.2f}s including restart, {b.lines.count('route direct')} new direct sessions")
 
 

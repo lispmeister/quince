@@ -588,3 +588,11 @@ grant boundary. If the process dies after saving the decision, the missing
 grant requires explicit approval again. The zero-limit reproducer now
 leaves a pending request and no grant. interop/store/peers.mjs also tests
 replay after simulated process death between those writes.
+
+2026-12-24 | qui-sgis | a90ea66 app/rendezvous.blood and file_service.blood | observed
+macOS ARM64 job 159529472898 failed the 64 MiB restart fixture. After
+resuming from 22,544,384 verified bytes the reverse message did not arrive
+within 30 seconds. The SMTP and file workers could dial the same peer's
+single listener in competition and mail would enter exponential backoff.
+Coordinate initiators with the destination lock. Keep mail due while a
+file session owns it, then yield to due mail before the next file pull.
