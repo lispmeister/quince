@@ -1,150 +1,97 @@
+
 # Agent Instructions
 
-This project uses **bd** (beads) for issue tracking. Run `bd onboard` to get started.
+## Task Tracking
 
-## Quick Reference
+This project uses the Ticket CLI (`tk`) for task management.
 
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
+- Always use `tk` commands. Never use markdown TODO lists or Beads.
+- Run `tk ready` to list open/in-progress tickets whose dependencies are resolved.
+- Run `tk show <id>` to read a ticket's full description and acceptance criteria before starting work.
+
+### Creating tickets
+
+Title is a **positional argument**, not a flag:
+
+```
+tk create "Title here" -t task -p 1 -a lispmeister \
+  -d "Description" \
+  --acceptance "Acceptance criteria"
 ```
 
-## Non-Interactive Shell Commands
+Types: `bug` | `feature` | `task` | `epic` | `chore`
+Priority: `0` (highest) → `4` (lowest). P1 = `-p 1`, P2 = `-p 2`, etc.
 
-**ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.
+### Working a ticket
 
-Shell commands like `cp`, `mv`, and `rm` may be aliased to include `-i` (interactive) mode on some systems, causing the agent to hang indefinitely waiting for y/n input.
-
-**Use these forms instead:**
-```bash
-# Force overwrite without prompting
-cp -f source dest           # NOT: cp source dest
-mv -f source dest           # NOT: mv source dest
-rm -f file                  # NOT: rm file
-
-# For recursive operations
-rm -rf directory            # NOT: rm -r directory
-cp -rf source dest          # NOT: cp -r source dest
+```
+tk start <id>              # mark in_progress when you begin
+tk add-note <id> "text"    # record progress or observations mid-session
+tk close <id>              # mark closed when acceptance criteria are met
 ```
 
-**Other commands that may prompt:**
-- `scp` - use `-o BatchMode=yes` for non-interactive
-- `ssh` - use `-o BatchMode=yes` to fail instead of prompting
-- `apt-get` - use `-y` flag
-- `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
+Partial ID matching works: `tk show igam` resolves to `eig-igam`.
 
-<!-- BEGIN BEADS INTEGRATION profile:full hash:d4f96305 -->
-## Issue Tracking with bd (beads)
+## Lab Journal
 
-**IMPORTANT**: This project uses **bd (beads)** for ALL issue tracking. Do NOT use markdown TODOs, task lists, or other tracking methods.
+Eigenforge has a structured engineering lab journal for recording selected
+sessions.
 
-### Why bd?
+This workflow is adapted from
+<https://github.com/lispmeister/lab-journal>, which follows Howard M. Kanare's
+laboratory notebook principles: permanence, immediacy, self-containment,
+completeness, and witnessing.
 
-- Dependency-aware: Track blockers and relationships between issues
-- Git-friendly: Dolt-powered version control with native sync
-- Agent-optimized: JSON output, ready work detection, discovered-from links
-- Prevents duplicate tracking systems and confusion
+## When To Use It
 
-### Quick Start
+Only create or update lab journal entries when the user explicitly asks for a
+journal entry, asks to use the lab journal, or asks to record the session.
 
-**Check for ready work:**
+Do not create or update journal files by default for ordinary code, spec,
+architecture, or project-decision work.
 
-```bash
-bd ready --json
-```
+## Starting A Requested Journal Entry
 
-**Create new issues:**
+1. Copy `lab-journal/TEMPLATE.md` to `lab-journal/journal-YYYY-MM-DD.md`.
+   Append `b`, `c`, and so on for multiple entries on the same date.
+2. Fill in date, session goals, and known context before starting work.
 
-```bash
-bd create "Issue title" --description="Detailed context" -t bug|feature|task -p 0-4 --json
-bd create "Issue title" --description="What this issue is about" -p 1 --deps discovered-from:bd-123 --json
-```
+## During A Requested Journal Entry
 
-**Claim and update:**
+- Record observations, decisions, commands, errors, and results as the session
+  proceeds.
+- Use tables for structured data such as issue/fix lists, test results,
+  tradeoffs, and before/after measurements.
+- Fill in the Hypothesis vs Measured Impact table whenever the work is
+  testable. State the expected outcome before running the verification.
+- Record failures, rejected approaches, and rollbacks. They are part of the
+  experimental record.
+- Link to commits, specs, issue IDs, command output, and artifacts rather than
+  duplicating everything in prose.
 
-```bash
-bd update <id> --claim --json
-bd update bd-42 --priority 1 --json
-```
+## Ending A Requested Journal Entry
 
-**Complete work:**
+Fill in the footer block:
 
-```bash
-bd close bd-42 --reason "Completed" --json
-```
+- `Signed / Date`: full ISO timestamp.
+- `Participants & Tools`: people, agent/model, language/runtime versions, and
+  notable tools.
+- `Commit / Witness`: commit hashes or pending witness information.
+- `Related Specs / Issues`: specs, issues, beads, or other durable references.
+- `Next journal entry`: expected next filename.
 
-### Issue Types
+After committing, update `lab-journal/index.md` with one chronological row for
+the entry.
 
-- `bug` - Something broken
-- `feature` - New functionality
-- `task` - Work item (tests, docs, refactoring)
-- `epic` - Large feature with subtasks
-- `chore` - Maintenance (dependencies, tooling)
+## Rules
 
-### Priorities
+- Entries are append-only. Do not delete or rewrite history. Add a dated
+  correction that references the original entry when needed.
+- Each entry should stand alone well enough for a future reader to understand
+  what was attempted, what happened, and what was concluded.
+- Attachments go in `lab-journal/attachments/` with date-prefixed filenames.
+- The journal is non-authoritative for Eigenforge control decisions. It is a
+  human engineering record; the durable runtime ledger remains the authority
+  for control events.
 
-- `0` - Critical (security, data loss, broken builds)
-- `1` - High (major features, important bugs)
-- `2` - Medium (default, nice-to-have)
-- `3` - Low (polish, optimization)
-- `4` - Backlog (future ideas)
 
-### Workflow for AI Agents
-
-1. **Check ready work**: `bd ready` shows unblocked issues
-2. **Claim your task atomically**: `bd update <id> --claim`
-3. **Work on it**: Implement, test, document
-4. **Discover new work?** Create linked issue:
-   - `bd create "Found bug" --description="Details about what was found" -p 1 --deps discovered-from:<parent-id>`
-5. **Complete**: `bd close <id> --reason "Done"`
-
-### Auto-Sync
-
-bd automatically syncs via Dolt:
-
-- Each write auto-commits to Dolt history
-- Use `bd dolt push`/`bd dolt pull` for remote sync
-- No manual export/import needed!
-
-### Important Rules
-
-- ✅ Use bd for ALL task tracking
-- ✅ Always use `--json` flag for programmatic use
-- ✅ Link discovered work with `discovered-from` dependencies
-- ✅ Check `bd ready` before asking "what should I work on?"
-- ❌ Do NOT create markdown TODO lists
-- ❌ Do NOT use external issue trackers
-- ❌ Do NOT duplicate tracking systems
-
-For more details, see README.md and docs/QUICKSTART.md.
-
-## Landing the Plane (Session Completion)
-
-**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `git push` succeeds.
-
-**MANDATORY WORKFLOW:**
-
-1. **File issues for remaining work** - Create issues for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **PUSH TO REMOTE** - This is MANDATORY:
-   ```bash
-   git pull --rebase
-   bd dolt push
-   git push
-   git status  # MUST show "up to date with origin"
-   ```
-5. **Clean up** - Clear stashes, prune remote branches
-6. **Verify** - All changes committed AND pushed
-7. **Hand off** - Provide context for next session
-
-**CRITICAL RULES:**
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
-
-<!-- END BEADS INTEGRATION -->
