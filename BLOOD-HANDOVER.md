@@ -16,13 +16,17 @@
 
 **M7 accepted locally.** The [NAT lab](interop/nat/README.md) checks two isolated Linux gateways, stable IPv4 mappings and direct encrypted streams. See [the experiment](.tickets/qui-dxcg.md).
 
-**M8 integration.** The [relay runner](interop/relay/README.md) compares JS pairing and forwards encrypted UDX between two native peers through a third process. See [the data plane](.tickets/qui-tglw.md).
+**M8 accepted.** The [relay runner](interop/relay/README.md) compares JS pairing and forwards encrypted UDX between two native peers through a third process. See [the data plane](.tickets/qui-tglw.md).
+
+**M9 integration.** The [native application](app/README.md) sends signed MIME over authenticated SMTP. The [delivery probe](interop/delivery/README.md) covers storage acknowledgement, failures and duplicate handling. See [the CLI ticket](.tickets/qui-34sm.md).
+
+**M10 integration.** The [private store](storage/README.md) and [agent interface](agent/README.md) share a durable queue and inbox across processes. See [agent verification](.tickets/qui-jtgc.md) and [platform checks](.tickets/qui-0bm6.md).
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
-### Suggested goal for the next agent
+### Reproducing the milestone demonstrations
 
-> Implement the native Blood rewrite in Plan 001, starting with Compact Encoding. Work through M1–M10 in dependency order, proving interoperability with the pinned reference implementations at each milestone. Preserve upstream tests and history, publish reproducible results, and leave each session with a pushed commit and a clear point to resume. The end-to-end demonstration is authenticated SMTP delivery between two Blood peers with whitelist enforcement, verified message signatures, durable local mail and retries, direct NAT traversal and encrypted relay fallback.
+Use the [native quick start](app/README.md) and the [CI workflow](.github/workflows/blood.yml) for the supported commands. Record new findings in the [append-only porting log](BUGS-FOUND-DURING-PORTING.log).
 
 ## What the user wants
 
@@ -49,7 +53,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-tglw
+tk show qui-0bm6
 blood update
 blood --version
 gh auth status --hostname github.com
@@ -74,6 +78,10 @@ interop/udx/run.sh
 interop/dht/run.sh
 interop/nat/run.sh
 interop/relay/run.sh
+interop/mail/run.sh
+blood build quince.main --release -o /tmp/quince
+node interop/app/verify.mjs /tmp/quince
+node interop/agent/verify.mjs /tmp/quince
 ```
 
 ### Linux verification on 24 December 2026
@@ -134,10 +142,6 @@ For each milestone, record the upstream and fork commits, test commands, results
 | M5–M8 | Isolated HyperDHT participation, connection to an existing peer, separate NAT networks and encrypted relay fallback. |
 | M9–M10 | Authenticated SMTP mail between two Blood instances, persistent queues, inboxes and agent integration. |
 
-For networking, exercise JavaScript to JavaScript, Blood to JavaScript, JavaScript to Blood and Blood to Blood. Separate NAT environments and a reachable relay will be needed later. M1 can run locally.
-
-**Mail wire protocol remains open.** Today [SMTP submission](src/smtp/session.ts) is local. The [peer transport](src/transport/transport.ts#L265) sends Base64-encoded MIME inside newline-delimited JSON `MESSAGE` packets and expects an `ACK`. The recommendation was to run SMTP directly over encrypted peer streams. That changes interoperability with existing Quince peers. Decide whether to support the legacy framing before M9. Holepunch transport compatibility alone does not resolve this choice.
-
-**Identity, signatures and receipt semantics need explicit tests.** The existing [identity exchange](src/transport/transport.ts#L200) records a key from `IDENTIFY`. The Blood design should bind authorization to the authenticated peer. [Message signing](src/crypto.ts) covers the MIME body hash and puts the signature in `X-Quince-Signature`. The [receive path](src/index.ts#L594) logs failed verification and acknowledges receipt before durable delivery. Specify signed bytes, handling of invalid signatures and when to acknowledge a message before freezing the mail protocol.
+**Mail wire protocol.** Native peers speak SMTP over the encrypted stream. The original [JSON transport](src/transport/transport.ts#L265) uses a different application protocol. The new implementation binds the SMTP envelope and MIME addresses to authenticated keys, checks the [original body signature](src/crypto.ts), and acknowledges only after durable storage. The [mail package](mail/README.md) documents signature scope and limits.
 
 **Production release requires separate security review.** Plan 001 records that Blood 0.0.19 cryptography is pre-alpha and unaudited. Treat interoperability results as evidence of compatible behavior. Independent validation and security review remain necessary before using real mail or production keys.

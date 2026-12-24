@@ -2,8 +2,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-if (( $# > 1 )); then
-  echo "usage: $0 [PATH_TO_NAT_PEER]" >&2
+if (( $# > 2 )); then
+  echo "usage: $0 [PATH_TO_NAT_PEER [PATH_TO_QUINCE]]" >&2
   exit 2
 fi
 for command in unshare nsenter ip nft python3 timeout; do
@@ -28,5 +28,10 @@ else
   adapter=$(realpath "$1")
 fi
 test -x "$adapter"
+extra=()
+if (( $# == 2 )); then
+  test -x "$2"
+  extra+=("$(realpath "$2")")
+fi
 timeout --kill-after=2s 30s "${isolate[@]}" python3 -I -B \
-  "$root/interop/nat/verify.py" "$adapter" "$(readlink /proc/self/ns/net)"
+  "$root/interop/nat/verify.py" "$adapter" "$(readlink /proc/self/ns/net)" "${extra[@]}"

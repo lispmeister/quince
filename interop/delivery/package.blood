@@ -1,0 +1,12 @@
+Package {
+    name: "delivery_probe"
+    entry: "delivery_probe.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "quince_delivery", source: .Path { path: "../../delivery" } },
+        Dep { name: "quince_mail", source: .Path { path: "../../mail" } },
+        Dep { name: "quince_store", source: .Path { path: "../../storage" } },
+        Dep { name: "hyperdht", source: .Path { path: "../../deps/hyperdht" } },
+        Dep { name: "dht_rpc", source: .Path { path: "../../deps/dht-rpc" } }
+    ]
+}

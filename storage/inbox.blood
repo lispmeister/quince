@@ -1,0 +1,91 @@
+namespace quince_store
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || id.starts_with(".") || id.ends_with(".") || id.contains("..") {
+        return false
+    }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { continue }
+        if c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn ids(dir: std.os.DirFd) -> Option<Vec<str>> needs { std.os.Libc } {
+    let .Ok(entries) = try dir.list_dir() else { return .None }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.starts_with(".tmp-") { continue }
+        if !entry.name.ends_with(".msg") || exists(dir, entry.name) != .Some(true) { return .None }
+        let id = entry.name[..entry.name.len() - 4]
+        if !valid_id(id) { return .None }
+        names.push(id.clone())
+    }
+    names.sort()
+    .Some(move names)
+}
+
+/// The caller checks authentication and policy first. Store the authenticated
+/// sender and exact MIME bytes in one durable record. Only identical replays
+/// return Some(false). An ID collision with different bytes is a failure.
+pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.os.Libc, std.sys.Random } {
+    let .Some(key) = canonical_key(sender) else { return .None }
+    let .Some(id) = quince_mail.message_id(mime) else { return .None }
+    if !valid_id(id) { return .None }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = "$id.msg"
+    let .Some(found) = exists(dir, name) else { return .None }
+    if found {
+        let .Ok(data) = try load(dir, name, 64 + quince_mail.MAX_MAIL_BYTES) else { return .None }
+        if data.len() != 64 + mime.len() { return .None }
+        if data.view_of()[..64] != std.bytes.of_str(key).view_of() { return .None }
+        if data.view_of()[64..] != std.bytes.of_str(mime).view_of() { return .None }
+        if (try dir.sync()).is_err() { return .None }
+        return .Some(false)
+    }
+    let record = std.bytes.Bytes.with_capacity(64 + mime.len())
+    record.push_str(key)
+    record.push_str(mime)
+    if (try persist(dir, name, record, false)).is_err() { return .None }
+    .Some(true)
+}
+
+pub fn inbox(root: str) -> Option<Vec<str>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    ids(dir)
+}
+
+pub fn read(root: str, id: str) -> Option<str> needs { std.os.Libc } {
+    if !valid_id(id) { return .None }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(record) = try load(dir, "$id.msg", 64 + quince_mail.MAX_MAIL_BYTES) else { return .None }
+    if record.len() < 64 { return .None }
+    let .Ok(key) = try record.to_str_range(0, 64) else { return .None }
+    if canonical_key(key).is_none() { return .None }
+    let .Ok(mime) = try record.to_str_range(64, record.len()) else { return .None }
+    let .Some(actual) = quince_mail.message_id(mime) else { return .None }
+    if actual != id { return .None }
+    .Some(move mime)
+}
+
+pub fn remove(root: str, id: str) -> bool needs { std.os.Libc } {
+    if !valid_id(id) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = "$id.msg"
+    if exists(dir, name) != .Some(true) { return false }
+    if (try dir.unlink_at(name, 0)).is_err() { return false }
+    (try dir.sync()).is_ok()
+}

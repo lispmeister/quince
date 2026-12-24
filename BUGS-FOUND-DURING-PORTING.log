@@ -42,3 +42,36 @@ the original receiver still acknowledges and stores it as unverified. See
 interop/mail/codec/verify.mjs for the assertion cases. Blood rejects invalid
 signatures and binds the sender and recipient to authenticated keys. Subject
 and Message-ID remain outside the compatible body signature.
+
+2026-12-24 | qui-93ss | hyperdht 6.29.0 | lib/messages.js lines 158, 180–181 | open upstream
+Set error or firewall to 253 in a default Noise payload. The JS preencoder
+reserves four bytes but the encoder advances six. The frame is truncated.
+interop/noise/payload/verify.mjs reproduces both cases. Blood rejects values
+that require a wider field before writing the header.
+
+2026-12-24 | qui-tlpn | Quince 0.1.2 | src/identity.ts lines 76–110
+Inspection shows that a missing or malformed key file triggers replacement
+of the identity. Well-formed hex files from different pairs pass validation.
+Either case can disconnect the account from its trusted public key. The
+Blood store checks pair consistency and refuses to replace damaged keys.
+
+2026-12-24 | qui-tlpn | Quince 0.1.2 | src/queue/queue.ts lines 61–68, 90–95 and src/inbox.ts lines 59–66, 107–112
+On disk write failure saveToDisk or saveIndex catches and logs the exception.
+The caller still returns the queued job or inbox entry. After restart the job
+or index entry can be absent. Blood requires a durable file and directory
+sync and propagates failure to the caller. Original JS code unchanged.
+
+2026-12-24 | qui-jtgc | Quince 0.1.2 | src/pop3/session.ts lines 71–85, 129–134
+With username user, USER user followed by PASS wrong enters TRANSACTION
+under the localhost shortcut. RETR of "before\r\n.\r\nafter\r\n" leaves the
+dot-only line unescaped, ending the response early, and adds a blank line.
+The native agent requires an access token and escapes every leading dot.
+
+2026-12-24 | qui-br7u | correction to the compact-encoding date entry
+The fixture path is interop/compact-encoding/dates/cases.mjs.
+
+2026-12-24 | qui-aw9d | Quince 0.1.2 | src/smtp/session.ts lines 73, 125–134
+EHLO advertises SIZE 10485760. A DATA transaction with Subject: test, a
+blank line and 10485761 x characters nevertheless returned 250 and passed
+10485778 bytes to onMessage. The native codec tests enforce a 10 MiB limit
+including headers, signature and encoded attachments.

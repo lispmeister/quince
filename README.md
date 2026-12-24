@@ -1,3 +1,11 @@
+# Quince · native Blood branch
+
+See the [Blood quick start](app/README.md) to build the native executable and exchange signed mail. The [implementation handover](BLOOD-HANDOVER.md) links the interoperability tests and [porting bug log](BUGS-FOUND-DURING-PORTING.log). Use disposable test identities pending independent security review.
+
+## Original JavaScript application
+
+The remainder of this README documents the reference implementation.
+
 ```
   ┌──┐
   │🍐│  q u i n c e

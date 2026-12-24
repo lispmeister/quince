@@ -1,0 +1,82 @@
+namespace quince_agent
+
+priv fn test_session() -> Session {
+    Session {
+        protocol: .Http, pop: Maildrop {}, active_ms: 0,
+        input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new()
+    }
+}
+
+test "agent HTTP: require a single bearer and an unambiguous bounded frame" {
+    let first = "GET /api/events?types=message.received HTTP/1.1"
+    assert !parse_request(first, "test").get()?.authorized
+    assert !parse_request("$first\r\nAuthorization: Bearer wrong", "test").get()?.authorized
+    let header = "$first\r\naUTHORIZATION: Bearer test\r\nLast-Event-ID: 8"
+    let req = parse_request(header, "test").get()?
+    assert req.authorized && req.replay == .Some(8)
+    assert req.path == "/api/events" && parameter(req.query, "types") == "message.received"
+    assert parse_request("$header\r\nAuthorization: Bearer test", "test").is_none()
+    assert parse_request("$header\r\nTransfer-Encoding: chunked", "test").is_none()
+    assert parse_request("$header\r\nContent-Length: 4\r\ncontent-length: 4", "test").is_none()
+    assert parse_request("$header\r\nContent-Length: -1", "test").is_none()
+    assert parse_request("$header\r\nContent-Length: 12", "test").get()?.length == 12
+    assert decimal("18446744073709551616").is_none()
+}
+
+test "agent HTTP: optional message fields and explicit public-key recipients" {
+    let key: [u8; 32] = [11; 32]
+    let hex = std.enc.hex_str(key)
+    let address = quince_mail.address(key)
+    assert recipient_key(hex) == .Some(key)
+    assert recipient_key(address) == .Some(key)
+    assert recipient_key("user@short.quincemail.com").is_none()
+    assert recipient_key("user@$hex.other").is_none()
+    let message = std.json.decode<Send>("{\"to\":\"$address\",\"body\":\"hello\"}")?
+    assert message.subject.is_empty() && message.body == "hello"
+    let raw = "From: $address\r\nSubject: Café\r\nMessage-ID: <xyz@quincemail.com>\r\n\r\nBody"
+    let entry = summary("xyz", move raw, false)
+    assert entry.senderPubkey == hex && entry.subject == "Café"
+    assert entry.body.is_none()
+}
+
+test "agent events: bounded replay, filter and keepalive" {
+    let events = events_new()
+    for i in 0..130 { publish(mut events, "message.received", "$i") }
+    assert events.history.len() == 128 && events.history[0].sequence == 3
+    let session = test_session()
+    session.event_types.push("message.deleted")
+    write_events(mut session, events, 0)
+    assert session.output.to_str()?.contains("event: reconnect-hint")
+    assert !session.output.to_str()?.contains("message.received")
+    session.output.clear()
+    publish(mut events, "message.deleted", "abc")
+    write_events(mut session, events, 0)
+    assert session.output.to_str()? == "id: 131\nevent: message.deleted\ndata: {\"id\":\"abc\"}\n\n"
+    session.output.clear()
+    write_events(mut session, events, 0)
+    assert session.output.is_empty()
+    write_events(mut session, events, 15000)
+    assert session.output.to_str()? == ": keepalive\n\n"
+}
+
+test "agent POP3: byte-stuff complete lines and add exactly one terminator" {
+    let out = std.bytes.Bytes.new()
+    pop_body(".\r\n...abc\r\n.\r\n", mut out)
+    assert out.to_str()? == "..\r\n....abc\r\n..\r\n.\r\n"
+    out.clear()
+    pop_body("Hello\r\n.world", mut out)
+    assert out.to_str()? == "Hello\r\n..world\r\n.\r\n"
+}
+
+test "agent POP3: deleted slots keep remaining numbers stable" {
+    let pop = Maildrop { slots: [
+        Slot { id: "one", size: 15, deleted: true },
+        Slot { id: "two", size: 10 }
+    ] }
+    let out = std.bytes.Bytes.new()
+    pop_list(pop, "UIDL", mut out)
+    assert out.to_str()? == "+OK 1 10\r\n2 two\r\n.\r\n"
+    out.clear()
+    pop_list(pop, "LIST", mut out)
+    assert out.to_str()? == "+OK 1 10\r\n2 10\r\n.\r\n"
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "mail_codec"
+    entry: "mail_codec.main"
+    deps: [
+        Dep { name: "quince_mail", source: .Path { path: "../../../mail" } }
+    ]
+}

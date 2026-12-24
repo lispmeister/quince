@@ -1,0 +1,101 @@
+namespace quince
+
+priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | token | pair-token | contacts | allow KEY | disallow KEY\n  inbox | read ID | remove ID | queue\n  receive IP PORT | serve IP PORT | punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [FILE ...] | enqueue KEY SUBJECT BODY [FILE ...]\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | agent HTTP_PORT POP3_PORT\n")?
+    2
+}
+
+priv fn print_rows(values: Option<Vec<str>>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(rows) = values else { return 1 }
+    for row in rows { std.sys.Stdio.write_out("$row\n")? }
+    0
+}
+
+priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let action = args[0]
+    let n = args.len()
+    if action == "init" && n == 1 {
+        std.sys.Stdio.write_out("${std.enc.hex_str(std.crypto.ed25519_public(seed))}\n")?
+        return 0
+    }
+    if action == "token" && n == 1 {
+        let .Some(token) = quince_store.agent_token(root) else { return 1 }
+        std.sys.Stdio.write_out("$token\n")?
+        return 0
+    }
+    if action == "pair-token" && n == 1 {
+        let token = blind_relay.token()?
+        defer std.mem.volatile_zero(mut token)
+        std.sys.Stdio.write_out("${std.enc.hex_str(token)}\n")?
+        return 0
+    }
+    if action == "contacts" && n == 1 { return print_rows(quince_store.contacts(root))? }
+    if action == "inbox" && n == 1 { return print_rows(quince_store.inbox(root))? }
+    if action == "allow" && n == 2 { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }
+    if action == "disallow" && n == 2 { return if quince_store.disallow(root, args[1]) { 0 } else { 1 } }
+    if action == "remove" && n == 2 { return if quince_store.remove(root, args[1]) { 0 } else { 1 } }
+    if action == "read" && n == 2 {
+        let .Some(mime) = quince_store.read(root, args[1]) else { return 1 }
+        std.sys.Stdio.write_out(mime)?
+        return 0
+    }
+    if action == "queue" && n == 1 {
+        let .Some(jobs) = quince_store.due(root, std.u64.MAX) else { return 1 }
+        for job in jobs { std.sys.Stdio.write_out("${job.id}\n")? }
+        return 0
+    }
+    if action == "agent" && n == 3 {
+        let .Some(http) = port(args[1]) else { return 2 }
+        let .Some(pop) = port(args[2]) else { return 2 }
+        return quince_agent.serve(root, http, pop)?
+    }
+    if action == "relay" && n == 4 { return relay(root, seed, args)? }
+    if (action == "receive" && n == 3) || (action == "relay-receive" && n == 2) ||
+        (action == "punch-receive" && n == 4) {
+        return if receive(root, seed, args)? { 0 } else { 1 }
+    }
+    if action == "serve" && n == 3 {
+        let .Some(local) = endpoint(args[1], args[2], true) else { return 2 }
+        if local.port == 0 { return 2 }
+        loop {
+            let client = listen(root, seed, local) catch {
+                hyperdht.DirectError.TimedOut => continue,
+                hyperdht.DirectError.Rejected => {
+                    if quince_store.contacts(root).is_none() { return 1 }
+                    continue
+                },
+                _ => ?
+            }
+            defer hyperdht.direct_close(move client)
+            let accepted = quince_delivery.receive(mut client, std.crypto.ed25519_public(seed), root,
+                std.sys.Clock.now() + IO_NS) ?? false
+            if !accepted { std.sys.Stdio.write_err_bytes("Delivery refused or interrupted\n")? }
+        }
+    }
+    if (action == "send" && n >= 6) || (action == "enqueue" && n >= 4) ||
+        ((action == "flush" || action == "worker") && n == 4) {
+        return outgoing(root, seed, args)?
+    }
+    2
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let args = std.os.args()
+    if args.len() < 2 { return usage()? }
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if !quince_store.identity(args[0], mut seed) {
+        std.sys.Stdio.write_err_bytes("Cannot open private Quince identity. Check the directory mode (0700) and key files (0600).\n")?
+        return 1
+    }
+    let status = command(args[0], seed, args[1..]) ?? 1
+    if status == 2 { return usage()? }
+    if status == 1 { std.sys.Stdio.write_err_bytes("Operation failed. Check peer authorization, endpoint and local storage.\n")? }
+    status
+}

@@ -11,8 +11,16 @@ permissions:
 
 jobs:
   interoperability:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -45,13 +53,16 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           tag=$(gh api repos/anomalyco/blood/releases/latest --jq .tag_name)
-          archive="blood-${tag#v}-linux-x86_64.tar.gz"
+          archive="blood-${tag#v}-${{ matrix.platform }}.tar.gz"
           gh release download "$tag" --repo anomalyco/blood -p "$archive" -p SHA256SUMS.txt
-          awk -v file="$archive" '$2 == file' SHA256SUMS.txt | sha256sum --check --strict
+          awk -v file="$archive" '$2 == file' SHA256SUMS.txt > checksum
+          test -s checksum
+          shasum -a 256 -c checksum
           mkdir blood
           tar -xzf "$archive" -C blood
           test -s blood/std-store/sysroot.k2
           echo "$PWD/blood" >> "$GITHUB_PATH"
+          echo "TMPDIR=$(pwd -P)" >> "$GITHUB_ENV"
 
       - name: Test the Blood workspace
         run: |
@@ -71,6 +82,13 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           interop/crypto/run.sh
 
+      - name: Build native Quince and verify signed mail, queue and agent access
+        run: |
+          blood build quince.main --release -o "$RUNNER_TEMP/quince"
+          node interop/app/verify.mjs "$RUNNER_TEMP/quince"
+          node interop/agent/verify.mjs "$RUNNER_TEMP/quince"
+          interop/mail/run.sh
+
       - name: Verify Noise IK and encrypted stream interoperability
         run: interop/noise/run.sh
 
@@ -81,9 +99,10 @@ jobs:
         run: interop/dht/run.sh
 
       - name: Exercise cross-network NAT traversal where namespaces are available
+        if: runner.os == 'Linux'
         run: |
           blood build nat_peer.main -o "$RUNNER_TEMP/nat-peer"
-          interop/nat/run.sh "$RUNNER_TEMP/nat-peer" || {
+          interop/nat/run.sh "$RUNNER_TEMP/nat-peer" "$RUNNER_TEMP/quince" || {
             status=$?
             if [[ $status != 77 ]]; then exit "$status"; fi
             echo "::warning::NAT lab skipped because the runner lacks tools or unprivileged namespaces"

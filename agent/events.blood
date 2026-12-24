@@ -1,0 +1,56 @@
+namespace quince_agent
+
+priv struct Event {
+    sequence: u64
+    kind: str
+    frame: str
+}
+
+priv struct Events {
+    known: Set<str>
+    started: bool = false
+    sequence: u64 = 0
+    history: Vec<Event> = []
+}
+
+priv fn events_new() -> Events {
+    Events { known: Set.new<str>() }
+}
+
+priv fn publish(mut events: Events, kind: str, id: str) {
+    events.sequence += 1
+    let sequence = events.sequence
+    let frame = "id: $sequence\nevent: $kind\ndata: {\"id\":${std.json.encode(id)}}\n\n"
+    if events.history.len() == 128 { let _ = events.history.try_remove(0) }
+    events.history.push(Event { sequence, kind: kind.clone(), frame: move frame })
+}
+
+// Inbox writers may be separate processes. Diff durable IDs before notifying
+// readers. A transient storage failure must not look like deletion of all mail.
+priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc } {
+    let .Some(ids) = quince_store.inbox(root) else { return }
+    let next = Set.new<str>()
+    for id in ids {
+        let _ = next.insert(id.clone())
+        if events.started && !events.known.contains(id) { publish(mut events, "message.received", id) }
+    }
+    let old = std.mem.replace(mut events.known, move next)
+    for id in old.items_view() {
+        if !events.known.contains(id) { publish(mut events, "message.deleted", id) }
+    }
+    events.started = true
+}
+
+priv fn write_events(mut state: Session, events: Events, idle_ms: u64) {
+    if !events.history.is_empty() && state.event_cursor < events.history[0].sequence - 1 {
+        state.output.push_str("event: reconnect-hint\ndata: {\"refresh\":true}\n\n")
+    }
+    for event in events.history {
+        if event.sequence <= state.event_cursor { continue }
+        state.event_cursor = event.sequence
+        if state.event_types.is_empty() || state.event_types.contains(event.kind) {
+            state.output.push_str(event.frame)
+        }
+    }
+    if state.output.is_empty() && idle_ms >= 15000 { state.output.push_str(": keepalive\n\n") }
+}

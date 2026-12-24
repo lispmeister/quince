@@ -1,0 +1,114 @@
+namespace delivery_probe
+
+// Standalone loopback fixture. Reserved exit codes keep protocol rejection
+// distinct from unexpected compiler, OS or handshake failures.
+priv const REJECTED: u8 = 4
+priv const TIMED_OUT: u8 = 5
+priv const ID: str = "delivery-test"
+
+priv fn local(port: u16) -> dht_rpc.Peer {
+    dht_rpc.Peer { host: "127.0.0.1", port }
+}
+
+priv fn serve(root: str, mode: str, seed: [u8; 32], remote: [u8; 32]) -> u8
+    needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    if mode != "deny" && !quince_store.allow(root, std.enc.hex_str(remote)) { return 2 }
+    let listener = hyperdht.direct_listen(local(0))?
+    let announced = try std.sys.Stdio.write_out("${listener.port}\n")
+    if move announced is .Err(err) {
+        hyperdht.direct_listener_close(move listener)
+        fail move err
+    }
+    let deadline = std.sys.Clock.now() + 15000000000
+    let socket = hyperdht.direct_accept(move listener, seed, deadline,
+        { peer => peer.host == "127.0.0.1" }, { key => key[..] == remote[..] })?
+    defer hyperdht.direct_close(move socket)
+    let until = if mode == "timeout" { std.sys.Clock.now() + 300000000 } else { deadline }
+    let received = quince_delivery.receive(mut socket, std.crypto.ed25519_public(seed), root, until) catch {
+        hyperdht.DirectError.TimedOut => return TIMED_OUT,
+        _ => ?
+    }
+    if received { 0 } else { REJECTED }
+}
+
+// Bypass the well-behaved SMTP client to exercise the receiver against a
+// changed body or a premature encrypted EOF before the DATA terminator.
+priv fn corrupt(
+    mut socket: hyperdht.DirectClient, local_key: [u8; 32], mime: str, truncated: bool, deadline: u64
+) -> u8 needs { std.sys.Clock, std.sys.Net } fails { hyperdht.DirectError, std.sys.IoError } {
+    let messages: Vec<Vec<u8>> = []
+    let replied = false
+    let replies = std.bytes.Bytes.new()
+    loop {
+        let state = hyperdht.direct_pump(mut socket, mut messages, deadline)?
+        if !replied && !messages.is_empty() {
+            let from = quince_mail.address(local_key)
+            let to = quince_mail.address(socket.remote_key)
+            let wire = "EHLO test\r\nMAIL FROM:<$from>\r\nRCPT TO:<$to>\r\nDATA\r\n$mime"
+            if !truncated { wire.push("forged\r\n.\r\n") }
+            if !hyperdht.direct_write(mut socket, wire) || !hyperdht.direct_end(mut socket) { return 2 }
+            replied = true
+        } else {
+            for message in messages { replies.push_bytes(message) }
+        }
+        messages.clear()
+        match state {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+    }
+    let .Ok(text) = try replies.to_str() else { return 2 }
+    if !replied || text.contains("250 Message stored") || (!truncated && !text.contains("550 ")) { return 2 }
+    REJECTED
+}
+
+pub fn main() -> u8
+    needs { std.sys.Random, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    let root = args[2]
+    let mode = args[1]
+    let alice: [u8; 32] = [1; 32]
+    let bob: [u8; 32] = [2; 32]
+    let local_key = std.crypto.ed25519_public(alice)
+    let remote = std.crypto.ed25519_public(bob)
+    if args[0] == "server" { return serve(root, mode, bob, local_key)? }
+    if args[0] == "inbox" {
+        let .Some(ids) = quince_store.inbox(root) else { return 2 }
+        if ids.is_empty() { return 0 }
+        if ids.len() != 1 || ids[0] != ID { return 2 }
+        let .Some(mime) = quince_store.read(root, ID) else { return 2 }
+        if !quince_mail.verify(mime, local_key, remote) { return 2 }
+        std.sys.Stdio.write_out(mime)?
+        return 0
+    }
+    if args[0] != "client" || args.len() != 4 { return 2 }
+    let port = std.num.parse_u64(args[3]) ?? 0
+    if port == 0 || port > 65535 { return 2 }
+    let body = std.sys.Stdio.read_all_bytes(quince_mail.MAX_MAIL_BYTES)?
+    let .Ok(text) = try body.to_str() else { return 2 }
+    let .Some(mime) = quince_mail.compose(alice, remote, ID, "subject", text, []) else { return 2 }
+    if !quince_store.enqueue(root, std.enc.hex_str(remote), mime, 0) { return 2 }
+    let .Some(jobs) = quince_store.due(root, 0) else { return 2 }
+    if jobs.len() != 1 || jobs[0].mime != mime { return 2 }
+    let deadline = std.sys.Clock.now() + 15000000000
+    let socket = hyperdht.direct_connect(alice, remote, local(port.to_u16()), deadline)?
+    defer hyperdht.direct_close(move socket)
+    if mode == "corrupt" || mode == "partial" {
+        return corrupt(mut socket, local_key, mime, mode == "partial", deadline)?
+    }
+    if mode == "invalid" { mime.push("forged") }
+    let until = if mode == "timeout" { std.sys.Clock.now() } else { deadline }
+    let delivered = quince_delivery.send(mut socket, local_key, mime, until) catch {
+        hyperdht.DirectError.TimedOut => return TIMED_OUT,
+        _ => ?
+    }
+    if !delivered { return REJECTED }
+    if !quince_store.sent(root, ID) { return 2 }
+    0
+}

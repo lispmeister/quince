@@ -1,0 +1,153 @@
+namespace quince_agent
+
+priv struct Slot {
+    id: str
+    size: u64
+    deleted: bool = false
+}
+
+priv struct Maildrop {
+    user: bool = false
+    authenticated: bool = false
+    slots: Vec<Slot> = []
+}
+
+// Snapshot numbers and sizes at login. Never retain all message bodies in RAM.
+priv fn login(
+    root: str, mut pop: Maildrop, password: str, token: str
+) -> bool needs { std.os.Libc } {
+    let user = pop.user
+    pop.user = false
+    if !user || !std.crypto.ct_eq(password, token) { return false }
+    let .Some(ids) = quince_store.inbox(root) else { return false }
+    let slots: Vec<Slot> = []
+    for id in ids {
+        let .Some(raw) = quince_store.read(root, id) else { return false }
+        slots.push(Slot { id: id.clone(), size: raw.len() })
+    }
+    pop.slots = move slots
+    pop.authenticated = true
+    true
+}
+
+priv fn pop_list(pop: Maildrop, cmd: str, mut out: std.bytes.Bytes) {
+    let count: u64 = 0
+    let size: u64 = 0
+    for slot in pop.slots {
+        if !slot.deleted {
+            count += 1
+            size += slot.size
+        }
+    }
+    out.push_str("+OK $count $size\r\n")
+    if cmd == "STAT" { return }
+    for i in 0..pop.slots.len() {
+        if pop.slots[i].deleted { continue }
+        let num = i + 1
+        if cmd == "LIST" {
+            out.push_str("$num ${pop.slots[i].size}\r\n")
+        } else {
+            out.push_str("$num ${pop.slots[i].id}\r\n")
+        }
+    }
+    out.push_str(".\r\n")
+}
+
+priv fn pop_body(raw: str, mut out: std.bytes.Bytes) {
+    // Stuff the leading dot of every line, including a line consisting of ".".
+    if raw.starts_with(".") { out.push_byte('.') }
+    out.push_str(raw.replace("\r\n.", "\r\n.."))
+    if !raw.ends_with("\r\n") { out.push_str("\r\n") }
+    out.push_str(".\r\n")
+}
+
+priv fn pop_message(
+    root: str, mut pop: Maildrop, cmd: str, arg: str, mut out: std.bytes.Bytes
+) needs { std.os.Libc } {
+    let n = decimal(arg).unwrap_or(0)
+    if n == 0 || n > pop.slots.len() || pop.slots[n - 1].deleted {
+        out.push_str("-ERR no such message\r\n")
+        return
+    }
+    let i = n - 1
+    match cmd {
+        "DELE" => {
+            pop.slots[i].deleted = true
+            out.push_str("+OK marked for deletion\r\n")
+        },
+        "UIDL" => out.push_str("+OK $n ${pop.slots[i].id}\r\n"),
+        "LIST" => out.push_str("+OK $n ${pop.slots[i].size}\r\n"),
+        _ => {
+            let .Some(raw) = quince_store.read(root, pop.slots[i].id) else {
+                out.push_str("-ERR message unavailable\r\n")
+                return
+            }
+            out.push_str("+OK ${raw.len()} octets\r\n")
+            pop_body(raw, mut out)
+        }
+    }
+}
+
+priv fn pop_line(
+    root: str, token: str, line: str, mut pop: Maildrop, mut out: std.bytes.Bytes
+) -> bool needs { std.os.Libc } {
+    let split = line.find(" ") ?? line.len()
+    let cmd = std.text.ascii_upper_str(line[..split].clone())
+    let arg = if split < line.len() { line[split + 1..].trim() } else { "" }
+    if cmd == "QUIT" {
+        for slot in pop.slots {
+            if slot.deleted && !quince_store.remove(root, slot.id) {
+                out.push_str("-ERR deletion failed\r\n")
+                return true
+            }
+        }
+        out.push_str("+OK signing off\r\n")
+        return true
+    }
+    if cmd == "CAPA" {
+        out.push_str("+OK capabilities\r\nUSER\r\nUIDL\r\n.\r\n")
+        return false
+    }
+    if !pop.authenticated {
+        if cmd == "USER" {
+            pop.user = arg == "user"
+            out.push_str("+OK password required\r\n")
+        } else if cmd == "PASS" && login(root, mut pop, arg, token) {
+            out.push_str("+OK ${pop.slots.len()} messages\r\n")
+        } else {
+            out.push_str("-ERR authentication required\r\n")
+        }
+        return false
+    }
+    match cmd {
+        "NOOP" => out.push_str("+OK\r\n"),
+        "RSET" => {
+            for slot in mut pop.slots { slot.deleted = false }
+            out.push_str("+OK\r\n")
+        },
+        "STAT" => pop_list(pop, cmd, mut out),
+        "LIST" | "UIDL" if arg.is_empty() => pop_list(pop, cmd, mut out),
+        "LIST" | "UIDL" | "DELE" | "RETR" => pop_message(root, mut pop, cmd, arg, mut out),
+        _ => out.push_str("-ERR unknown command\r\n")
+    }
+    false
+}
+
+priv fn handle_pop(mut state: Session, root: str, token: str) needs { std.os.Libc } {
+    let len = state.input.len()
+    let stop = std.bytes.find(state.input, 0, len, b"\r\n")
+    if stop == len && len == 511 && state.input.byte(510) == 13 { return }
+    if stop > 510 {
+        state.output.push_str("-ERR command too long\r\n")
+        state.closing = true
+        return
+    }
+    if stop == len { return }
+    let .Ok(line) = try state.input.to_str_range(0, stop) else {
+        state.output.push_str("-ERR invalid command\r\n")
+        state.closing = true
+        return
+    }
+    state.input.consume(stop + 2)
+    state.closing = pop_line(root, token, line, mut state.pop, mut state.output)
+}

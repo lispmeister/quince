@@ -1,0 +1,7 @@
+Package {
+    name: "quince_mail"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "hypercore_crypto", source: .Path { path: "../deps/hypercore-crypto" } }
+    ]
+}

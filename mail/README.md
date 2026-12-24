@@ -1,0 +1,31 @@
+# Authenticated Quince mail
+
+`quince_mail` processes one signed SMTP transaction on an authenticated duplex connection. The transport supplies both public keys and the application looks up the remote key in its whitelist. Resolve aliases before creating the message. The wire addresses are direct Quince addresses such as `user@<64 hex digits>.quincemail.com`.
+
+## Sending
+
+Pass a 32-byte Ed25519 seed, recipient key, bare message ID, subject, body and optional attachments to `compose`. It normalizes text line endings to CRLF and emits signed UTF-8 MIME. Each `Attachment` has a `name` and binary `data`. The caller owns the seed and must wipe it after use.
+
+Create `Client.new(local_key, remote_key, signed_mime)` with the authenticated destination. Feed the greeting and subsequent reply chunks to `client.feed(chunk, mut out)`. Send the accumulated output bytes in order, splitting them as needed for the encrypted transport. Clear the output buffer after sending. Check `client.accepted()` to determine whether the peer acknowledged DATA. A successful exchange finishes with QUIT and a 221 reply.
+
+## Receiving
+
+1. Call `Server.new(local_key, remote_key, allowed, mut out)` and send its greeting or refusal.
+2. Pass incoming bytes to `server.feed(chunk, mut out)`. Flush output even when `feed` returns false. Stop when `server.closed()` becomes true.
+3. When `server.take_mail()` returns a message, the envelope, key-bearing headers and body signature have passed validation. Pause input until storage completes.
+4. Call `server.ack(true, mut out)` only after a durable write or confirmation of a previously stored identical delivery. On failure, `server.ack(false, mut out)` sends a temporary 451 failure and closes. Only a successful storage acknowledgement sends the final 250.
+
+The session accepts fragmented commands, replies and DATA, including splits inside UTF-8 sequences. It supports HELO, EHLO, SIZE, 8BITMIME, NOOP, RSET and QUIT. Pipelining across the storage boundary is rejected. The transport owns idle timeouts and connection shutdown.
+
+## Signature and limits
+
+The existing [Quince signature](../src/crypto.ts) is Ed25519 over BLAKE2b-256 of exactly the bytes after the first CRLF blank line. The signature leaves all outer headers, including Subject and Message-ID, unauthenticated. The receiver separately requires the SMTP envelope and MIME addresses to agree with the authenticated keys and each other. Treat `message_id(mime)` as an identifier supplied by that sender and check stored contents when detecting a retry.
+
+The maximum signed MIME size is 10 MiB including headers and base64 expansion. Outer headers are limited to 64 KiB with 998 bytes per line. SMTP command and reply lines allow 512 bytes including CRLF. Each session accepts up to 64 commands and 64 reply lines. Generated messages allow a 900-byte subject and up to 32 attachments with printable ASCII filenames of at most 200 bytes. Message IDs use 1–128 ASCII letters, digits, underscores, hyphens and interior nonconsecutive dots.
+
+Run `blood test quince_mail --engine vm` and `blood test quince_mail --engine native`. To cross-check the TypeScript implementation, install the locked Node dependencies and run the following from the workspace with Node 26.
+
+```sh
+blood build mail_codec.main -o /tmp/quince-mail-codec
+node interop/mail/codec/verify.mjs /tmp/quince-mail-codec
+```

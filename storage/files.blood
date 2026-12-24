@@ -1,0 +1,127 @@
+namespace quince_store
+
+priv const DIR_MODE: u32 = 0x1c0 // 0700
+priv const FILE_MODE: u32 = 0x180 // 0600
+
+priv fn private_mode(st: std.sys.CStat, directory: bool) -> bool {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    if std.sys.stat_uid(st) != uid { return false }
+    let mode = std.sys.stat_mode(st).to_u32()
+    if directory { return mode == (0x4000 | DIR_MODE) }
+    mode == (0x8000 | FILE_MODE) && std.sys.stat_nlink(st) == 1
+}
+
+priv fn child_dir(parent: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let existing = try parent.open_dir_at_nofollow(name)
+    match existing {
+        .Ok(opened) => return move opened,
+        .Err(err) => if err.code != std.os.ENOENT { fail err }
+    }
+    let made = try parent.mkdir_at_bytes(name, DIR_MODE)
+    if made is .Err(err) {
+        if err.code != std.os.EEXIST { fail err }
+    } else {
+        parent.sync()?
+    }
+    parent.open_dir_at_nofollow(name)?
+}
+
+priv fn folder(parent: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = child_dir(parent, name)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if !private_mode(dir.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
+    move dir
+}
+
+// Hold one exclusive directory lock for the entire read-modify-write operation.
+// Open every component relative to a pinned directory without following links.
+priv fn locked(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if root.is_empty() || root.contains("\0") { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = std.os.DirFd.open_dir_nofollow(if root.starts_with("/") { "/" } else { "." })?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for part in root.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        let next = child_dir(dir, part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    if !private_mode(dir.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
+    // Bound contention in the SMTP and agent paths. Polling a negative
+    // descriptor sleeps for the timeout without watching any actual fd.
+    for _ in 0..100 {
+        let lock = try std.os.Libc.flock(dir.raw_fd(), std.os.flock_flags(.ExclusiveNonBlocking))
+        match lock {
+            .Ok(_) => return move dir,
+            .Err(err) => {
+                if err.code != std.os.EAGAIN && err.code != std.os.EINTR { fail err }
+                let _ = std.os.term_poll(-1, 0, 2)
+            }
+        }
+    }
+    fail std.os.Errno { code: std.os.EAGAIN }
+}
+
+priv fn exists(dir: std.os.DirFd, name: str) -> Option<bool> needs { std.os.Libc } {
+    let stat = try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)
+    match stat {
+        .Ok(st) => if private_mode(st, false) { .Some(true) } else { .None },
+        .Err(err) => if err.code == std.os.ENOENT { .Some(false) } else { .None }
+    }
+}
+
+priv fn load(dir: std.os.DirFd, name: str, limit: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if !private_mode(st, false) { fail std.os.Errno { code: std.os.EPERM } }
+    let size = std.sys.stat_size(st)
+    if size < 0 || size.to_u64() > limit { fail std.os.Errno { code: std.os.EFBIG } }
+    let data = std.bytes.Bytes.with_capacity(size.to_u64() + 1)
+    errdefer data.zeroize()
+    while data.len() <= size.to_u64() {
+        let n = size.to_u64() + 1 - data.len()
+        if data.read_from_fd_upto(fd, n)? == 0 { break }
+    }
+    if data.len() != size.to_u64() { fail std.os.Errno { code: std.os.EIO } }
+    move data
+}
+
+pub fn random_id() -> Option<str> needs { std.sys.Random } {
+    let .Ok(raw) = try std.sys.Random.bytes(16) else { return .None }
+    if raw.len() != 16 { return .None }
+    .Some(std.enc.hex_str(raw))
+}
+
+priv fn unlink_quiet(dir: std.os.DirFd, name: str) needs { std.os.Libc } {
+    if (try dir.unlink_at(name, 0)).is_err() { return }
+}
+
+priv fn fill(fd: std.os.Fd, data: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.fchmod(fd.borrow().raw_fd(), FILE_MODE)?
+    std.os.write_all(fd, data)?
+    std.os.sync(fd)?
+}
+
+/// Write and sync a private sibling first. Hard-link for no-clobber creates,
+/// or rename for a deliberate replacement. Sync the directory before success.
+priv fn persist(dir: std.os.DirFd, name: str, data: [u8], replace: bool)
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno }
+{
+    let .Some(nonce) = random_id() else { fail std.os.Errno { code: std.os.EIO } }
+    let temp = ".tmp-$nonce"
+    let flags = std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let fd = dir.open_at_bytes(temp, flags, FILE_MODE)?
+    errdefer unlink_quiet(dir, temp)
+    let written = try fill(fd, data)
+    std.os.close(move fd)?
+    if written is .Err(err) { fail err }
+    if replace {
+        dir.rename_at_bytes(temp, dir, name)?
+    } else {
+        dir.link_at_bytes(temp, dir, name, 0)?
+        dir.unlink_at(temp, 0)?
+    }
+    dir.sync()?
+}

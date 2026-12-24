@@ -1,5 +1,13 @@
 Workspace {
     members: [
+        "app",
+        "mail",
+        "storage",
+        "agent",
+        "delivery",
+        "interop/mail/codec",
+        "interop/store",
+        "interop/delivery",
         "deps/compact-encoding",
         "deps/hypercore-crypto",
         "deps/noise-curve-ed",

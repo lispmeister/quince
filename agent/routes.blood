@@ -1,0 +1,162 @@
+namespace quince_agent
+
+@derive(std.Json)
+priv struct Summary {
+    id: str
+    from: str = ""
+    to: str = ""
+    subject: str = ""
+    senderPubkey: str = ""
+    messageId: str = ""
+    body: Option<str> = .None
+}
+
+priv fn summary(id: str, move raw: str, include_body: bool) -> Summary {
+    let result = Summary { id: id.clone() }
+    let end = raw.find("\r\n\r\n") ?? 0
+    for line in raw[..end].clone().split("\r\n") {
+        let .Ok(colon) = try line.find(":") else { continue }
+        let name = std.text.ascii_lower_str(line[..colon].clone())
+        let value = line[colon + 1..].trim()
+        match name {
+            "from" => {
+                if recipient_key(value) is .Some(key) { result.senderPubkey = std.enc.hex_str(key) }
+                result.from = move value
+            },
+            "to" => result.to = move value,
+            "subject" => result.subject = move value,
+            "message-id" => result.messageId = move value,
+            _ => {}
+        }
+    }
+    if include_body { result.body = .Some(move raw) }
+    move result
+}
+
+priv fn recipient_key(input: str) -> Option<[u8; 32]> {
+    let value = std.text.ascii_lower_str(input)
+    let key = if value.ends_with(".quincemail.com") {
+        let .Ok(at) = try value.find("@") else { return .None }
+        let end = value.len() - ".quincemail.com".len()
+        if at == 0 || at + 1 >= end { return .None }
+        value[at + 1..end].clone()
+    } else {
+        value.clone()
+    }
+    if key.len() != 64 { return .None }
+    let .Ok(data) = try std.enc.hex_decode_vec(key) else { return .None }
+    if data.len() != 32 { return .None }
+    let result: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut result, data)
+    .Some(result)
+}
+
+priv fn inbox(mut state: Session, root: str, query: str) needs { std.os.Libc } {
+    let .Some(ids) = quince_store.inbox(root) else { problem(mut state, 500, "mailbox unavailable"); return }
+    let offset = decimal(parameter(query, "offset")).unwrap_or(0)
+    let limit = std.num.min(100, decimal(parameter(query, "limit")).unwrap_or(50))
+    let start = std.num.min(offset, ids.len())
+    let end = std.num.min(start + limit, ids.len())
+    let messages: Vec<Summary> = []
+    for i in start..end {
+        if quince_store.read(root, ids[i]) is .Some(raw) {
+            messages.push(summary(ids[i], move raw, false))
+        }
+    }
+    json(mut state, 200, "{\"messages\":${std.json.encode(messages)},\"total\":${ids.len()},\"offset\":$offset,\"limit\":$limit}")
+}
+
+priv fn message(mut state: Session, root: str, req: Request, mut events: Events) needs { std.os.Libc } {
+    let path = req.path["/api/inbox/".len()..].clone().split("/")
+    if path.is_empty() || path.len() > 2 || (path.len() == 2 && (path[1] != "raw" || req.method != "GET")) {
+        problem(mut state, 404, "not found")
+        return
+    }
+    let id = path[0]
+    if req.method == "DELETE" && path.len() == 1 {
+        if quince_store.remove(root, id) {
+            let _ = events.known.remove(id)
+            publish(mut events, "message.deleted", id)
+            json(mut state, 200, "{\"deleted\":true,\"id\":${std.json.encode(id)}}")
+        } else {
+            problem(mut state, 404, "message not found")
+        }
+        return
+    }
+    let .Some(raw) = quince_store.read(root, id) else { problem(mut state, 404, "message not found"); return }
+    if path.len() == 2 {
+        respond(mut state, 200, "message/rfc822", raw)
+    } else {
+        json(mut state, 200, std.json.encode(summary(id, move raw, true)))
+    }
+}
+
+@derive(std.Json)
+priv struct Send {
+    to: str
+    subject: str = ""
+    body: str = ""
+}
+
+priv fn send(
+    mut state: Session, root: str, body: str, mut events: Events
+) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    let .Ok(mail) = try std.json.decode<Send>(body) else { problem(mut state, 400, "invalid JSON body"); return }
+    if mail.subject.is_empty() && mail.body.is_empty() {
+        problem(mut state, 400, "subject or body required")
+        return
+    }
+    let .Some(key) = recipient_key(mail.to) else { problem(mut state, 422, "invalid recipient"); return }
+    let recipient = std.enc.hex_str(key)
+    if !quince_store.allowed(root, recipient) { problem(mut state, 422, "unknown contact"); return }
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
+    let .Some(id) = quince_store.random_id() else { problem(mut state, 500, "no message ID"); return }
+    let .Some(mime) = quince_mail.compose(seed, key, id, mail.subject, mail.body, []) else {
+        problem(mut state, 422, "invalid mail")
+        return
+    }
+    let now = std.time.wall_ns() / 1000000
+    if now < 0 || !quince_store.enqueue(root, recipient, mime, now.to_u64()) {
+        problem(mut state, 500, "could not queue message")
+        return
+    }
+    publish(mut events, "message.queued", id)
+    json(mut state, 202, "{\"queued\":true,\"sent\":false,\"id\":\"$id\",\"messageId\":\"<$id@quincemail.com>\"}")
+}
+
+@derive(std.Json)
+priv struct Pending {
+    id: str
+    to: str
+    attempts: u64
+    next_ms: u64
+}
+
+priv fn route(
+    mut state: Session, root: str, req: Request, body: str, mut events: Events
+) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    if req.method == "GET" && req.path == "/api/identity" {
+        let seed: [u8; 32] = [0; 32]
+        defer std.mem.volatile_zero(mut seed)
+        if !quince_store.identity(root, mut seed) { problem(mut state, 500, "identity unavailable"); return }
+        let key = std.crypto.ed25519_public(seed)
+        json(mut state, 200, "{\"publicKey\":\"${std.enc.hex_str(key)}\",\"username\":\"user\",\"address\":\"${quince_mail.address(key)}\"}")
+    } else if req.method == "GET" && req.path == "/api/inbox" {
+        inbox(mut state, root, req.query)
+    } else if (req.method == "GET" || req.method == "DELETE") && req.path.starts_with("/api/inbox/") {
+        message(mut state, root, req, mut events)
+    } else if req.method == "POST" && req.path == "/api/send" {
+        send(mut state, root, body, mut events)
+    } else if req.method == "GET" && req.path == "/api/queue" {
+        let .Some(pending) = quince_store.due(root, std.u64.MAX) else { problem(mut state, 500, "queue unavailable"); return }
+        let entries: Vec<Pending> = []
+        for item in pending {
+            entries.push(Pending { id: item.id.clone(), to: item.to.clone(), attempts: item.attempts, next_ms: item.next_ms })
+        }
+        json(mut state, 200, "{\"messages\":${std.json.encode(entries)}}")
+    } else {
+        problem(mut state, 404, "not found")
+    }
+}

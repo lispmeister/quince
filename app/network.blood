@@ -1,0 +1,164 @@
+namespace quince
+
+priv const IO_NS: u64 = 30000000000
+
+priv fn key(text: str) -> Option<[u8; 32]> {
+    if text.len() != 64 { return .None }
+    let .Ok(raw) = try std.enc.hex_decode_vec(text) else { return .None }
+    if raw.len() != 32 { return .None }
+    let decoded: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut decoded, raw)
+    .Some(decoded)
+}
+
+priv fn port(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) ?? 65536
+    if n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+priv fn endpoint(host: str, number: str, bind: bool) -> Option<dht_rpc.Peer> {
+    let .Some(p) = port(number) else { return .None }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(host) else { return .None }
+    let first = ip.octets()[0]
+    if first >= 224 || (!bind && (p == 0 || first == 0)) { return .None }
+    .Some(dht_rpc.Peer { host: ip.text(), port: p })
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } {
+    let .Ok(value) = try std.os.env(name) else { return "" }
+    move value
+}
+
+priv fn via_relay(seed: [u8; 32], remote: [u8; 32], sending: bool) -> hyperdht.DirectClient
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(relay) = key(env("QUINCE_RELAY_KEY")) else { fail .InvalidEndpoint }
+    let .Some(token) = key(env("QUINCE_RELAY_TOKEN")) else { fail .InvalidEndpoint }
+    defer std.mem.volatile_zero(mut token)
+    let .Some(peer) = endpoint(env("QUINCE_RELAY_HOST"), env("QUINCE_RELAY_PORT"), false)
+        else { fail .InvalidEndpoint }
+    blind_relay.connect(seed, remote, relay, peer, token, sending, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn punch(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, sending: bool) -> hyperdht.DirectClient
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(bound) = port(env("QUINCE_PUNCH_PORT")) else { fail .InvalidEndpoint }
+    if bound == 0 { fail .InvalidEndpoint }
+    let .Ok(ip) = try std.sys.Ipv4Addr.parse(peer.host) else { fail .InvalidEndpoint }
+    let address = std.sys.SocketAddr.v4(ip, peer.port)
+    let socket = std.sys.bind_udp(std.sys.SocketAddr.unspecified(bound))?
+    let result = try hyperdht.punch_consistent(socket, address)
+    if result is .Err(_) || result is .Ok(false) {
+        std.sys.Net.close_quiet(move socket)
+        fail .TimedOut
+    }
+    let id: u32 = if sending { 1 } else { 2 }
+    hyperdht.paired_connect(move socket, address, id, 3 - id, sending, seed, remote, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn establish(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, sending: bool) -> hyperdht.DirectClient
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    if !env("QUINCE_PUNCH_PORT").is_empty() {
+        return punch(seed, remote, peer, sending)?
+    }
+    if !sending { fail .InvalidEndpoint }
+    let local = env("QUINCE_DISCOVER_FROM")
+    if !local.is_empty() {
+        let .Some(bind) = endpoint(local, "0", true) else { fail .InvalidEndpoint }
+        let deadline = std.sys.Clock.now() + 10000000000
+        // Explicit bootstrap and permitted IPv4 hosts only.
+        let hosts = env("QUINCE_DHT_HOSTS").split(",")
+        return hyperdht.discovery_connect(seed, remote, bind, peer, deadline, { contact =>
+            contact.host == peer.host || hosts.contains(contact.host)
+        })?
+    }
+    hyperdht.direct_connect(seed, remote, peer, std.sys.Clock.now() + 1200000000)?
+}
+
+// Only reachability failures are eligible for fallback. Never retry a
+// rejected identity or damaged record on another route during this attempt.
+priv fn dial(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, sending: bool) -> hyperdht.DirectClient
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    establish(seed, remote, peer, sending) catch {
+        hyperdht.DirectError.TimedOut => {
+            if env("QUINCE_RELAY_KEY").is_empty() { fail .TimedOut }
+            via_relay(seed, remote, sending)?
+        },
+        _ => ?
+    }
+}
+
+priv fn authorized(contacts: [str], public: [u8; 32]) -> bool {
+    let name = std.enc.hex_str(public)
+    for entry in contacts { if entry == name { return true } }
+    false
+}
+
+priv fn listen(root: str, seed: [u8; 32], local: dht_rpc.Peer) -> hyperdht.DirectClient
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(contacts) = quince_store.contacts(root) else { fail .Rejected }
+    let listener = hyperdht.direct_listen(local)?
+    let output = try std.sys.Stdio.write_out("${listener.port}\n")
+    if move output is .Err(err) {
+        hyperdht.direct_listener_close(move listener)
+        fail move err
+    }
+    hyperdht.direct_accept(move listener, seed, std.sys.Clock.now() + IO_NS,
+        { _ => true }, { public => authorized(contacts, public) })?
+}
+
+priv fn receive(root: str, seed: [u8; 32], args: [str]) -> bool
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let client = if args[0] == "receive" {
+        let .Some(local) = endpoint(args[1], args[2], true) else { return false }
+        listen(root, seed, local)?
+    } else {
+        let .Some(remote) = key(args[1]) else { return false }
+        if !quince_store.allowed(root, args[1]) { return false }
+        if args[0] == "relay-receive" {
+            via_relay(seed, remote, false)?
+        } else {
+            let .Some(peer) = endpoint(args[2], args[3], false) else { return false }
+            dial(seed, remote, peer, false)?
+        }
+    }
+    defer hyperdht.direct_close(move client)
+    quince_delivery.receive(mut client, std.crypto.ed25519_public(seed), root, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn listeners(host: str, first: str, second: str) -> (hyperdht.DirectListener, hyperdht.DirectListener)
+    needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, hyperdht.DirectError }
+{
+    let .Some(a) = endpoint(host, first, true) else { fail .InvalidEndpoint }
+    let .Some(b) = endpoint(host, second, true) else { fail .InvalidEndpoint }
+    let responder = hyperdht.direct_listen(a)?
+    errdefer hyperdht.direct_listener_close(move responder)
+    let initiator = hyperdht.direct_listen(b)?
+    errdefer hyperdht.direct_listener_close(move initiator)
+    std.sys.Stdio.write_out("${responder.port} ${initiator.port}\n")?
+    (move responder, move initiator)
+}
+
+priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(contacts) = quince_store.contacts(root) else { return 1 }
+    let (a, b) = listeners(args[1], args[2], args[3])?
+    let stats = blind_relay.serve(move a, move b, seed, std.sys.Clock.now() + 2 * IO_NS,
+        { _ => true }, { public => authorized(contacts, public) })?
+    std.sys.Stdio.write_out("forwarded ${stats.packets} packets\n")?
+    0
+}

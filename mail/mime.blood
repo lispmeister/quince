@@ -1,0 +1,199 @@
+namespace quince_mail
+
+/// Signed UTF-8 MIME bytes, including headers and any base64 expansion.
+pub const MAX_MAIL_BYTES: u64 = 10 * 1024 * 1024
+priv const MAX_HEADERS: u64 = 64 * 1024
+priv const DOMAIN: str = "quincemail.com"
+
+pub struct Attachment {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+pub fn address(key: [u8; 32]) -> str {
+    "user@${std.enc.hex_str(key)}.$DOMAIN"
+}
+
+priv fn alphanumeric(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+priv fn valid_label(value: str, limit: u64) -> bool {
+    if value.is_empty() || value.len() > limit || value.starts_with(".") || value.ends_with(".") || value.contains("..") {
+        return false
+    }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !alphanumeric(c) && c != '.' && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+// Alias resolution belongs to the caller. On the authenticated connection,
+// only an explicit public key can select the sender or recipient.
+priv fn belongs_to(mailbox: str, key: [u8; 32]) -> bool {
+    let .Ok(at) = try mailbox.find("@") else { return false }
+    valid_label(mailbox[..at], 64) &&
+        std.text.eq_ignore_ascii_case(mailbox[at + 1..], "${std.enc.hex_str(key)}.$DOMAIN")
+}
+
+priv fn header_value(value: str) -> bool {
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if (c < 32 && c != 9) || c == 127 { return false }
+    }
+    true
+}
+
+priv struct Headers {
+    sender: str = ""
+    recipient: str = ""
+    id: str = ""
+    signature: str = ""
+    end: u64
+}
+
+priv fn headers(mime: str) -> Option<Headers> {
+    if mime.len() > MAX_MAIL_BYTES { return .None }
+    let .Ok(end) = try mime.find("\r\n\r\n") else { return .None }
+    if end == 0 || end > MAX_HEADERS { return .None }
+    let result = Headers { end }
+    let folded = false
+    for line in mime[..end].clone().split("\r\n") {
+        if line.len() > 998 || !header_value(line) { return .None }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if !folded { return .None }
+            continue
+        }
+        let .Ok(colon) = try line.find(":") else { return .None }
+        if colon == 0 { return .None }
+        for i in 0..colon {
+            let c = line.byte(i)
+            if c < 33 || c > 126 { return .None }
+        }
+        let name = std.text.ascii_lower_str(line[..colon].clone())
+        let value = line[colon + 1..].trim()
+        folded = false
+        match name {
+            "from" => {
+                if value.is_empty() || !result.sender.is_empty() { return .None }
+                result.sender = move value
+            },
+            "to" => {
+                if value.is_empty() || !result.recipient.is_empty() { return .None }
+                result.recipient = move value
+            },
+            "message-id" => {
+                if value.is_empty() || !result.id.is_empty() { return .None }
+                result.id = move value
+            },
+            "x-quince-signature" => {
+                if value.len() != 128 || !result.signature.is_empty() { return .None }
+                result.signature = move value
+            },
+            _ => folded = true
+        }
+    }
+    .Some(move result)
+}
+
+/// Bare ID from the Quince Message-ID header. The JS signature covers the
+/// body alone, so scope any deduplication to the authenticated sender.
+pub fn message_id(mime: str) -> Option<str> {
+    let .Some(fields) = headers(mime) else { return .None }
+    let suffix = "@$DOMAIN>"
+    if !fields.id.starts_with("<") || !fields.id.ends_with(suffix) { return .None }
+    let id = fields.id[1..fields.id.len() - suffix.len()]
+    if !valid_label(id, 128) { return .None }
+    .Some(id.clone())
+}
+
+/// Follow src/crypto.ts exactly. Hash the bytes after the first blank line
+/// with BLAKE2b-256, then sign the digest and append a hex signature header.
+pub fn sign_message(mime: str, seed: [u8; 32]) -> Option<str> {
+    let .Some(fields) = headers(mime) else { return .None }
+    if !fields.signature.is_empty() { return .None }
+    let .Ok(hash) = try hypercore_crypto.hash(mime[fields.end + 4..]) else { return .None }
+    let signature = std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, hash))
+    let line = "\r\nX-Quince-Signature: $signature"
+    if fields.end + line.len() > MAX_HEADERS || mime.len() + line.len() > MAX_MAIL_BYTES { return .None }
+    let signed = mime[..fields.end].clone()
+    signed.push(line)
+    signed.push(mime[fields.end..])
+    .Some(move signed)
+}
+
+priv fn checked_mail(mime: str, sender: [u8; 32], recipient: [u8; 32]) -> Option<Headers> {
+    let .Some(fields) = headers(mime) else { return .None }
+    if !belongs_to(fields.sender, sender) || !belongs_to(fields.recipient, recipient) { return .None }
+    let signature: [u8; 64] = [0; 64]
+    if (std.enc.hex_decode(fields.signature, mut signature) ?? 0) != 64 { return .None }
+    let .Ok(hash) = try hypercore_crypto.hash(mime[fields.end + 4..]) else { return .None }
+    if !hypercore_crypto.verify(hash, signature, sender) { return .None }
+    .Some(move fields)
+}
+
+pub fn verify(mime: str, sender: [u8; 32], recipient: [u8; 32]) -> bool {
+    checked_mail(mime, sender, recipient).is_some()
+}
+
+priv fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c > 126 || c == '"' || c == '/' || c == '\\' { return false }
+    }
+    true
+}
+
+priv fn multipart(mut mime: str, text: str, id: str, attachments: [Attachment]) -> bool {
+    let .Ok(hash) = try hypercore_crypto.hash(id) else { return false }
+    let boundary = "=_quince_${std.enc.hex_str(hash[..16])}"
+    if text.contains(boundary) { return false }
+    mime.push("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n")
+    mime.push("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+    mime.push(text)
+    for file in attachments {
+        if !safe_name(file.name) || file.data.len() > MAX_MAIL_BYTES { return false }
+        let n = std.enc.base64_encoded_len(file.data.len(), .Standard)
+        if mime.len() + n > MAX_MAIL_BYTES { return false }
+        mime.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
+        mime.push("Content-Disposition: attachment; filename=\"${file.name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+        let encoded = std.enc.base64_str(file.data, .Standard)
+        let at: u64 = 0
+        while at < n {
+            if at > 0 { mime.push("\r\n") }
+            let end = std.num.min(n, at + 76)
+            mime.push(encoded[at..end])
+            at = end
+        }
+    }
+    mime.push("\r\n--$boundary--")
+    mime.len() <= MAX_MAIL_BYTES
+}
+
+/// Compose a direct-key message. Normalize user text to CRLF before signing.
+pub fn compose(seed: [u8; 32], recipient: [u8; 32], id: str, subject: str, body: str, attachments: [Attachment]) -> Option<str> {
+    if !valid_label(id, 128) || subject.len() > 900 || !header_value(subject) ||
+       body.len() > MAX_MAIL_BYTES || attachments.len() > 32 { return .None }
+    let text = body.replace("\r\n", "\n").replace("\n", "\r\n")
+    if !smtp_text(text) { return .None }
+    let from = address(std.crypto.ed25519_public(seed))
+    let to = address(recipient)
+    let mime = "From: $from\r\nTo: $to\r\nSubject: $subject\r\nMessage-ID: <$id@$DOMAIN>\r\nMIME-Version: 1.0\r\n"
+    if attachments.is_empty() {
+        mime.push("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+        mime.push(text)
+    } else if !multipart(mut mime, text, id, attachments) { return .None }
+    sign_message(mime, seed)
+}
+
+priv fn smtp_text(text: str) -> bool {
+    if text.len() > MAX_MAIL_BYTES { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 0 || (c == 13 && (i + 1 == text.len() || text.byte(i + 1) != 10)) ||
+           (c == 10 && (i == 0 || text.byte(i - 1) != 13)) { return false }
+    }
+    true
+}

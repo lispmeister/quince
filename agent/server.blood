@@ -1,0 +1,138 @@
+namespace quince_agent
+
+@derive(Copy, Eq)
+priv enum Protocol { Http, Events, Pop }
+
+priv struct Session {
+    protocol: Protocol
+    input: std.bytes.Bytes
+    output: std.bytes.Bytes
+    offset: u64 = 0
+    closing: bool = false
+    active_ms: u64
+    event_cursor: u64 = 0
+    event_types: Vec<str> = []
+    pop: Maildrop
+}
+
+priv linear struct Connection {
+    fd: std.os.Fd
+    state: Session
+}
+
+priv fn accept_one(
+    listener: std.os.Fd, protocol: Protocol, mut clients: Vec<Connection>, now: u64
+) -> bool needs { std.sys.Net } {
+    let incoming = try std.sys.Net.accept_nonblocking(listener)
+    let fd = match move incoming {
+        .Ok(fd) => move fd,
+        .Err(err) => return transient(err)
+    }
+    if clients.len_linear() >= 32 {
+        std.sys.Net.close_quiet(move fd)
+        return true
+    }
+    let output = std.bytes.Bytes.new()
+    if protocol == .Pop { output.push_str("+OK Quince POP3 ready\r\n") }
+    let state = Session {
+        protocol, input: std.bytes.Bytes.new(), output: move output,
+        active_ms: now, pop: Maildrop {}
+    }
+    clients.push_linear(Connection { fd: move fd, state: move state })
+    true
+}
+
+priv fn transient(err: std.sys.IoError) -> bool {
+    err.kind == .WouldBlock || err.is_interrupted()
+}
+
+// One bounded TCP read and write per turn. Partial writes keep their offset,
+// so an idle or slow event consumer cannot block other sockets.
+priv fn service(
+    fd: std.os.Fd, mut state: Session, root: str, token: str, mut events: Events, now: u64
+) -> bool needs { std.sys.Net, std.os.Libc, std.sys.Random, std.sys.Clock } {
+    let elapsed = now - state.active_ms
+    if elapsed > 120000 || (state.protocol == .Http && elapsed > 15000) { return false }
+    if state.offset < state.output.len() {
+        let written = try std.sys.Net.send_from(fd, state.output, state.offset)
+        match move written {
+            .Ok(n) => {
+                if n == 0 { return false }
+                state.active_ms = now
+                state.offset += n
+                if state.offset < state.output.len() { return true }
+            },
+            .Err(err) => return transient(err)
+        }
+        state.offset = 0
+        state.output.clear()
+        if state.closing { return false }
+    }
+    if state.protocol == .Pop && std.bytes.find(state.input, 0, state.input.len(), b"\r\n") < state.input.len() {
+        handle_pop(mut state, root, token)
+        return true
+    }
+    let received = try std.sys.Net.recv_upto(fd, mut state.input, 16384)
+    match move received {
+        .Ok(n) => {
+            if n == 0 || state.protocol == .Events { return false }
+            if state.protocol == .Pop { state.active_ms = now }
+        },
+        .Err(err) => {
+            if !transient(err) { return false }
+            if state.protocol != .Events { return true }
+        }
+    }
+    match state.protocol {
+        .Http => handle_http(mut state, root, token, mut events),
+        .Events => write_events(mut state, events, elapsed),
+        .Pop => handle_pop(mut state, root, token)
+    }
+    true
+}
+
+pub fn serve(root: str, http_port: u16, pop_port: u16) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let .Some(token) = quince_store.agent_token(root) else { return 1 }
+    if token.len() != 64 { return 1 }
+    let http = std.sys.Net.listen(std.sys.SocketAddr.localhost(http_port), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move http)
+    let pop = std.sys.Net.listen(std.sys.SocketAddr.localhost(pop_port), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move pop)
+    std.sys.Net.set_nonblocking(http, true)?
+    std.sys.Net.set_nonblocking(pop, true)?
+    let hp = std.sys.Net.local_port(http)?
+    let pp = std.sys.Net.local_port(pop)?
+    let events = events_new()
+    refresh_events(mut events, root)
+    std.sys.Stdio.write_out("{\"http_port\":$hp,\"pop_port\":$pp}\n")?
+    let clients = Vec.new_linear<Connection>()
+    let next_scan: u64 = 0
+    loop {
+        let now = std.sys.Clock.now() / 1000000
+        if !accept_one(http, .Http, mut clients, now) || !accept_one(pop, .Pop, mut clients, now) {
+            break
+        }
+        if now >= next_scan {
+            refresh_events(mut events, root)
+            next_scan = now + 100
+        }
+        for _ in 0..clients.len_linear() {
+            let .Some(client) = clients.try_remove(0) else { break }
+            if service(client.fd, mut client.state, root, token, mut events, now) {
+                clients.push_linear(move client)
+            } else {
+                let Connection { fd, .. } = move client
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    clients.drain_with { move client =>
+        let Connection { fd, .. } = move client
+        std.sys.Net.close_quiet(move fd)
+    }
+    1
+}

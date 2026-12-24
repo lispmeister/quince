@@ -1,0 +1,103 @@
+namespace quince
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ms = std.time.wall_ns() / 1000000
+    if ms < 0 { 0 } else { ms.to_u64() }
+}
+
+priv fn attachment(path: str) -> Option<quince_mail.Attachment> needs { std.os.Libc } {
+    let parts = path.split("/")
+    if path.is_empty() || path.contains("\0") || parts.is_empty() { return .None }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let .Ok(fd) = try std.os.open(path, flags, 0) else { return .None }
+    defer std.os.close_quiet(move fd)
+    let .Ok(stat) = try fd.fstat() else { return .None }
+    let size = std.sys.stat_size(stat)
+    if std.sys.stat_mode(stat).to_u32() & 0xf000 != 0x8000 || size < 0 ||
+        size.to_u64() > quince_mail.MAX_MAIL_BYTES { return .None }
+    let data = std.bytes.Bytes.with_capacity(size.to_u64())
+    while data.len() < size.to_u64() {
+        let .Ok(n) = try data.read_from_fd_upto(fd, size.to_u64() - data.len()) else { return .None }
+        if n == 0 { return .None }
+    }
+    .Some(quince_mail.Attachment {
+        name: parts[parts.len() - 1].clone(), data: std.bytes.Bytes.into_vec(move data)
+    })
+}
+
+priv fn transmit(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, mime: str) -> bool
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let client = dial(seed, remote, peer, true)?
+    defer hyperdht.direct_close(move client)
+    quince_delivery.send(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS)?
+}
+
+priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, id: str, mime: str) -> u8
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    if !quince_store.allowed(root, std.enc.hex_str(remote)) { return 1 }
+    let delivered = transmit(seed, remote, peer, mime) ?? false
+    if delivered {
+        if !quince_store.sent(root, id) { return 1 }
+        std.sys.Stdio.write_out("sent $id\n")?
+        return 0
+    }
+    if !quince_store.retry(root, id, now_ms()) { return 1 }
+    std.sys.Stdio.write_out("queued $id\n")?
+    75
+}
+
+priv fn compose(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, args: [str]) -> u8
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let files: Vec<quince_mail.Attachment> = []
+    let size: u64 = 0
+    if args.len() > 34 { return 2 }
+    for i in 2..args.len() {
+        let .Some(file) = attachment(args[i]) else { return 1 }
+        size += file.data.len()
+        if size > quince_mail.MAX_MAIL_BYTES { return 1 }
+        files.push(move file)
+    }
+    let .Some(id) = quince_store.random_id() else { return 1 }
+    let .Some(mime) = quince_mail.compose(seed, remote, id, args[0], args[1], files) else { return 1 }
+    if !quince_store.enqueue(root, std.enc.hex_str(remote), mime, now_ms()) { return 1 }
+    if peer.port == 0 {
+        std.sys.Stdio.write_out("queued $id\n")?
+        return 0
+    }
+    attempt(root, seed, remote, peer, id, mime)?
+}
+
+// One worker serves a single permitted key and a caller-selected route.
+// Read policy and durable retry times afresh on each turn.
+priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let .Some(remote) = key(args[1]) else { return 2 }
+    let recipient = std.enc.hex_str(remote)
+    if !quince_store.allowed(root, recipient) { return 1 }
+    if args[0] == "enqueue" {
+        return compose(root, seed, remote, dht_rpc.Peer { host: "", port: 0 }, args[2..])?
+    }
+    let .Some(peer) = endpoint(args[2], args[3], false) else { return 2 }
+    if args[0] == "send" { return compose(root, seed, remote, peer, args[4..])? }
+    loop {
+        if !quince_store.allowed(root, recipient) { return 1 }
+        let .Some(jobs) = quince_store.due(root, now_ms()) else { return 1 }
+        let status: u8 = 0
+        for job in jobs {
+            if job.to != recipient { continue }
+            let result = attempt(root, seed, remote, peer, job.id, job.mime)?
+            if result == 1 { return 1 }
+            if result != 0 { status = result }
+        }
+        if args[0] == "flush" { return status }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}

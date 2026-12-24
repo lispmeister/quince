@@ -1,0 +1,9 @@
+Package {
+    name: "quince_delivery"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "quince_mail", source: .Path { path: "../mail" } },
+        Dep { name: "quince_store", source: .Path { path: "../storage" } },
+        Dep { name: "hyperdht", source: .Path { path: "../deps/hyperdht" } }
+    ]
+}

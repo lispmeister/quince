@@ -1,0 +1,334 @@
+namespace quince_mail
+
+// SMTP commands and replies include the terminating CRLF in the 512-byte
+// limit. DATA uses a separate aggregate limit and one transparency byte.
+priv const MAX_COMMAND: u64 = 510
+
+priv struct Line {
+    bytes: std.bytes.Bytes
+    cr: bool = false
+}
+
+@derive(Copy)
+priv enum Step { More, Complete, Invalid }
+
+priv fn next_byte(mut line: Line, c: u8, limit: u64) -> Step {
+    if line.cr {
+        line.cr = false
+        if c != 10 { return .Invalid }
+        return .Complete
+    }
+    if c == 13 { line.cr = true }
+    else if c == 10 || c == 0 || line.bytes.len() >= limit { return .Invalid }
+    else { line.bytes.push_byte(c) }
+    .More
+}
+
+@derive(Copy, std.Eq)
+priv enum Phase { Hello, Sender, Recipient, Data, Content, Validated, Storing, Quit, Closed }
+
+pub struct Server {
+    priv local: [u8; 32]
+    priv remote: [u8; 32]
+    priv phase: Phase
+    priv line: Line
+    priv sender: str = ""
+    priv recipient: str = ""
+    priv data: std.bytes.Bytes
+    priv mail: Option<str> = .None
+    priv stored: bool = false
+    priv commands: u64 = 0
+}
+
+/// Both keys come from the authenticated connection. The caller supplies
+/// its whitelist decision for that exact remote key before any SMTP input.
+pub fn Server.new(local: [u8; 32], remote: [u8; 32], allowed: bool, mut out: std.bytes.Bytes) -> Server {
+    let phase: Phase = if allowed { .Hello } else { .Closed }
+    if allowed { out.push_str("220 quince.local ESMTP quince\r\n") }
+    else { out.push_str("554 Unauthorized peer\r\n") }
+    Server { local, remote, phase, line: Line { bytes: std.bytes.Bytes.new() }, data: std.bytes.Bytes.new() }
+}
+
+pub fn Server.closed(s: Server) -> bool { s.phase == .Closed }
+pub fn Server.accepted(s: Server) -> bool { s.stored }
+
+priv fn reject(mut s: Server, mut out: std.bytes.Bytes, reply: str) -> bool {
+    s.phase = .Closed
+    s.mail = .None
+    s.data.clear()
+    out.push_str(reply)
+    false
+}
+
+// EHLO advertises SIZE and 8BITMIME. A size declaration can reject a
+// transaction early but never overrides the received-byte limit.
+priv fn mail_options(options: str) -> bool {
+    let size = false
+    let body = false
+    for token in options.split(" ") {
+        let option = std.text.ascii_lower_str(token)
+        if option.starts_with("size=") && !size {
+            if option.len() == 5 { return false }
+            for i in 5..option.len() {
+                if option.byte(i) < '0' || option.byte(i) > '9' { return false }
+            }
+            let n = std.num.parse_u64(option[5..]) ?? std.u64.MAX
+            if n > MAX_MAIL_BYTES { return false }
+            size = true
+        } else if (option == "body=7bit" || option == "body=8bitmime") && !body {
+            body = true
+        } else { return false }
+    }
+    true
+}
+
+priv fn envelope(line: str, prefix: str, key: [u8; 32]) -> Option<str> {
+    if line.len() <= prefix.len() || !std.text.eq_ignore_ascii_case(line[..prefix.len()], prefix) { return .None }
+    let path = line[prefix.len()..].trim()
+    if !path.starts_with("<") { return .None }
+    let .Ok(end) = try path.find(">") else { return .None }
+    if end + 1 < path.len() {
+        if prefix != "MAIL FROM:" || path.byte(end + 1) != ' ' || !mail_options(path[end + 2..]) { return .None }
+    }
+    let mailbox = path[1..end]
+    if !belongs_to(mailbox, key) { return .None }
+    .Some(mailbox.clone())
+}
+
+priv fn command(mut s: Server, line: str, mut out: std.bytes.Bytes) -> bool {
+    s.commands += 1
+    if s.commands > 64 { return reject(mut s, mut out, "421 Too many commands\r\n") }
+    if std.text.eq_ignore_ascii_case(line, "QUIT") {
+        out.push_str("221 Closing connection\r\n")
+        s.phase = .Closed
+        return true
+    }
+    if std.text.eq_ignore_ascii_case(line, "NOOP") {
+        out.push_str("250 OK\r\n")
+        return true
+    }
+    if s.phase != .Quit {
+        if std.text.eq_ignore_ascii_case(line, "RSET") {
+            if s.phase != .Hello { s.phase = .Sender }
+            s.sender = ""
+            s.recipient = ""
+            out.push_str("250 OK\r\n")
+            return true
+        }
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("ehlo ") || lower.starts_with("helo ") {
+            if line[5..].trim().is_empty() { return reject(mut s, mut out, "501 Missing hostname\r\n") }
+            s.phase = .Sender
+            s.sender = ""
+            s.recipient = ""
+            if lower.starts_with("ehlo ") {
+                out.push_str("250-quince.local\r\n250-SIZE $MAX_MAIL_BYTES\r\n250 8BITMIME\r\n")
+            } else { out.push_str("250 quince.local\r\n") }
+            return true
+        }
+    }
+    match s.phase {
+        .Sender => {
+            let .Some(from) = envelope(line, "MAIL FROM:", s.remote) else {
+                return reject(mut s, mut out, "550 Invalid sender\r\n")
+            }
+            s.sender = move from
+            s.phase = .Recipient
+            out.push_str("250 OK\r\n")
+        },
+        .Recipient => {
+            let .Some(to) = envelope(line, "RCPT TO:", s.local) else {
+                return reject(mut s, mut out, "550 Invalid recipient\r\n")
+            }
+            s.recipient = move to
+            s.phase = .Data
+            out.push_str("250 OK\r\n")
+        },
+        .Data if std.text.eq_ignore_ascii_case(line, "DATA") => {
+            s.phase = .Content
+            out.push_str("354 End data with <CRLF>.<CRLF>\r\n")
+        },
+        _ => return reject(mut s, mut out, "503 Bad command sequence\r\n")
+    }
+    true
+}
+
+priv fn content(mut s: Server, line: [u8], mut out: std.bytes.Bytes) -> bool {
+    if line.len() == 1 && line[0] == '.' {
+        if s.data.len() < 2 { return reject(mut s, mut out, "550 Empty message\r\n") }
+        // Every encoded message includes one extra CRLF before the marker,
+        // matching src/smtp/session.ts joining the unstuffed DATA lines.
+        s.data.truncate(s.data.len() - 2)
+        let .Ok(mime) = try s.data.to_str() else { return reject(mut s, mut out, "550 Invalid UTF-8\r\n") }
+        s.data.clear()
+        let .Some(fields) = checked_mail(mime, s.remote, s.local) else {
+            return reject(mut s, mut out, "550 Invalid signed message\r\n")
+        }
+        if fields.sender != s.sender || fields.recipient != s.recipient {
+            return reject(mut s, mut out, "550 Envelope mismatch\r\n")
+        }
+        s.mail = .Some(move mime)
+        s.phase = .Validated
+        return true
+    }
+    let skip: u64 = if !line.is_empty() && line[0] == '.' { 1 } else { 0 }
+    if s.data.len() + line.len() - skip > MAX_MAIL_BYTES {
+        return reject(mut s, mut out, "552 Message too large\r\n")
+    }
+    s.data.push_bytes(line[skip..])
+    s.data.push_str("\r\n")
+    true
+}
+
+/// Accept arbitrary transport fragments. Always flush out, even after false.
+/// A complete valid DATA block pauses without emitting a success reply.
+pub fn Server.feed(mut s: Server, chunk: [u8], mut out: std.bytes.Bytes) -> bool {
+    if s.closed() { return false }
+    for c in chunk {
+        if s.phase == .Closed { return false }
+        if s.phase == .Validated || s.phase == .Storing {
+            return reject(mut s, mut out, "503 Awaiting storage\r\n")
+        }
+        let limit = if s.phase == .Content { MAX_MAIL_BYTES + 1 - std.num.min(MAX_MAIL_BYTES, s.data.len()) } else { MAX_COMMAND }
+        match next_byte(mut s.line, c, limit) {
+            .More => continue,
+            .Invalid => return reject(mut s, mut out, "500 Invalid or overlong line\r\n"),
+            .Complete => {}
+        }
+        if s.phase == .Content {
+            let bytes = std.mem.take(mut s.line.bytes)
+            if !content(mut s, bytes, mut out) { return false }
+        } else {
+            let .Ok(line) = try std.bytes.to_str_ascii(s.line.bytes) else {
+                return reject(mut s, mut out, "500 Non-ASCII command\r\n")
+            }
+            s.line.bytes.clear()
+            if !header_value(line) { return reject(mut s, mut out, "500 Invalid command\r\n") }
+            if !command(mut s, line, mut out) { return false }
+        }
+    }
+    true
+}
+
+/// Transfer the validated MIME message to storage once.
+pub fn Server.take_mail(mut s: Server) -> Option<str> {
+    if s.phase != .Validated { return .None }
+    s.phase = .Storing
+    s.mail.take()
+}
+
+/// Call exactly once after take_mail. Pass true only after durable storage.
+pub fn Server.ack(mut s: Server, stored: bool, mut out: std.bytes.Bytes) -> bool {
+    if s.phase != .Storing { return false }
+    if !stored { return reject(mut s, mut out, "451 Storage unavailable\r\n") }
+    s.stored = true
+    s.phase = .Quit
+    out.push_str("250 Message stored\r\n")
+    true
+}
+
+@derive(Copy, std.Eq)
+priv enum Reply { Greeting, Hello, Sender, Recipient, Data, Stored, Quit, Closed }
+
+pub struct Client {
+    priv state: Reply
+    priv line: Line
+    priv sender: str
+    priv recipient: str
+    priv mime: str
+    priv stored: bool = false
+    priv replies: u64 = 0
+}
+
+pub fn Client.new(local: [u8; 32], remote: [u8; 32], mime: str) -> Option<Client> {
+    if !smtp_text(mime) { return .None }
+    let .Some(fields) = checked_mail(mime, local, remote) else { return .None }
+    .Some(Client {
+        state: .Greeting, line: Line { bytes: std.bytes.Bytes.new() },
+        sender: move fields.sender, recipient: move fields.recipient, mime: mime.clone()
+    })
+}
+
+pub fn Client.closed(s: Client) -> bool { s.state == .Closed }
+pub fn Client.accepted(s: Client) -> bool { s.stored }
+
+priv fn send_data(mime: str, mut out: std.bytes.Bytes) {
+    let start: u64 = 0
+    for i in 0..mime.len() {
+        if mime.byte(i) == '.' && (i == 0 || mime.byte(i - 1) == 10) {
+            out.push_str(mime[start..i])
+            out.push_byte('.')
+            start = i
+        }
+    }
+    out.push_str(mime[start..])
+    out.push_str("\r\n.\r\n")
+}
+
+priv fn response(mut s: Client, line: [u8], mut out: std.bytes.Bytes) -> bool {
+    let expected: str = match s.state {
+        .Greeting => "220",
+        .Data => "354",
+        .Quit => "221",
+        .Closed => return false,
+        _ => "250"
+    }
+    if line.len() < 3 || !std.bytes.eq_ignore_ascii_case(line, 0, 3, expected) { return false }
+    if line.len() > 3 && line[3] == '-' { return true }
+    if line.len() > 3 && line[3] != ' ' { return false }
+    match s.state {
+        .Greeting => {
+            out.push_str("EHLO quince.local\r\n")
+            s.state = .Hello
+        },
+        .Hello => {
+            out.push_str("MAIL FROM:<${s.sender}>\r\n")
+            s.state = .Sender
+        },
+        .Sender => {
+            out.push_str("RCPT TO:<${s.recipient}>\r\n")
+            s.state = .Recipient
+        },
+        .Recipient => {
+            out.push_str("DATA\r\n")
+            s.state = .Data
+        },
+        .Data => {
+            send_data(s.mime, mut out)
+            s.mime = ""
+            s.state = .Stored
+        },
+        .Stored => {
+            s.stored = true
+            out.push_str("QUIT\r\n")
+            s.state = .Quit
+        },
+        .Quit => s.state = .Closed,
+        .Closed => return false
+    }
+    true
+}
+
+/// Start by feeding the server greeting. A negative or malformed reply
+/// closes this one-message session and leaves the delivery unacknowledged.
+pub fn Client.feed(mut s: Client, chunk: [u8], mut out: std.bytes.Bytes) -> bool {
+    if s.closed() { return false }
+    let expecting = s.state
+    for c in chunk {
+        // This client sends one command at a time. A reply to a command
+        // still buffered in out cannot acknowledge delivery.
+        if s.state != expecting { s.state = .Closed; return false }
+        match next_byte(mut s.line, c, MAX_COMMAND) {
+            .More => continue,
+            .Invalid => { s.state = .Closed; return false },
+            .Complete => {}
+        }
+        s.replies += 1
+        let line = std.mem.take(mut s.line.bytes)
+        if s.replies > 64 || !response(mut s, line, mut out) {
+            s.state = .Closed
+            return false
+        }
+    }
+    true
+}

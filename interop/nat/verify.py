@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+import tempfile
 from contextlib import ExitStack
 
 RENDEZVOUS = ("192.0.2.1", 41000)
@@ -149,7 +150,36 @@ def coordinate(relay, routers, expected):
     return endpoints
 
 
-def run(adapter, parent_net):
+def deliver_mail(stack, cli, peers, endpoints):
+    base = stack.enter_context(tempfile.TemporaryDirectory())
+    accounts = {i: os.path.join(base, str(i)) for i in SIDES}
+
+    def invoke(i, *args):
+        return in_net(peers[i], cli, accounts[i], *args)
+
+    keys = {i: command(*invoke(i, "init")).strip() for i in SIDES}
+    for i in SIDES:
+        command(*invoke(i, "allow", keys[3 - i]))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("QUINCE_")}
+    env["QUINCE_PUNCH_PORT"] = "30000"
+    host, port = endpoints[1]
+    receiver = subprocess.Popen(invoke(2, "punch-receive", keys[1], host, str(port)), env=env)
+    stack.callback(stop, receiver)
+    host, port = endpoints[2]
+    result = subprocess.run(invoke(1, "send", keys[2], host, str(port), "Two networks",
+                                  "signed mail across two gateways"),
+                            env=env, text=True, capture_output=True, timeout=14)
+    require(result.returncode == 0, f"outbound SMTP failed {result.stdout} {result.stderr}")
+    require(receiver.wait(timeout=4) == 0, "inbound SMTP failed")
+    message_id = command(*invoke(2, "inbox")).strip()
+    require(result.stdout.strip() == f"sent {message_id}", "SMTP receipt differs from inbox")
+    mime = command(*invoke(2, "read", message_id))
+    require("X-Quince-Signature:" in mime and "signed mail across two gateways" in mime,
+            "missing signed mail")
+    print("PASS  signed Quince SMTP between two private networks")
+
+
+def run(adapter, parent_net, cli=None):
     # Refuse a direct invocation outside the launcher, even by root.
     own_net = os.readlink("/proc/self/ns/net")
     uid_map = Path("/proc/self/uid_map").read_text().split()
@@ -182,6 +212,8 @@ def run(adapter, parent_net):
                     f"peer {i} reported unexpected result: {output}")
             print(output.strip())
         print("PASS  Noise IK via rendezvous, then direct encrypted UDX both ways")
+        if cli:
+            deliver_mail(stack, cli, peers, endpoints)
 
 
 if __name__ == "__main__":

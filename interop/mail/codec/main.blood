@@ -1,0 +1,51 @@
+namespace mail_codec
+
+// Public deterministic fixture keys only. The CLI never accepts a private key.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let data = std.sys.Stdio.read_all_bytes(2 * quince_mail.MAX_MAIL_BYTES + 8192)?
+    let out = std.bytes.Bytes.new()
+    if args[0] == "receive" {
+        let server = quince_mail.Server.new(bob, alice, true, mut out)
+        let at: u64 = 0
+        while at < data.len() {
+            let end = std.num.min(data.len(), at + 127)
+            if !server.feed(data.view_of()[at..end], mut out) { return 1 }
+            at = end
+        }
+        let .Some(mime) = server.take_mail() else { return 1 }
+        if !server.ack(true, mut out) || !server.accepted() { return 1 }
+        std.sys.Stdio.write_out(mime)?
+        return 0
+    }
+    let .Ok(input) = try data.to_str() else { return 1 }
+    match args[0] {
+        "sign" => {
+            let .Some(mime) = quince_mail.sign_message(input, seed) else { return 1 }
+            std.sys.Stdio.write_out(mime)?
+        },
+        "verify" => {
+            if !quince_mail.verify(input, alice, bob) { return 1 }
+        },
+        "compose" => {
+            let bytes = Vec.from_fn(256) { i => i.to_u8() }
+            let files = [quince_mail.Attachment { name: "test.bin", data: move bytes }]
+            let .Some(mime) = quince_mail.compose(seed, bob, "example", "Testing", input, files) else { return 1 }
+            std.sys.Stdio.write_out(mime)?
+        },
+        "send" => {
+            let .Some(client) = quince_mail.Client.new(alice, bob, input) else { return 1 }
+            for reply in ["220 ESMTP", "250-local\r\n250 8BITMIME", "250 OK", "250 OK", "354 DATA", "250 OK", "221 bye"] {
+                if !client.feed("$reply\r\n", mut out) { return 1 }
+            }
+            if !client.accepted() || !client.closed() { return 1 }
+            std.sys.Stdio.write_out(out)?
+        },
+        _ => return 2
+    }
+    0
+}

@@ -1,0 +1,48 @@
+namespace quince_store
+
+test "mail IDs are single safe path components" {
+    assert valid_id("A-b.c_9")
+    assert !valid_id("") && !valid_id("..") && !valid_id(".tmp-1")
+    assert !valid_id("a..b") && !valid_id("a.") && !valid_id("a/b") && !valid_id("a\0b")
+    assert !valid_id("a\\b") && !valid_id("id@quincemail.com")
+    let text = ""
+    for i in 0..128 { text.push("x") }
+    assert valid_id(text)
+    text.push("x")
+    assert !valid_id(text)
+}
+
+test "random ID needs the full entropy request and has 32 lowercase hex digits" {
+    provide { std.sys.Random.Fixed } {
+        let .Some(id) = random_id() else { assert false; return }
+        assert id.len() == 32 && valid_id(id)
+        assert id == std.text.ascii_lower_str(id)
+    }
+    provide { ShortRandom } { assert random_id().is_none() }
+}
+
+priv layer ShortRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { [0, 1, 2] }
+}
+
+test "key format: strict widths, canonical contacts and raw byte round trip" {
+    let source = "0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef"
+    let .Some(key) = canonical_key(source) else { assert false; return }
+    assert key == std.text.ascii_lower_str(source)
+    assert canonical_key(source[..63].clone()).is_none()
+    assert canonical_key("0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdeg").is_none()
+    let raw: [u8; 32] = [0; 32]
+    assert get_hex(source, mut raw)
+    let out = std.bytes.Bytes.new()
+    put_hex(mut out, raw)
+    assert out.view_of() == std.bytes.of_str(key).view_of()
+    assert !get_hex(source[..63], mut raw)
+}
+
+test "queue retries start at one second and never exceed five minutes" {
+    assert retry_delay(0) == 1000
+    assert retry_delay(1) == 2000
+    assert retry_delay(8) == 256000
+    assert retry_delay(9) == 300000
+    assert retry_delay(std.u64.MAX) == 300000
+}

@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { createSocket } from 'node:dgram'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import test from 'node:test'
+import { verifyMessage } from '../../src/crypto.ts'
+
+const cli = resolve(process.argv[2])
+const host = '127.0.0.1'
+// No JavaScript executable, configuration or external services in the child environment.
+const options = { timeout: 15000, env: { PATH: '' } }
+const idPattern = /^[a-f0-9]{32}$/
+
+function execute(root, args, expected = 0, env = {}) {
+  const result = spawnSync(cli, [root, ...args], {
+    ...options, env: { ...options.env, ...env }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
+  })
+  if (result.error) throw result.error
+  assert.equal(result.status, expected, args[0] + ' ' + result.stderr)
+  return result.stdout.trimEnd()
+}
+
+function start(t, root, args, env = {}) {
+  const child = spawn(cli, [root, ...args], { ...options, env: { ...options.env, ...env } })
+  const status = once(child, 'close').then(([code, signal]) => code ?? signal)
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const next = async () => {
+    const { done, value } = await lines.next()
+    assert(!done, args[0] + ' exited before readiness')
+    return value
+  }
+  child.stderr.resume()
+  t.after(() => child.kill())
+  return { status, next }
+}
+
+async function setup(t) {
+  const base = await mkdtemp(join(tmpdir(), 'quince-native-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const a = join(base, 'sender')
+  const b = join(base, 'recipient')
+  const alice = execute(a, ['init'])
+  const bob = execute(b, ['init'])
+  assert.match(alice, /^[a-f0-9]{64}$/)
+  assert.notEqual(alice, bob)
+  assert.equal(execute(a, ['init']), alice)
+  execute(a, ['allow', bob])
+  execute(b, ['allow', alice])
+  return { a, b, alice, bob, base }
+}
+
+async function silent(t) {
+  const socket = createSocket('udp4')
+  socket.bind(0, host)
+  await once(socket, 'listening')
+  t.after(() => socket.close())
+  return String(socket.address().port)
+}
+
+test('direct authenticated SMTP delivers binary attachments and dot-only lines', async t => {
+  const { a, b, alice, bob, base } = await setup(t)
+  const bytes = randomBytes(384 * 1024 + 1)
+  const file = join(base, 'payload.bin')
+  await writeFile(file, bytes)
+  const listener = start(t, b, ['receive', host, '0'])
+  const status = execute(a, ['send', bob, host, await listener.next(), 'Subject', 'Hello\n.\n..world', file])
+  assert.equal(await listener.status, 0)
+  const id = execute(b, ['inbox'])
+  assert.match(id, idPattern)
+  assert.equal(status, 'sent ' + id)
+  const raw = execute(b, ['read', id])
+  assert(verifyMessage(raw, alice).valid)
+  assert.match(raw, /Hello\r\n\.\r\n\.\.world/)
+  const data = raw.split('Content-Transfer-Encoding: base64\r\n\r\n')[1].split('\r\n--')[0]
+  assert.deepEqual(Buffer.from(data, 'base64'), bytes)
+  assert.equal(execute(a, ['queue']), '')
+  assert.equal(execute(a, ['inbox']), '')
+})
+
+test('revocation blocks delivery and a restarted worker retries the durable job', async t => {
+  const { a, b, alice, bob } = await setup(t)
+  execute(b, ['disallow', alice])
+  const server = start(t, b, ['receive', host, '0'])
+  const result = execute(a, ['send', bob, host, await server.next(), 'retry', 'survives restart'], 75)
+  assert.equal(await server.status, 1)
+  const id = execute(a, ['queue'])
+  assert.match(id, idPattern)
+  assert.equal(result, 'queued ' + id)
+  assert.equal(execute(b, ['inbox']), '')
+  execute(b, ['allow', alice])
+  const retry = start(t, b, ['receive', host, '0'])
+  const worker = start(t, a, ['worker', bob, host, await retry.next()])
+  assert.equal(await worker.next(), 'sent ' + id)
+  assert.equal(await retry.status, 0)
+  assert.equal(execute(b, ['inbox']), id)
+  assert.equal(execute(a, ['queue']), '')
+  execute(a, ['disallow', bob])
+  assert.equal(await worker.status, 1)
+  execute(a, ['enqueue', bob, 'denied', 'denied'], 1)
+  assert.equal(execute(a, ['queue']), '')
+})
+
+test('a silent direct route falls back to an authorized encrypted relay', async t => {
+  const { a, b, alice, bob, base } = await setup(t)
+  const relay = join(base, 'relay')
+  const key = execute(relay, ['init'])
+  for (const peer of [alice, bob]) execute(relay, ['allow', peer])
+  const service = start(t, relay, ['relay', host, '0', '0'])
+  const [first, second] = (await service.next()).split(' ')
+  const config = {
+    QUINCE_RELAY_KEY: key, QUINCE_RELAY_HOST: host,
+    QUINCE_RELAY_TOKEN: execute(a, ['pair-token'])
+  }
+  const receiver = start(t, b, ['relay-receive', alice], { ...config, QUINCE_RELAY_PORT: first })
+  const result = execute(a, ['send', bob, host, await silent(t), 'fallback', 'relayed mail'],
+    0, { ...config, QUINCE_RELAY_PORT: second })
+  assert.equal(await service.status, 0)
+  assert.match(await service.next(), /^forwarded [1-9]\d* packets$/)
+  assert.equal(await receiver.status, 0)
+  const id = execute(b, ['inbox'])
+  assert.equal(result, 'sent ' + id)
+  const raw = execute(b, ['read', id])
+  assert(verifyMessage(raw, alice).valid)
+  assert.match(raw, /relayed mail$/)
+  assert.equal(execute(relay, ['inbox']), '')
+})

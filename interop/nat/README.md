@@ -27,3 +27,13 @@ The bridge, rendezvous, two gateways and two peers occupy five new network names
 The reusable `hyperdht.punch_consistent` helper is limited to one authorized IPv4 address with a stable mapping. It tries up to ten times at one-second intervals. A probe proves reachability only. The lab uses a small fixture protocol for registration and Noise forwarding. It does not exercise public DHT discovery, arbitrary NAT implementations, destination-dependent port allocation, relay fallback or IPv6.
 
 Verified on x86-64 Linux with Blood 0.0.22, Python 3.14, iproute2 7.3, nftables 1.1.7 and util-linux 2.42.4.
+
+## End-to-end mail
+
+Pass a native Quince executable as a second argument to reuse the two private networks for signed mail. The test reuses the observed stable mappings and port 30000, initializes independent disposable accounts, permits their public keys, starts the two peers and checks the durable message and receipt.
+
+```sh
+blood build nat_peer.main -o /tmp/nat-peer
+blood build quince.main --release -o /tmp/quince
+interop/nat/run.sh /tmp/nat-peer /tmp/quince
+```

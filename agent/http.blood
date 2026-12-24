@@ -1,0 +1,139 @@
+namespace quince_agent
+
+priv const HEADER_LIMIT: u64 = 16384
+priv const BODY_LIMIT: u64 = 1024 * 1024
+
+priv struct Request {
+    method: str
+    path: str
+    query: str = ""
+    length: u64 = 0
+    authorized: bool = false
+    replay: Option<u64> = .None
+}
+
+priv fn decimal(value: str) -> Option<u64> {
+    if value.is_empty() { return .None }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    try std.num.parse_u64(value)
+}
+
+priv fn parse_request(headers: str, token: str) -> Option<Request> {
+    let lines = headers.split("\r\n")
+    if lines.is_empty() || lines.len() > 100 { return .None }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || !parts[1].starts_with("/") || parts[2] != "HTTP/1.1" { return .None }
+    let uri = parts[1].split("?")
+    if uri.is_empty() || uri.len() > 2 { return .None }
+    let req = Request { method: parts[0].clone(), path: uri[0].clone() }
+    if uri.len() == 2 { req.query = uri[1].clone() }
+    let length_seen = false
+    let auth_seen = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let .Ok(colon) = try line.find(":") else { return .None }
+        if colon == 0 { return .None }
+        let name = std.text.ascii_lower_str(line[..colon].clone())
+        let value = line[colon + 1..].trim()
+        if name != name.trim() { return .None }
+        match name {
+            "authorization" => {
+                if auth_seen { return .None }
+                auth_seen = true
+                if value.starts_with("Bearer ") { req.authorized = std.crypto.ct_eq(value[7..], token) }
+            },
+            "content-length" => {
+                if length_seen { return .None }
+                length_seen = true
+                let .Some(n) = decimal(value) else { return .None }
+                req.length = n
+            },
+            "transfer-encoding" => return .None,
+            "last-event-id" => req.replay = decimal(value),
+            _ => {}
+        }
+    }
+    .Some(move req)
+}
+
+priv fn parameter(query: str, name: str) -> str {
+    let prefix = "$name="
+    for item in query.split("&") {
+        if item.starts_with(prefix) { return item[prefix.len()..].clone() }
+    }
+    ""
+}
+
+priv fn respond(mut state: Session, code: u16, content_type: str, body: str) {
+    let status = match code {
+        200 => "OK",
+        202 => "Accepted",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        413 => "Content Too Large",
+        422 => "Unprocessable Content",
+        _ => "Internal Server Error"
+    }
+    state.closing = true
+    state.output.push_str("HTTP/1.1 $code $status\r\nConnection: close\r\nCache-Control: no-store\r\n")
+    if code == 401 { state.output.push_str("WWW-Authenticate: Bearer\r\n") }
+    state.output.push_str("Content-Type: $content_type\r\nContent-Length: ${body.len()}\r\n\r\n")
+    state.output.push_str(body)
+}
+
+priv fn json(mut state: Session, code: u16, body: str) {
+    respond(mut state, code, "application/json; charset=utf-8", body)
+}
+
+priv fn problem(mut state: Session, code: u16, reason: str) {
+    json(mut state, code, "{\"error\":${std.json.encode(reason)}}")
+}
+
+priv fn subscribe(mut state: Session, req: Request, events: Events) {
+    state.protocol = .Events
+    state.output.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n")
+    state.event_cursor = req.replay.unwrap_or(events.sequence)
+    if state.event_cursor > events.sequence {
+        state.event_cursor = 0
+        state.output.push_str("event: reconnect-hint\ndata: {\"refresh\":true}\n\n")
+    }
+    let kinds = parameter(req.query, "types")
+    if !kinds.is_empty() { state.event_types = kinds.split(",") }
+    write_events(mut state, events, 0)
+}
+
+priv fn handle_http(
+    mut state: Session, root: str, token: str, mut events: Events
+) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    let len = state.input.len()
+    let stop = std.bytes.find(state.input, 0, std.num.min(len, HEADER_LIMIT + 4), b"\r\n\r\n")
+    if stop > HEADER_LIMIT { problem(mut state, 413, "headers too large"); return }
+    if stop == len { return }
+    let .Ok(text) = try state.input.to_str_range(0, stop) else {
+        problem(mut state, 400, "invalid header encoding")
+        return
+    }
+    let .Some(req) = parse_request(text, token) else {
+        problem(mut state, 400, "invalid request")
+        return
+    }
+    if !req.authorized { problem(mut state, 401, "invalid credentials"); return }
+    if req.length > BODY_LIMIT { problem(mut state, 413, "body too large"); return }
+    let end = stop + 4 + req.length
+    if len < end { return }
+    if len > end { problem(mut state, 400, "one request per connection"); return }
+    let .Ok(body) = try state.input.to_str_range(stop + 4, end) else {
+        problem(mut state, 400, "invalid UTF-8")
+        return
+    }
+    state.input.zeroize()
+    if req.method == "GET" && req.path == "/api/events" {
+        subscribe(mut state, req, events)
+    } else {
+        route(mut state, root, req, body, mut events)
+    }
+}

@@ -1,0 +1,137 @@
+namespace quince_mail
+
+priv fn transcript(sender: [u8; 32], recipient: [u8; 32]) -> str {
+    "EHLO test\r\nMAIL FROM:<${address(sender)}>\r\nRCPT TO:<${address(recipient)}>\r\nDATA\r\n"
+}
+
+test "SMTP: single-byte fragments, multiline EHLO, transparency and durable acknowledgement" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let mime = compose(seed, bob, "id", "こんにちは", "😀\n.\n..\n.start\n\n", []).get()?
+    let client = Client.new(alice, bob, mime).get()?
+    let replies = std.bytes.Bytes.new()
+    let commands = std.bytes.Bytes.new()
+    let server = Server.new(bob, alice, true, mut replies)
+    assert !server.ack(true, mut replies)
+    for i in 0..5 {
+        for c in replies.view_of() { assert client.feed([c], mut commands) }
+        replies.clear()
+        if i == 4 { assert commands.to_str()?.contains("\r\n..\r\n...\r\n..start\r\n") }
+        for c in commands.view_of() { assert server.feed([c], mut replies) }
+        commands.clear()
+        if i < 4 { assert server.take_mail().is_none() }
+    }
+    assert replies.is_empty()
+    assert !server.accepted() && !client.accepted()
+    assert !server.ack(true, mut replies)
+    assert server.take_mail() == .Some(mime)
+    assert server.take_mail().is_none()
+    assert replies.is_empty()
+    assert server.ack(true, mut replies)
+    assert !server.ack(true, mut replies)
+    assert client.feed(replies, mut commands)
+    assert commands.to_str()? == "QUIT\r\n"
+    replies.clear()
+    commands.clear()
+    assert server.feed(b"QUIT\r\n", mut replies)
+    assert client.feed(replies, mut commands)
+    assert client.accepted() && server.accepted()
+    assert client.closed() && server.closed() && commands.is_empty()
+}
+
+test "SMTP: a failed disk sync returns a temporary failure and closes" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let mime = compose(seed, bob, "id", "subject", "", []).get()?
+    let replies = std.bytes.Bytes.new()
+    let server = Server.new(bob, alice, true, mut replies)
+    assert server.feed(transcript(alice, bob), mut replies)
+    replies.clear()
+    assert server.feed("$mime\r\n.\r\n", mut replies)
+    assert replies.is_empty()
+    assert server.take_mail() == .Some(mime)
+    assert !server.ack(false, mut replies)
+    assert replies.to_str()?.starts_with("451 ")
+    assert !server.accepted() && server.closed()
+}
+
+test "SMTP: reject substituted keys, duplicate headers, modified body and envelope mismatch" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let mime = compose(seed, bob, "id", "subject", "body", []).get()?
+    assert Client.new(bob, alice, mime).is_none()
+    for bad in [
+        mime.replace(address(alice), address(bob)),
+        mime.replace(address(bob), address(alice)),
+        mime.replace("From: user@", "From: different@"),
+        mime.replace("body", "tampered"),
+        "from: ${address(alice)}\r\n$mime",
+        "TO: ${address(bob)}\r\n$mime",
+        "x-quince-signature: broken\r\n$mime",
+        "Message-ID: <different@quincemail.com>\r\n$mime"
+    ] {
+        let out = std.bytes.Bytes.new()
+        let server = Server.new(bob, alice, true, mut out)
+        assert server.feed(transcript(alice, bob), mut out)
+        out.clear()
+        assert !server.feed("$bad\r\n.\r\n", mut out)
+        assert server.closed() && !server.accepted() && server.take_mail().is_none()
+        assert out.to_str()?.starts_with("550 ")
+    }
+}
+
+test "SMTP: enforce whitelist, command ordering, addresses and CRLF boundaries" {
+    let a: [u8; 32] = [1; 32]
+    let b: [u8; 32] = [2; 32]
+    let out = std.bytes.Bytes.new()
+    let blocked = Server.new(b, a, false, mut out)
+    assert blocked.closed() && !blocked.feed(transcript(a, b), mut out)
+    assert out.to_str()?.starts_with("554 ")
+    let long: Vec<u8> = Vec.from_fn(511) { _ => 65 }
+    for bad in [
+        "MAIL FROM:<${address(a)}>\r\n",
+        "EHLO quince\r\nRCPT TO:<${address(b)}>\r\n",
+        "EHLO quince\r\nMAIL FROM:<${address(b)}>\r\n",
+        "EHLO quince\r\nMAIL FROM:<${address(a)}> trailing\r\n",
+        "EHLO quince\r\nMAIL FROM:<${address(a)}>\r\nRCPT TO:<${address(a)}>\r\n",
+        "HELO quince\r\nMAIL FROM:<alias@domain.quincemail.com>\r\n",
+        "EHLO a\n", "EHLO b\rHELLO", std.bytes.to_str(long)?
+    ] {
+        out.clear()
+        let server = Server.new(b, a, true, mut out)
+        assert !server.feed(bad, mut out)
+        assert server.closed() && !server.accepted() && server.take_mail().is_none()
+    }
+}
+
+test "SMTP: a negative or unsolicited reply cannot acknowledge unsent DATA" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let mime = compose(seed, bob, "id", "subject", "body", []).get()?
+    let out = std.bytes.Bytes.new()
+    let client = Client.new(alice, bob, mime).get()?
+    assert !client.feed("220 Hello\r\n250 OK\r\n250 OK\r\n250 OK\r\n354 DATA\r\n250 OK\r\n", mut out)
+    assert client.closed() && !client.accepted()
+    let other = Client.new(alice, bob, mime).get()?
+    assert !other.feed("554 Unauthorized peer\r\n", mut out)
+    assert other.closed() && !other.accepted()
+}
+
+test "SMTP: advertised ESMTP options are bounded and apply only to MAIL" {
+    let a: [u8; 32] = [1; 32]
+    let b: [u8; 32] = [2; 32]
+    let from = address(a)
+    let to = address(b)
+    let out = std.bytes.Bytes.new()
+    let server = Server.new(b, a, true, mut out)
+    assert server.feed("ehlo test\r\nmail from: <$from> SIZE=10485760 BODY=8bitmime\r\nrcpt to:<$to>\r\ndata\r\n", mut out)
+    assert out.to_str()?.contains("354 ")
+    for options in ["SIZE=10485761", "SIZE=0 SIZE=1", "BODY=", "SIZE=+1", "BODY=7BIT BODY=7BIT", "SIZE=1 X"] {
+        let other = Server.new(b, a, true, mut out)
+        assert !other.feed("EHLO test\r\nMAIL FROM:<$from> $options\r\n", mut out)
+    }
+}

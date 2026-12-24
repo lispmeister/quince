@@ -1,0 +1,98 @@
+namespace quince_store
+
+@derive(std.Json)
+pub struct Queued {
+    pub id: str
+    pub to: str
+    pub mime: str
+    pub attempts: u64
+    pub next_ms: u64
+}
+
+// The outgoing record is a 64-hex recipient, two little-endian u64 fields,
+// then the unmodified MIME. This keeps metadata and content atomic.
+priv fn save_job(dir: std.os.DirFd, id: str, to: str, mime: str, attempts: u64, next_ms: u64, replace: bool)
+    -> bool needs { std.os.Libc, std.sys.Random }
+{
+    let data = std.bytes.Bytes.with_capacity(80 + mime.len())
+    data.push_str(to)
+    data.push_u64_le(attempts)
+    data.push_u64_le(next_ms)
+    data.push_str(mime)
+    (try persist(dir, "$id.msg", data, replace)).is_ok()
+}
+
+priv fn load_job(dir: std.os.DirFd, id: str) -> Option<Queued> needs { std.os.Libc } {
+    let .Ok(data) = try load(dir, "$id.msg", 80 + quince_mail.MAX_MAIL_BYTES) else { return .None }
+    if data.len() < 80 { return .None }
+    let .Ok(to) = try data.to_str_range(0, 64) else { return .None }
+    if canonical_key(to).is_none() { return .None }
+    let .Ok(mime) = try data.to_str_range(80, data.len()) else { return .None }
+    let .Some(actual) = quince_mail.message_id(mime) else { return .None }
+    if actual != id { return .None }
+    .Some(Queued {
+        id: move actual, to: move to, mime: move mime,
+        attempts: std.bytes.load_u64_le(data, 64), next_ms: std.bytes.load_u64_le(data, 72)
+    })
+}
+
+/// Persist before first delivery. Refuse an ID already queued or sent.
+pub fn enqueue(root: str, to: str, mime: str, now_ms: u64) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Some(key) = canonical_key(to) else { return false }
+    let .Some(id) = quince_mail.message_id(mime) else { return false }
+    if !valid_id(id) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(archive) = try folder(base, "sent") else { return false }
+    defer std.os.DirFd.close_quiet(move archive)
+    if exists(archive, "$id.msg") != .Some(false) { return false }
+    let .Ok(dir) = try folder(base, "queue") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    save_job(dir, id, key, mime, 0, now_ms, false)
+}
+
+/// Pass std.u64.MAX to list all pending jobs, including future retries.
+pub fn due(root: str, now_ms: u64) -> Option<Vec<Queued>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "queue") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { return .None }
+    let jobs = Vec.new<Queued>()
+    for id in names {
+        let .Some(job) = load_job(dir, id) else { return .None }
+        if job.next_ms <= now_ms { jobs.push(move job) }
+    }
+    .Some(move jobs)
+}
+
+priv fn retry_delay(attempts: u64) -> u64 {
+    if attempts >= 9 { 300000 } else { 1000 << attempts }
+}
+
+/// Retry after 1, 2, 4, ... seconds up to five minutes. Preserve queued
+/// mail until the caller explicitly confirms delivery.
+pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.sys.Random } {
+    if !valid_id(id) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "queue") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(job) = load_job(dir, id) else { return false }
+    let delay = retry_delay(job.attempts)
+    save_job(dir, id, job.to, job.mime, job.attempts.saturating_add(1), now_ms.saturating_add(delay), true)
+}
+
+pub fn sent(root: str, id: str) -> bool needs { std.os.Libc } {
+    if !valid_id(id) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "queue") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(archive) = try folder(base, "sent") else { return false }
+    defer std.os.DirFd.close_quiet(move archive)
+    let name = "$id.msg"
+    if exists(archive, name) != .Some(false) || load_job(dir, id).is_none() { return false }
+    if (try dir.rename_at_bytes(name, archive, name)).is_err() { return false }
+    (try archive.sync()).is_ok() && (try dir.sync()).is_ok()
+}

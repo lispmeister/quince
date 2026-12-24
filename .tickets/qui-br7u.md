@@ -22,3 +22,7 @@ Track component, version or path, reproduction, effect and status for each issue
 **2026-12-24T11:02:34Z**
 
 Recorded earlier encoding, RPC, HyperDHT, SMTP and signature findings with reproducible cases or reference code paths. Added append-only guidance to AGENTS.md.
+
+**2026-12-24T11:10:13Z**
+
+Appended further confirmed HyperDHT header, JS identity replacement, queue/index errors, SMTP SIZE and POP3 authentication and framing issues. Appended date fixture path correction.
