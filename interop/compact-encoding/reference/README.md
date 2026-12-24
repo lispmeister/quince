@@ -30,7 +30,7 @@ printf '%s' 2afd6810ffffffffffffff1f00 | xxd -r -p | node "$dir/uint.mjs" decode
 # {"values":[42,4200,9007199254740991],"offsets":[1,4,13]}
 ```
 
-Compare Blood's bytes with `hex` as well as comparing decoded values and offsets. The wrapper rejects truncation, trailing bytes and results outside JavaScript’s safe integer range, and checks that another read fails at the end. The tests exercise every strict prefix of each vector. Actual Blood interoperability remains part of the next stage.
+Compare Blood's bytes with `hex` as well as comparing decoded values and offsets. The wrapper rejects truncation, trailing bytes and results outside JavaScript’s safe integer range, and checks that another read fails at the end. The tests exercise every strict prefix of each vector. The [interoperability runner](../runner/README.md) builds the Blood adapter and checks both directions.
 
 ## Map of upstream test groups
 

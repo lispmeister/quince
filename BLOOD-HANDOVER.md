@@ -2,7 +2,7 @@
 
 **24 December 2026 · [lispmeister/quince](https://github.com/lispmeister/quince/tree/blood-rewrite) · branch `blood-rewrite`**
 
-**Next in M1, implement the unsigned integer codec in Blood.** The [Compact Encoding fork](https://github.com/lispmeister/compact-encoding/tree/blood-port) is registered at `deps/compact-encoding`. The [JavaScript reference](interop/compact-encoding/reference/README.md) provides test vectors, a decoder and the upstream test inventory. The first Blood test should reproduce the 13-byte example below.
+**M1 progress after Wave 2.** The [Blood uint codec](https://github.com/lispmeister/compact-encoding/blob/19e08274166755f927a741fcc196efb764d2dbd2/uint.blood) passes [bidirectional tests](interop/compact-encoding/runner/README.md) against JavaScript v2.19.0. The remaining 47 upstream groups are assigned to [15 codec tickets](.tickets/qui-a1zw.md). [Shared interfaces](.tickets/qui-1acp.md) and independent codec families can proceed in parallel. [Final M1 acceptance](.tickets/qui-8w1e.md) depends on all of them.
 
 Read [Plan 001 in Markdown](QUINCE-BLOOD-PLAN-001.md) for the architecture, estimates, source repositories and acceptance criteria. The [HTML edition](QUINCE-BLOOD-PLAN-001.html) presents the same plan with navigation, diagrams and print styles. The two editions were committed in `df625b6` and `170f9ac` respectively.
 
@@ -35,17 +35,27 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 git status --short --branch
 git submodule update --init --recursive
 tk ready
-tk show qui-5vi5
+tk show qui-1acp
 blood update
 blood --version
 gh auth status --hostname github.com
 ```
 
-When beginning the codec, run `tk start qui-5vi5` and switch to `blood-port` inside the submodule. Check the branch against the revision recorded by Quince before editing. Keep the JavaScript reference checkout at the original tag as the fork advances.
+Select an available ticket with `tk ready`, inspect it with `tk show <id>` and run `tk start <id>`. Use separate checkouts for parallel workers. Keep family changes in their assigned modules and tests. The integration owner merges the commits on `blood-port` and updates the Quince pin after testing.
+
+Run the [Blood workflow](.github/workflows/blood.yml) checks from the workspace root with a full submodule history.
+
+```sh
+blood test --engine vm
+blood test --engine native
+blood check
+blood lint
+interop/compact-encoding/runner/run.sh
+```
 
 ### Linux verification on 24 December 2026
 
-The [recursive clone check](.tickets/qui-vg31.md) verified the GitHub fork and the Quince pin. In that checkout, Quince built and passed 429 tests on Node v26.15.1. The [workspace experiment](.tickets/qui-yue4.md) passed standalone and consumer tests on Blood 0.0.22, including native tests and a consumer build. It used a disposable library to test the layout.
+A clean recursive checkout of Quince `d728937` with the fork at `19e0827` built successfully and passed 429 Quince tests on Node v26.15.1. [GitHub Actions](https://github.com/lispmeister/quince/actions/runs/51548769805) passed the same Blood checks as the local run on Blood 0.0.22. Each engine passed eight workspace tests. All 48 JavaScript groups, seven reference tests and seven interoperability tests passed. The native port currently covers group 1.
 
 The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. Both describe reference behavior. Blood interoperability still needs verification.
 
@@ -70,7 +80,7 @@ The user expects the implementation agent to use `gh` and Git to create forks, c
 | Reference suite | [test.js](https://github.com/holepunchto/compact-encoding/blob/3e126b262d07aee3c887668e175291d8ca1b50cb/test.js) and `index.js` matched the locked npm package. All 48 groups and 250 assertions passed in the fork. |
 | Plan 001 estimate | 12–20 person-days for M1 |
 
-**First working example.** Create the library with its own `package.blood` inside the fork. Reproduce the first unsigned-integer test using the handover vector in [uint.json](interop/compact-encoding/reference/uint.json).
+**First verified example.** The [five uint vectors](interop/compact-encoding/reference/uint.json) include this sequence.
 
 ```text
 Values in sequence    42, 4200, 9007199254740991
@@ -78,7 +88,7 @@ Encoded bytes (hex)   2a fd 68 10 ff ff ff ff ff ff ff 1f 00
 Total length          13 bytes
 ```
 
-Check size calculation, exact bytes, decoding, final cursor position and failure when reading past the end. Have JavaScript decode Blood output and Blood decode JavaScript output. Save reproducible fixtures with the reference commit and generation command.
+Both decoders reported offsets 1, 4 and 13. Both rejected every truncated prefix of all five vectors. The adapter limits cross-language comparisons to JavaScript safe integers. Native tests cover the full unsigned 64-bit range.
 
 **M1 is complete when** the native suite accounts for every upstream test group, covers boundary and malformed inputs, and verifies both directions across the supported encodings. Translate all applicable tests. Document any runtime-specific exclusions and their rationale. Record CI results and the tested revisions. A Blood-only round trip cannot establish interoperability.
 
@@ -88,7 +98,7 @@ Add dependency forks as flat Git submodules under `deps/<repository>` as each mi
 
 Follow the daily update policy in Plan 001 §3. Use the latest stable Blood release. Declare local packages as workspace members and resolve `.Path` relative to the consumer manifest. Blood 0.0.22 omits local workspace members from `package.lock`, so verify each submodule’s Git revision and clean working tree. Target macOS ARM64 and Linux x86-64 first.
 
-Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the installed compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
+Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the installed compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime.
 
 For each milestone, record the upstream and fork commits, test commands, results, unresolved compatibility questions and next reproducible step in the corresponding ticket. Follow the repository's closeout instructions, push work in each affected repository and verify the remote branches. Keep durable decisions and interoperability evidence in Git so a fresh clone can resume even without the local tracker.
 
