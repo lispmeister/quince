@@ -1,0 +1,48 @@
+namespace quince_store
+
+priv fn fixture_offer(size: u64) -> quince_mail.Offer {
+    quince_mail.Offer {
+        id: "0123456789abcdef0123456789abcdef", message: "report", name: "report.pdf",
+        sender: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        recipient: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        chunk: quince_mail.FILE_CHUNK, size,
+        digest: "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8", hashes: ""
+    }
+}
+
+test "QFILE: strict IDs and chunk extents, including empty and 4 GiB" {
+    let empty = fixture_offer(0)
+    assert file_id(empty.id)
+    assert !file_id("0123456789abcdef0123456789abcdeF")
+    assert !file_id("../0123456789abcdef0123456789abcdef")
+    assert chunks(empty) == 0 && chunk_size(empty, 0) == 0
+    assert fingerprint([]) == empty.digest
+    let pair = fixture_offer(quince_mail.FILE_CHUNK + 1)
+    assert chunks(pair) == 2 && chunk_size(pair, 0) == quince_mail.FILE_CHUNK
+    assert chunk_size(pair, 1) == 1 && chunk_size(pair, 2) == 0
+    let maximum = fixture_offer(quince_mail.MAX_FILE_BYTES)
+    assert chunks(maximum) == 16384 && chunk_size(maximum, 16383) == quince_mail.FILE_CHUNK
+    assert chunk_size(maximum, std.u64.MAX) == 0
+}
+
+test "QFILE: durable sparse bits survive hex and JSON without a large checkpoint" {
+    let offer = fixture_offer(quince_mail.MAX_FILE_BYTES)
+    let cp = new_checkpoint(offer, false)
+    let bits = bitmap(offer)
+    assert get_hex(cp.bits, mut bits)
+    assert bits.len() == 2048
+    set_chunk(mut bits, 0)
+    set_chunk(mut bits, 7)
+    set_chunk(mut bits, 8)
+    set_chunk(mut bits, 16383)
+    cp.bits = std.enc.hex_str(bits)
+    let json = std.json.encode(cp)
+    assert json.len() < 8192
+    let parsed: Option<Checkpoint> = try std.json.decode(json)
+    let .Some(saved) = parsed else { assert false; return }
+    let recovered = bitmap(offer)
+    assert get_hex(saved.bits, mut recovered)
+    assert has_chunk(recovered, 0) && has_chunk(recovered, 7) && has_chunk(recovered, 8)
+    assert has_chunk(recovered, 16383) && !has_chunk(recovered, 16382)
+    assert !has_chunk(recovered, 1) && !has_chunk(recovered, 6) && !has_chunk(recovered, 9)
+}

@@ -1,0 +1,372 @@
+namespace quince_store
+
+/// Public summaries omit the hash table. The authenticated peer always
+/// comes from the live session, never from a transfer ID alone.
+@derive(std.Json)
+pub struct Transfer {
+    pub offer: quince_mail.Offer
+    pub outgoing: bool
+    pub state: str
+    pub verified: u64
+    pub path: str
+    pub receipt: bool
+}
+
+// The signed offer's (potentially large) hash table is immutable and kept
+// separately. Checkpoints are small, atomically replaced, and never shared.
+@derive(std.Json)
+priv struct Checkpoint {
+    item: Transfer
+    proof: str
+    bits: str
+    stamp: str = ""
+    worker: u32 = 0
+    target: str = ""
+}
+
+priv const MAX_OUTSTANDING: u64 = 4096
+priv const TRANSFER_BUDGET: u64 = 16 * 1024 * 1024 * 1024
+
+priv fn file_id(id: str) -> bool {
+    let nonce: [u8; 16] = [0; 16]
+    get_hex(id, mut nonce) && std.enc.hex_str(nonce) == id
+}
+
+priv fn fingerprint(data: [u8]) -> str {
+    let out: [u8; 32] = [0; 32]
+    if (try std.crypto.blake2b_into(data, mut out)).is_err() { return "" }
+    std.enc.hex_str(out)
+}
+
+priv fn chunks(offer: quince_mail.Offer) -> u64 {
+    (offer.size + quince_mail.FILE_CHUNK - 1) / quince_mail.FILE_CHUNK
+}
+
+priv fn chunk_size(offer: quince_mail.Offer, index: u64) -> u64 {
+    if index >= chunks(offer) { return 0 }
+    std.num.min(quince_mail.FILE_CHUNK, offer.size - index * quince_mail.FILE_CHUNK)
+}
+
+priv fn bitmap(offer: quince_mail.Offer) -> Vec<u8> {
+    std.Vec.filled((chunks(offer) + 7) / 8, 0)
+}
+
+priv fn has_chunk(bits: [u8], index: u64) -> bool {
+    (bits[index / 8] & (1 << (index % 8)).to_u8()) != 0
+}
+
+priv fn set_chunk(mut bits: [u8], index: u64) {
+    bits[index / 8] = bits[index / 8] | (1 << (index % 8)).to_u8()
+}
+
+priv fn cleared(base: std.os.DirFd, peer: str) -> bool needs { std.os.Libc } {
+    canonical_key(peer) == .Some(peer.clone()) && granted_locked(base, peer)
+}
+
+priv fn mine(base: std.os.DirFd, key: str) -> bool needs { std.os.Libc } {
+    let .Ok(data) = try load(base, "id_pub", 64) else { return false }
+    data.view_of() == std.bytes.of_str(key).view_of()
+}
+
+priv fn counterpart(item: Transfer) -> str {
+    if item.outgoing { item.offer.recipient.clone() } else { item.offer.sender.clone() }
+}
+
+priv fn terminal(state: str) -> bool {
+    state == "cancelled" || state == "complete"
+}
+
+priv fn running(item: Transfer) -> bool {
+    item.state == "active" || item.state == "pending" || item.state == "interrupted"
+}
+
+priv fn checkpoint(dir: std.os.DirFd, id: str) -> Option<Checkpoint> needs { std.os.Libc } {
+    if !file_id(id) { return .None }
+    let .Ok(raw) = try load(dir, "$id.meta", 8192) else { return .None }
+    let parsed: Option<Checkpoint> = try std.json.decode_bytes(raw)
+    let .Some(cp) = parsed else { return .None }
+    let offer = cp.item.offer
+    if offer.id != id || offer.chunk != quince_mail.FILE_CHUNK || offer.size > quince_mail.MAX_FILE_BYTES ||
+       !offer.hashes.is_empty() || !quince_mail.media_name(offer.name) || cp.item.verified > offer.size ||
+       cp.proof.len() != 64 || cp.bits.len() != 2 * bitmap(offer).len() ||
+       (!cp.target.is_empty() && !quince_mail.media_name(cp.target)) ||
+       (!cp.item.path.is_empty() && !quince_mail.media_name(cp.item.path)) ||
+       canonical_key(offer.sender).is_none() || canonical_key(offer.recipient).is_none() { return .None }
+    .Some(move cp)
+}
+
+priv fn save_checkpoint(dir: std.os.DirFd, cp: Checkpoint, replace: bool) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let data = std.json.encode(cp)
+    data.len() <= 8192 && (try persist(dir, "${cp.item.offer.id}.meta", data, replace)).is_ok()
+}
+
+priv fn new_checkpoint(offer: quince_mail.Offer, outgoing: bool) -> Checkpoint {
+    let bits = std.enc.hex_str(bitmap(offer))
+    let proof = fingerprint(std.json.encode(offer))
+    let summary = offer.clone()
+    summary.hashes = ""
+    Checkpoint {
+        item: Transfer {
+            offer: move summary, outgoing, state: "pending", verified: 0, path: "", receipt: false
+        },
+        proof: move proof, bits: move bits
+    }
+}
+
+priv fn manifest(dir: std.os.DirFd, cp: Checkpoint) -> Option<quince_mail.Offer> needs { std.os.Libc } {
+    let offer = cp.item.offer.clone()
+    let .Ok(raw) = try load(dir, "${offer.id}.hashes", 64 * chunks(offer)) else { return .None }
+    let .Ok(text) = try raw.to_str_ascii() else { return .None }
+    offer.hashes = move text
+    if !quince_mail.valid_offer(offer) || fingerprint(std.json.encode(offer)) != cp.proof { return .None }
+    .Some(move offer)
+}
+
+priv fn show_transfer(base: std.os.DirFd, move item: Transfer) -> Transfer needs { std.os.Libc } {
+    if !terminal(item.state) && !cleared(base, counterpart(item)) { item.state = "blocked" }
+    move item
+}
+
+priv fn find_transfer(root: str, id: str, full: bool) -> Option<Transfer> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return .None }
+    if full {
+        let .Some(offer) = manifest(dir, cp) else { return .None }
+        cp.item.offer = move offer
+    }
+    .Some(show_transfer(base, move cp.item))
+}
+
+pub fn transfer(root: str, id: str) -> Option<Transfer> needs { std.os.Libc } {
+    find_transfer(root, id, true)
+}
+
+pub fn transfer_summary(root: str, id: str) -> Option<Transfer> needs { std.os.Libc } {
+    find_transfer(root, id, false)
+}
+
+priv fn transfer_ids(dir: std.os.DirFd) -> Option<Vec<str>> needs { std.os.Libc } {
+    let .Ok(scan) = try dir.open_dir_at_nofollow(".") else { return .None }
+    defer std.os.DirFd.close_quiet(move scan)
+    let .Ok(entries) = try scan.list_dir() else { return .None }
+    let result: Vec<str> = []
+    for entry in entries {
+        if entry.name.ends_with(".meta") {
+            let id = entry.name[..entry.name.len() - 5]
+            if !file_id(id) { return .None }
+            result.push(id.clone())
+        }
+    }
+    result.sort()
+    .Some(move result)
+}
+
+pub fn transfers(root: str) -> Option<Vec<Transfer>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(ids) = transfer_ids(dir) else { return .None }
+    let rows: Vec<Transfer> = []
+    for id in ids {
+        let .Some(cp) = checkpoint(dir, id) else { return .None }
+        // A crash between terminal metadata and unlink must not retain
+        // a staged snapshot or cancelled partial indefinitely.
+        if (cp.item.state == "cancelled" || (cp.item.outgoing && cp.item.receipt)) &&
+           exists(dir, "$id.part") == .Some(true) {
+            let _ = remove_part(dir, id)
+        }
+        rows.push(show_transfer(base, move cp.item))
+    }
+    .Some(move rows)
+}
+
+// Incoming files count against the account budget until the user moves or
+// removes them. Sent snapshots and cancelled partials count until unlinked.
+priv fn retained(base: std.os.DirFd, dir: std.os.DirFd, cp: Checkpoint) -> bool needs { std.os.Libc } {
+    if !terminal(cp.item.state) { return true }
+    if cp.item.outgoing || cp.item.state == "cancelled" {
+        return !available(dir, "${cp.item.offer.id}.part")
+    }
+    let .Ok(media) = try folder(base, "media") else { return true }
+    defer std.os.DirFd.close_quiet(move media)
+    let .Ok(dest) = try media.open_dir_at_nofollow(cp.item.offer.sender) else {
+        return !available(media, cp.item.offer.sender)
+    }
+    defer std.os.DirFd.close_quiet(move dest)
+    let .Ok(st) = try dest.fstatat(cp.item.path, std.os.AT_SYMLINK_NOFOLLOW) else {
+        return !available(dest, cp.item.path)
+    }
+    stamp(st) == cp.stamp
+}
+
+priv fn capacity(base: std.os.DirFd, dir: std.os.DirFd, count: u64, size: u64) -> bool needs { std.os.Libc } {
+    if count > MAX_OUTSTANDING || size > TRANSFER_BUDGET { return false }
+    let left = MAX_OUTSTANDING - count
+    let bytes = TRANSFER_BUDGET - size
+    let .Some(ids) = transfer_ids(dir) else { return false }
+    for id in ids {
+        let .Some(cp) = checkpoint(dir, id) else { return false }
+        if !retained(base, dir, cp) { continue }
+        if left == 0 || bytes < cp.item.offer.size { return false }
+        left -= 1
+        bytes -= cp.item.offer.size
+    }
+    true
+}
+
+/// Check the entire delivery while holding the same lock as inbox insertion.
+/// Exact duplicates (including cancelled and completed transfers) cost no quota.
+pub fn can_register_locked(base: std.os.DirFd, files: [quince_mail.Offer]) -> bool needs { std.os.Libc } {
+    if files.is_empty() { return true }
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let count: u64 = 0
+    let bytes: u64 = 0
+    let seen: Vec<str> = []
+    for offer in files {
+        if !quince_mail.valid_offer(offer) || !cleared(base, offer.sender) || !mine(base, offer.recipient) ||
+            seen.contains(offer.id) { return false }
+        seen.push(offer.id.clone())
+        let .Some(found) = exists(dir, "${offer.id}.meta") else { return false }
+        if found {
+            let .Some(cp) = checkpoint(dir, offer.id) else { return false }
+            if cp.item.outgoing || cp.proof != fingerprint(std.json.encode(offer)) { return false }
+        } else {
+            bytes += offer.size
+            count += 1
+            if bytes > quince_mail.MAX_FILE_BYTES { return false }
+        }
+    }
+    count == 0 || capacity(base, dir, count, bytes)
+}
+
+priv fn remove_part(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
+    let .Some(found) = exists(dir, "$id.part") else { return false }
+    if found && (try dir.unlink_at("$id.part", 0)).is_err() { return false }
+    (try dir.sync()).is_ok()
+}
+
+/// Called under the account lock after durable, authenticated inbox storage.
+/// A retry can repair a torn sidecar but cannot replace an existing offer.
+pub fn register_locked(base: std.os.DirFd, offer: quince_mail.Offer) -> bool needs { std.os.Libc, std.sys.Random } {
+    if !quince_mail.valid_offer(offer) || !cleared(base, offer.sender) || !mine(base, offer.recipient) {
+        return false
+    }
+    let id = offer.id
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(found) = exists(dir, "$id.meta") else { return false }
+    if found {
+        let .Some(cp) = checkpoint(dir, id) else { return false }
+        if cp.item.outgoing || cp.proof != fingerprint(std.json.encode(offer)) { return false }
+        if manifest(dir, cp).is_none() && (try persist(dir, "$id.hashes", offer.hashes, true)).is_err() {
+            return false
+        }
+        return (try dir.sync()).is_ok()
+    }
+    if !capacity(base, dir, 1, offer.size) { return false }
+    if (try persist(dir, "$id.hashes", offer.hashes, true)).is_err() ||
+       (try persist(dir, "$id.part", [], true)).is_err() { return false }
+    save_checkpoint(dir, new_checkpoint(offer, false), false)
+}
+
+pub fn transfer_state(root: str, id: str, state: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if terminal(cp.item.state) { return false }
+    if state == "active" {
+        if cp.item.state == "failed" || !cleared(base, counterpart(cp.item)) { return false }
+    } else if state == "interrupted" {
+        if cp.item.state != "active" { return false }
+    } else if state != "failed" && state != "blocked" { return false }
+    if cp.item.state == state { return true }
+    cp.item.state = state.clone()
+    save_checkpoint(dir, cp, true)
+}
+
+pub fn control_transfer(root: str, id: str, action: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    // Finish an already visible publication before considering cancellation.
+    if !cp.target.is_empty() && !finish_target(base, dir, mut cp) { return false }
+    if cp.item.state == "complete" { return false }
+    if action == "cancel" {
+        if cp.item.state != "cancelled" {
+            cp.item.state = "cancelled"
+            if !save_checkpoint(dir, cp, true) { return false }
+        }
+        return remove_part(dir, id)
+    }
+    if action != "resume" || cp.item.state == "cancelled" || !cleared(base, counterpart(cp.item)) ||
+       manifest(dir, cp).is_none() { return false }
+    cp.item.state = "pending"
+    cp.worker = 0
+    save_checkpoint(dir, cp, true)
+}
+
+/// The receiver records the return ACK only after publication. An already
+/// completed sender answers a duplicate receipt without reopening its source.
+pub fn receipt(root: str, id: str, peer: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if !cleared(base, peer) || peer != counterpart(cp.item) || cp.item.state == "cancelled" ||
+       (!cp.item.outgoing && cp.item.state != "complete") { return false }
+    if !cp.item.receipt {
+        cp.item.state = "complete"
+        cp.item.receipt = true
+        cp.item.verified = cp.item.offer.size
+        if !save_checkpoint(dir, cp, true) { return false }
+    }
+    !cp.item.outgoing || remove_part(dir, id)
+}
+
+priv fn stamp(st: std.sys.CStat) -> str {
+    let mt = std.sys.stat_mtime(st)
+    let ct = std.sys.stat_ctime(st)
+    "${std.sys.stat_dev(st)}:${std.sys.stat_ino(st)}:${std.sys.stat_size(st)}:${mt.sec}:${mt.nsec}:${ct.sec}:${ct.nsec}"
+}
+
+priv fn open_private(dir: std.os.DirFd, name: str, access: i32) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let fd = dir.open_at_bytes(name, access | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+    errdefer std.os.close_quiet(move fd)
+    if !private_mode(fd.fstat()?, false) { fail std.os.Errno { code: std.os.EPERM } }
+    move fd
+}
+
+priv fn read_at(fd: std.os.Fd, offset: u64, length: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let data: Vec<u8> = std.Vec.filled(length, 0)
+    let got: u64 = 0
+    while got < length {
+        let .Ok(n) = try fd.pread(mut data.items.slice_mut(got, length), offset + got) else { return .None }
+        if n == 0 { return .None }
+        got += n
+    }
+    .Some(move data)
+}
+
+priv fn write_at(fd: std.os.Fd, offset: u64, data: [u8]) -> bool needs { std.os.Libc } {
+    let written: u64 = 0
+    while written < data.len() {
+        let .Ok(n) = try fd.pwrite(data[written..], offset + written) else { return false }
+        if n == 0 { return false }
+        written += n
+    }
+    (try std.os.sync(fd)).is_ok()
+}

@@ -43,6 +43,8 @@ pub fn identity(root: str, mut seed: [u8; 32]) -> bool needs { std.os.Libc, std.
     std.mem.volatile_zero(mut seed)
     let .Ok(dir) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(media) = try folder(dir, "media") else { return false }
+    std.os.DirFd.close_quiet(move media)
     let .Some(has_id) = exists(dir, "id") else { return false }
     let .Some(has_pub) = exists(dir, "id_pub") else { return false }
     if has_id != has_pub { return false }

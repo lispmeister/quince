@@ -544,3 +544,16 @@ rechecks the checkpoint and grant after writes outside the account lock.
 Retested the crash and two-way mail scenario on the original Btrfs disk at
 128 MiB with concurrent transfer queries. Both restarts and the final
 digest check passed. Peak child RSS was 28.6 MiB in an isolated run.
+
+2026-12-24 | qui-gobe | M11 storage/transfers_chunks.blood | reproduced and fixed
+Append one byte beyond the offered size of a fully checkpointed partial.
+Restart reported no missing chunks but could never publish the longer file.
+Recovery trims and syncs the unsigned tail before checking every retained
+chunk. interop/store/transfers.mjs verifies that no good range is resent.
+
+2026-12-24 | qui-gobe | M11 storage/transfers_publish.blood | reproduced and fixed
+Simulate a crash after a destination was chosen. An unrelated file arriving
+before linkat could strand the private partial. Cancellation after linkat
+could mark an already visible file cancelled and leave two links. Recover
+the publication intent before cancellation. Retry occupied names without
+overwriting them. interop/store/transfers.mjs covers five crash states.

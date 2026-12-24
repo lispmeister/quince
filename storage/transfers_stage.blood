@@ -1,0 +1,132 @@
+namespace quince_store
+
+/// All keys are canonical. Stage only an explicitly selected local name.
+pub struct Selection {
+    pub sender: str
+    pub recipient: str
+    pub message: str
+    pub name: str
+}
+
+// Sources may be ordinary local files (e.g. 0644). Pin the private parent,
+// forbid links and devices, then snapshot this particular descriptor.
+priv fn source_file(root: str, file: Selection) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    if !mine(base, file.sender) || !cleared(base, file.recipient) { fail std.os.Errno { code: std.os.EPERM } }
+    let media = folder(base, "media")?
+    defer std.os.DirFd.close_quiet(move media)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = media.open_at_bytes(file.name, flags, 0)?
+    errdefer std.os.close_quiet(move fd)
+    let st = fd.fstat()?
+    if (std.sys.stat_mode(st).to_u32() & 0xf000) != 0x8000 || std.sys.stat_nlink(st) != 1 ||
+       std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_size(st) < 0 ||
+       std.sys.stat_size(st).to_u64() > quince_mail.MAX_FILE_BYTES { fail std.os.Errno { code: std.os.EPERM } }
+    let dir = folder(base, "transfers")?
+    defer std.os.DirFd.close_quiet(move dir)
+    if !capacity(base, dir, 1, std.sys.stat_size(st).to_u64()) { fail std.os.Errno { code: std.os.EFBIG } }
+    move fd
+}
+
+priv fn transfer_dir(root: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    folder(base, "transfers")?
+}
+
+priv fn snapshot(dir: std.os.DirFd, source: std.os.Fd, mut offer: quince_mail.Offer)
+    -> bool needs { std.os.Libc }
+{
+    let .Ok(before) = try source.fstat() else { return false }
+    if std.sys.stat_size(before) < 0 || std.sys.stat_size(before).to_u64() > quince_mail.MAX_FILE_BYTES {
+        return false
+    }
+    offer.size = std.sys.stat_size(before).to_u64()
+    let .Some(stale) = exists(dir, "snapshot") else { return false }
+    if stale && (try dir.unlink_at("snapshot", 0)).is_err() { return false }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let .Ok(copy) = try dir.open_at_bytes("snapshot", flags, FILE_MODE) else { return false }
+    defer std.os.close_quiet(move copy)
+    if (try std.os.fchmod(copy.borrow().raw_fd(), FILE_MODE)).is_err() { return false }
+    let .Ok(hasher) = try std.crypto.Blake2b.new_with_len(32) else { return false }
+    for i in 0..chunks(offer) {
+        let .Some(data) = read_at(source, i * offer.chunk, chunk_size(offer, i)) else { return false }
+        hasher.update(data)
+        offer.hashes.push(fingerprint(data))
+        if (try std.os.write_all(copy, data)).is_err() { return false }
+    }
+    let digest: [u8; 32] = [0; 32]
+    hasher.finish_into(mut digest)
+    offer.digest = std.enc.hex_str(digest)
+    let .Ok(after) = try source.fstat() else { return false }
+    stamp(before) == stamp(after) && (try std.os.sync(copy)).is_ok() && quince_mail.valid_offer(offer)
+}
+
+// A process can die after renaming its snapshot but before publishing its
+// metadata. Reclaim only incomplete records, with both locks held.
+priv fn discard_orphans(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
+    let .Ok(entries) = try dir.list_dir() else { return false }
+    for entry in entries {
+        let name = entry.name
+        if !name.ends_with(".part") && !name.ends_with(".hashes") { continue }
+        let .Ok(dot) = try name.find(".") else { return false }
+        let id = name[..dot]
+        if file_id(id) && exists(dir, "$id.meta") == .Some(false) && exists(dir, name) == .Some(true) {
+            if (try dir.unlink_at(name, 0)).is_err() { return false }
+        }
+    }
+    true
+}
+
+priv fn commit_snapshot(root: str, dir: std.os.DirFd, offer: quince_mail.Offer) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    if !mine(base, offer.sender) || !cleared(base, offer.recipient) || !capacity(base, dir, 1, offer.size) {
+        return false
+    }
+    let .Ok(original) = try dir.borrow().fstat() else { return false }
+    let .Ok(current) = try base.fstatat("transfers", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if std.sys.stat_dev(original) != std.sys.stat_dev(current) ||
+       std.sys.stat_ino(original) != std.sys.stat_ino(current) || !discard_orphans(dir) { return false }
+    let id = offer.id
+    if exists(dir, "$id.meta") != .Some(false) || exists(dir, "$id.part") != .Some(false) ||
+       (try persist(dir, "$id.hashes", offer.hashes, false)).is_err() { return false }
+    if (try dir.rename_at_bytes("snapshot", dir, "$id.part")).is_err() || (try dir.sync()).is_err() ||
+       !save_checkpoint(dir, new_checkpoint(offer, true), false) {
+        if exists(dir, "$id.meta") == .Some(false) {
+            unlink_quiet(dir, "$id.part")
+            unlink_quiet(dir, "$id.hashes")
+        }
+        return false
+    }
+    true
+}
+
+/// Serialize only snapshot creation. Neither mail nor contact changes wait
+/// on reading and hashing a large media file. An interrupted copy is private.
+pub fn stage(root: str, file: Selection) -> Option<quince_mail.Offer>
+    needs { std.os.Libc, std.sys.Random }
+{
+    if !quince_mail.media_name(file.name) || !valid_id(file.message) { return .None }
+    let .Ok(guard) = try account_lock(root, "staging.lock", .ExclusiveNonBlocking) else { return .None }
+    defer std.os.close_quiet(move guard)
+    let .Ok(source) = try source_file(root, file) else { return .None }
+    defer std.os.close_quiet(move source)
+    let .Ok(dir) = try transfer_dir(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(id) = random_id() else { return .None }
+    let offer = quince_mail.Offer {
+        id: move id, sender: file.sender.clone(), recipient: file.recipient.clone(),
+        message: file.message.clone(), name: file.name.clone(), size: 0, chunk: quince_mail.FILE_CHUNK, digest: "", hashes: ""
+    }
+    if !snapshot(dir, source, mut offer) || !commit_snapshot(root, dir, offer) {
+        unlink_quiet(dir, "snapshot")
+        return .None
+    }
+    .Some(move offer)
+}

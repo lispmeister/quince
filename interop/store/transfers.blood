@@ -1,0 +1,70 @@
+namespace store_adapter
+
+// Exercise the real durable file API with one fresh process per operation.
+// Only fixtures use the direct registration entry point. Production calls
+// this after verifying the signed body and persisting the inbox record.
+priv fn files(root: str, args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError }
+{
+    if args.is_empty() { return 2 }
+    let op = args[0]
+    if op == "stage" && args.len() == 5 {
+        let selected = quince_store.Selection {
+            sender: args[1].clone(), recipient: args[2].clone(), message: args[3].clone(), name: args[4].clone()
+        }
+        let .Some(offer) = quince_store.stage(root, selected) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(offer))?
+    } else if op == "register" {
+        let body = std.sys.Stdio.read_all_bytes(quince_mail.MAX_MAIL_BYTES)?
+        let parsed: Option<Vec<quince_mail.Offer>> = try std.json.decode_bytes(body)
+        let .Some(values) = parsed else { return 1 }
+        let .Ok(base) = try std.os.DirFd.open_dir_nofollow(root) else { return 1 }
+        defer std.os.DirFd.close_quiet(move base)
+        if (try std.os.Libc.flock(base.raw_fd(), std.os.flock_flags(.ExclusiveNonBlocking))).is_err() ||
+            !quince_store.can_register_locked(base, values) { return 1 }
+        for offer in values {
+            if !quince_store.register_locked(base, offer) { return 1 }
+        }
+    } else if op == "list" {
+        let .Some(rows) = quince_store.transfers(root) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(rows))?
+    } else if op == "get" && args.len() == 2 {
+        let .Some(item) = quince_store.transfer(root, args[1]) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(item))?
+    } else if args.len() < 3 {
+        return 2
+    } else if op == "media" {
+        let .Some(fd) = quince_store.media_open(root, args[1], args[2]) else { return 1 }
+        defer std.os.close_quiet(move fd)
+        let buf = std.bytes.Bytes.new()
+        loop {
+            let .Ok(read) = try buf.read_from_fd_upto(fd, 65536) else { return 1 }
+            if read == 0 { break }
+            std.sys.Stdio.write_out(buf)?
+            buf.clear()
+        }
+    } else if op == "missing" {
+        let .Some(rows) = quince_store.missing(root, args[1], args[2]) else { return 1 }
+        std.sys.Stdio.write_out(std.json.encode(rows))?
+    } else if op == "publish" {
+        if !quince_store.publish_file(root, args[1], args[2]) { return 1 }
+    } else if op == "receipt" {
+        if !quince_store.receipt(root, args[1], args[2]) { return 1 }
+    } else if op == "state" {
+        if !quince_store.transfer_state(root, args[1], args[2]) { return 1 }
+    } else if op == "control" {
+        if !quince_store.control_transfer(root, args[1], args[2]) { return 1 }
+    } else if args.len() == 4 {
+        let .Some(i) = number(args[3]) else { return 2 }
+        if op == "read" {
+            let .Some(data) = quince_store.read_chunk(root, args[1], args[2], i) else { return 1 }
+            std.sys.Stdio.write_out(data)?
+        } else if op == "put" {
+            let bytes = std.sys.Stdio.read_all_bytes(quince_mail.FILE_CHUNK + 1)?
+            if !quince_store.put_chunk(root, args[1], args[2], i, bytes) { return 1 }
+        } else if op == "sent" {
+            if !quince_store.sent_chunk(root, args[1], args[2], i) { return 1 }
+        } else { return 2 }
+    } else { return 2 }
+    0
+}

@@ -1,0 +1,154 @@
+namespace quince_store
+
+// Linking changes ctime. During the short publication transaction retain
+// the pinned identity, size and mtime of the fully verified source.
+priv fn link_stamp(st: std.sys.CStat) -> str {
+    let mt = std.sys.stat_mtime(st)
+    "${std.sys.stat_dev(st)}:${std.sys.stat_ino(st)}:${std.sys.stat_size(st)}:${mt.sec}:${mt.nsec}"
+}
+
+priv fn available(folder_fd: std.os.DirFd, name: str) -> bool needs { std.os.Libc } {
+    if (try folder_fd.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)) is .Err(err) { return err.code == std.os.ENOENT }
+    false
+}
+
+priv fn destination(base: std.os.DirFd, sender: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let media = folder(base, "media")?
+    defer std.os.DirFd.close_quiet(move media)
+    folder(media, sender)?
+}
+
+// A crash can leave (a) the intent only, (b) both names or (c) only
+// the final name. Repair just our own pinned file. Never unlink or replace
+// an unrelated destination, even if it has exactly the same contents.
+priv fn finish_target(base: std.os.DirFd, dir: std.os.DirFd, mut cp: Checkpoint) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let offer = cp.item.offer
+    let part = "${offer.id}.part"
+    let .Ok(dest) = try destination(base, offer.sender) else { return false }
+    defer std.os.DirFd.close_quiet(move dest)
+    let named = try dest.fstatat(cp.target, std.os.AT_SYMLINK_NOFOLLOW)
+    let matches = false
+    match named {
+        .Ok(value) => matches = link_stamp(value) == cp.stamp,
+        .Err(err) => if err.code != std.os.ENOENT { return false }
+    }
+    if !matches {
+        // An unrelated file can occupy a reserved name before linkat.
+        // Leave it alone and retry publication from our private source.
+        let .Ok(st) = try dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+        if !private_mode(st, false) { return false }
+        cp.target = ""
+        cp.stamp = ""
+        cp.worker = 0
+        return save_checkpoint(dir, cp, true)
+    }
+    let .Ok(st) = try dest.fstatat(cp.target, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if link_stamp(st) != cp.stamp || std.sys.stat_size(st) != offer.size.to_i64() ||
+        std.sys.stat_mode(st).to_u32() != (0x8000 | FILE_MODE) ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) { return false }
+    if (try dest.sync()).is_err() { return false }
+    if !available(dir, part) {
+        let .Ok(other) = try dir.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+        if std.sys.stat_nlink(st) != 2 || link_stamp(other) != cp.stamp || (try dir.unlink_at(part, 0)).is_err() {
+            return false
+        }
+    }
+    if (try dir.sync()).is_err() { return false }
+    let .Ok(final) = try dest.fstatat(cp.target, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if !private_mode(final, false) || link_stamp(final) != cp.stamp { return false }
+    cp.item.path = cp.target.clone()
+    cp.target = ""
+    cp.stamp = stamp(final)
+    cp.item.state = "complete"
+    cp.item.verified = offer.size
+    save_checkpoint(dir, cp, true)
+}
+
+priv fn commit_target(root: str, prior: Checkpoint, token: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let offer = prior.item.offer
+    let id = offer.id
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if !running(cp.item) || cp.item.outgoing || cp.proof != prior.proof || !cleared(base, offer.sender) ||
+       cp.bits != prior.bits || !cp.target.is_empty() || !mine(base, offer.recipient) { return false }
+    let .Ok(st) = try dir.fstatat("$id.part", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if !private_mode(st, false) || stamp(st) != token { return false }
+    let .Ok(dest) = try destination(base, offer.sender) else { return false }
+    defer std.os.DirFd.close_quiet(move dest)
+    cp.target = offer.name.clone()
+    if !available(dest, cp.target) {
+        let alternate = "$id-${offer.name}"
+        cp.target = if quince_mail.media_name(alternate) { move alternate } else { id.clone() }
+        if !available(dest, cp.target) { return false }
+    }
+    cp.stamp = link_stamp(st)
+    if !save_checkpoint(dir, cp, true) ||
+       (try dir.link_at_bytes("$id.part", dest, cp.target, 0)).is_err() { return false }
+    finish_target(base, dir, mut cp) && cp.item.state == "complete"
+}
+
+/// Verify in bounded space with no account lock held. Check that the exact
+/// verified file and peer grant still exist under lock at publication.
+pub fn publish_file(root: str, id: str, peer: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Some(cp) = partial(root, id, peer) else { return false }
+    if cp.item.state == "complete" { return true }
+    let .Ok(dir) = try transfer_dir(root) else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(offer) = manifest(dir, cp) else { return false }
+    if cp.item.verified != offer.size { return false }
+    let bits = bitmap(offer)
+    if !get_hex(cp.bits, mut bits) { return false }
+    let .Ok(fd) = try open_private(dir, "$id.part", std.os.O_RDONLY) else { return false }
+    defer std.os.close_quiet(move fd)
+    let .Ok(st) = try fd.fstat() else { return false }
+    if std.sys.stat_size(st) != offer.size.to_i64() { return false }
+    let .Ok(hash) = try std.crypto.Blake2b.new_with_len(32) else { return false }
+    for i in 0..chunks(offer) {
+        if !has_chunk(bits, i) { return false }
+        let .Some(data) = read_at(fd, i * offer.chunk, chunk_size(offer, i)) else { return false }
+        hash.update(data)
+    }
+    let digest: [u8; 32] = [0; 32]
+    hash.finish_into(mut digest)
+    std.enc.hex_str(digest) == offer.digest && commit_target(root, cp, stamp(st))
+}
+
+priv fn published(dir: std.os.DirFd, peer: str, name: str, token: str) -> bool needs { std.os.Libc } {
+    let .Some(ids) = transfer_ids(dir) else { return false }
+    for id in ids {
+        let .Some(cp) = checkpoint(dir, id) else { return false }
+        if !cp.item.outgoing && cp.item.state == "complete" && cp.item.offer.sender == peer &&
+           cp.item.path == name && cp.stamp == token { return true }
+    }
+    false
+}
+
+priv fn confirmed_media(root: str, peer: str, name: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    if !quince_mail.media_name(name) || canonical_key(peer) != .Some(peer.clone()) {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    let dir = folder(base, "transfers")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let media = folder(base, "media")?
+    defer std.os.DirFd.close_quiet(move media)
+    let dest = media.open_dir_at_nofollow(peer)?
+    defer std.os.DirFd.close_quiet(move dest)
+    if !private_mode(dest.borrow().fstat()?, true) { fail std.os.Errno { code: std.os.EPERM } }
+    let fd = open_private(dest, name, std.os.O_RDONLY)?
+    errdefer std.os.close_quiet(move fd)
+    if !published(dir, peer, name, stamp(fd.fstat()?)) { fail std.os.Errno { code: std.os.EPERM } }
+    move fd
+}
+
+/// The local authenticated reader receives a pinned descriptor. A private
+/// partial, another local file or a replaced publication is never served.
+pub fn media_open(root: str, peer: str, name: str) -> Option<std.os.Fd> needs { std.os.Libc } {
+    try confirmed_media(root, peer, name)
+}

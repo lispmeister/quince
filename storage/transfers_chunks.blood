@@ -1,0 +1,202 @@
+namespace quince_store
+
+priv fn chunk_matches(dir: std.os.DirFd, offer: quince_mail.Offer, index: u64, data: [u8]) -> bool
+    needs { std.os.Libc }
+{
+    if data.is_empty() || data.len() != chunk_size(offer, index) { return false }
+    let .Ok(fd) = try open_private(dir, "${offer.id}.hashes", std.os.O_RDONLY) else { return false }
+    defer std.os.close_quiet(move fd)
+    let .Some(hash) = read_at(fd, index * 64, 64) else { return false }
+    hash.view_of() == std.bytes.of_str(fingerprint(data)).view_of()
+}
+
+priv fn current_chunk(root: str, id: str, peer: str, outgoing: bool) -> Option<Checkpoint> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return .None }
+    if cp.item.outgoing != outgoing || counterpart(cp.item) != peer || !running(cp.item) ||
+       !cleared(base, peer) || !cp.target.is_empty() { return .None }
+    .Some(move cp)
+}
+
+/// Always serve the frozen snapshot, after checking this chunk's digest.
+/// No original user path is accessible through a network request.
+pub fn read_chunk(root: str, id: str, peer: str, index: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let .Some(cp) = current_chunk(root, id, peer, true) else { return .None }
+    let offer = cp.item.offer
+    let size = chunk_size(offer, index)
+    if size == 0 { return .None }
+    let .Ok(dir) = try transfer_dir(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(fd) = try open_private(dir, "$id.part", std.os.O_RDONLY) else { return .None }
+    defer std.os.close_quiet(move fd)
+    let .Some(data) = read_at(fd, index * offer.chunk, size) else { return .None }
+    if !chunk_matches(dir, offer, index, data) { return .None }
+    let .Some(after) = current_chunk(root, id, peer, true) else { return .None }
+    if cp.proof != after.proof { return .None }
+    .Some(move data)
+}
+
+priv fn advance(dir: std.os.DirFd, mut cp: Checkpoint, index: u64) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let bits = bitmap(cp.item.offer)
+    let size = chunk_size(cp.item.offer, index)
+    if size == 0 || !get_hex(cp.bits, mut bits) { return false }
+    if has_chunk(bits, index) { return true }
+    if cp.item.verified > cp.item.offer.size - size { return false }
+    set_chunk(mut bits, index)
+    cp.bits = std.enc.hex_str(bits)
+    cp.item.verified += size
+    cp.item.state = "active"
+    save_checkpoint(dir, cp, true)
+}
+
+/// The sender advances only after the recipient's durable ACK.
+pub fn sent_chunk(root: str, id: str, peer: str, index: u64) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    cp.item.outgoing && cp.item.offer.recipient == peer && running(cp.item) && cleared(base, peer) &&
+        advance(dir, mut cp, index)
+}
+
+// A cancellation, grant change or competing checkpoint always wins. The
+// named partial must still be the same inode as the just-synced descriptor.
+priv fn commit_chunk(root: str, prior: Checkpoint, index: u64, fd: std.os.Fd) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let id = prior.item.offer.id
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if cp.item.outgoing || !running(cp.item) || !cleared(base, cp.item.offer.sender) || !cp.target.is_empty() ||
+       cp.proof != prior.proof || cp.bits != prior.bits || cp.stamp != prior.stamp { return false }
+    let .Ok(saved) = try fd.fstat() else { return false }
+    let .Ok(current) = try dir.fstatat("$id.part", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if !private_mode(saved, false) || stamp(saved) != stamp(current) { return false }
+    cp.stamp = stamp(saved)
+    cp.worker = std.os.current_pid()
+    advance(dir, mut cp, index)
+}
+
+/// Publish the checkpoint only after pwrite and fsync. A torn write or a
+/// failed metadata replacement can never turn an absent bit into an ACK.
+/// Keep the account lock free during bulk I/O, including the durability wait.
+pub fn put_chunk(root: str, id: str, peer: str, index: u64, data: [u8]) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Some(cp) = current_chunk(root, id, peer, false) else { return false }
+    let .Ok(dir) = try transfer_dir(root) else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if !chunk_matches(dir, cp.item.offer, index, data) { return false }
+    let .Ok(fd) = try open_private(dir, "$id.part", std.os.O_RDWR) else { return false }
+    defer std.os.close_quiet(move fd)
+    if (try std.os.flock(fd, .ExclusiveNonBlocking)).is_err() { return false }
+    let .Ok(before) = try fd.fstat() else { return false }
+    if !cp.stamp.is_empty() && stamp(before) != cp.stamp { return false }
+    let bits = bitmap(cp.item.offer)
+    if !get_hex(cp.bits, mut bits) { return false }
+    if has_chunk(bits, index) { return true }
+    write_at(fd, index * cp.item.offer.chunk, data) && commit_chunk(root, cp, index, fd)
+}
+
+priv fn partial(root: str, id: str, peer: str) -> Option<Checkpoint> needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return .None }
+    if cp.item.outgoing || cp.item.offer.sender != peer || !cleared(base, peer) ||
+        (!running(cp.item) && cp.item.state != "complete") { return .None }
+    if !cp.target.is_empty() && !finish_target(base, dir, mut cp) { return .None }
+    if cp.item.state != "complete" {
+        let .Some(found) = exists(dir, "$id.part") else { return .None }
+        if !found && (try persist(dir, "$id.part", [], false)).is_err() { return .None }
+    }
+    .Some(move cp)
+}
+
+// Reacquire the account lock after reading the partial file. Another worker,
+// cancellation or revocation always wins against this recovery pass.
+priv fn save_recovery(root: str, prior: Checkpoint, bits: [u8], verified: u64, token: str) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let id = prior.item.offer.id
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if !running(cp.item) || !cleared(base, cp.item.offer.sender) || cp.proof != prior.proof ||
+       cp.bits != prior.bits || !cp.target.is_empty() { return false }
+    let .Ok(st) = try dir.fstatat("$id.part", std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if !private_mode(st, false) || stamp(st) != token { return false }
+    cp.bits = std.enc.hex_str(bits)
+    cp.item.verified = verified
+    cp.worker = std.os.current_pid()
+    cp.stamp = token.clone()
+    save_checkpoint(dir, cp, true)
+}
+
+// Revalidate after a worker restart or unexpected file change. Never charge
+// a full scan for every short authenticated session on the same connection.
+priv fn inspect_partial(root: str, id: str, peer: str, force: bool) -> Option<Vec<u64>>
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Some(cp) = partial(root, id, peer) else { return .None }
+    let need: Vec<u64> = []
+    if cp.item.state == "complete" { return .Some(move need) }
+    let .Ok(dir) = try transfer_dir(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(offer) = manifest(dir, cp) else { return .None }
+    let .Ok(fd) = try open_private(dir, "$id.part", std.os.O_RDWR) else { return .None }
+    defer std.os.close_quiet(move fd)
+    if (try std.os.flock(fd, .ExclusiveNonBlocking)).is_err() { return .None }
+    let .Ok(before) = try fd.fstat() else { return .None }
+    // A corrupt tail beyond the signed extent belongs to no chunk. Trim
+    // it and sync before revalidating the chunks that may still be sound.
+    if std.sys.stat_size(before) > offer.size.to_i64() {
+        if (try std.os.ftruncate(mut fd, offer.size)).is_err() || (try std.os.sync(fd)).is_err() { return .None }
+    }
+    let .Ok(st) = try fd.fstat() else { return .None }
+    let token = stamp(st)
+    let scan = force || cp.worker != std.os.current_pid() || token != cp.stamp
+    let prior = bitmap(offer)
+    let valid = bitmap(offer)
+    if !get_hex(cp.bits, mut prior) { return .None }
+    let verified: u64 = 0
+    for i in 0..chunks(offer) {
+        let size = chunk_size(offer, i)
+        let retained = has_chunk(prior, i)
+        if retained && scan {
+            let bytes = read_at(fd, i * offer.chunk, size)
+            retained = false
+            if bytes is .Some(data) {
+                retained = fingerprint(data) == offer.hashes[i * 64..(i + 1) * 64]
+            }
+        }
+        if retained {
+            set_chunk(mut valid, i)
+            verified += size
+        } else {
+            need.push(i)
+        }
+    }
+    if (scan || verified != cp.item.verified) && !save_recovery(root, cp, valid, verified, token) { return .None }
+    .Some(move need)
+}
+
+pub fn recover(root: str, id: str, peer: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    inspect_partial(root, id, peer, true).is_some()
+}
+
+pub fn missing(root: str, id: str, peer: str) -> Option<Vec<u64>> needs { std.os.Libc, std.sys.Random } {
+    inspect_partial(root, id, peer, false)
+}

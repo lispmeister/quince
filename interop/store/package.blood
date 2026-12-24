@@ -3,6 +3,7 @@ Package {
     entry: "store_adapter.main"
     ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
+        Dep { name: "quince_mail", source: .Path { path: "../../mail" } },
         Dep { name: "quince_store", source: .Path { path: "../../storage" } }
     ]
 }
