@@ -61,7 +61,7 @@ The user expects the implementation agent to use `gh` and Git to create forks, c
 | Reference suite | [test.js](https://github.com/holepunchto/compact-encoding/blob/3e126b262d07aee3c887668e175291d8ca1b50cb/test.js) has 48 top-level test groups. Its contents and `index.js` matched the installed package. The upstream suite still needs to run in the fork. |
 | Plan 001 estimate | 12–20 person-days for M1 |
 
-**First working example.** Fork or resume the repository, fetch the upstream tag, verify its commit and start a new `blood-port` branch at that revision if absent. Preserve any existing work on a resumed branch. Run the original tests. Create a Blood library with its own `package.blood`, then reproduce the first unsigned-integer test. The JavaScript reference produced these exact bytes during handover.
+**First working example.** Fork or resume the repository, fetch the upstream tag, verify its commit and start a new `blood-port` branch at that revision if absent. Preserve any existing work on a resumed branch. Push the branch and register the fork at `deps/compact-encoding` using [Plan 001 §7](QUINCE-BLOOD-PLAN-001.md#7-repository-strategy). If already registered, run `git submodule update --init --recursive` from Quince. Run the original tests inside the submodule. Create a Blood library with its own `package.blood`, then reproduce the first unsigned-integer test. The JavaScript reference produced these exact bytes during handover.
 
 ```text
 Values in sequence    42, 4200, 9007199254740991
@@ -75,7 +75,9 @@ Check size calculation, exact bytes, decoding, final cursor position and failure
 
 ## Working conventions for a long-running port
 
-The following are proposed defaults from the readiness review. Create forks as each milestone needs them. Keep sibling checkouts under `~/projects/agentic-projects/blood-holepunch/` with a shared `interop/` directory. Pin Blood 0.0.19 initially and record Git revisions in package lockfiles. Target macOS ARM64 and Linux x86-64 first.
+Add dependency forks as flat Git submodules under `deps/<repository>` as each milestone needs them. Keep shared interoperability tests and fixtures in Quince’s `interop/` directory. Switch to `blood-port` inside a submodule before editing. Push tested fork commits before recording their revisions in Quince. Verify the pins in a clean recursive checkout and in CI.
+
+Pin Blood 0.0.19 initially and verify local package resolution against the submodules during M1. Keep package lockfiles aligned with the pinned revisions. Target macOS ARM64 and Linux x86-64 first.
 
 Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the pinned compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
 

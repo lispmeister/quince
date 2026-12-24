@@ -922,7 +922,7 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
 
 </section>
 <section id="repositories" aria-labelledby="heading-6"><h2 id="heading-6"><span>07</span> Repository strategy</h2>
-<p>Fork the major upstream protocol repositories and create a <code>blood-port</code> branch in each fork to preserve traceability.</p>
+<p>Quince maintains a flat set of Git submodules on <code>blood-rewrite</code>. Add each dependency fork under <code>deps/&lt;repository&gt;</code> when its milestone begins. Develop the port on <code>blood-port</code> in the fork. Quince pins the exact tested commit of each fork, so a new commit on a fork cannot change an existing Quince checkout.</p>
 <div class="sheet forks"><table><caption class="sr">Repository strategy</caption>
 <thead>
 <tr>
@@ -984,6 +984,15 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
 </tbody></table></div>
 <p>Each fork retains its upstream history, license, reference implementation and original tests. Its Blood implementation has its own <code>package.blood</code> manifest and native test suite.</p>
 <p>Smaller utility implementations could be consolidated into shared Blood packages while preserving their upstream provenance and applicable tests.</p>
+<h3>Adding a port</h3>
+<p>Start with <code>deps/compact-encoding</code> in M1. Verify that upstream <code>v2.19.0</code> resolves to <code>3e126b262d07aee3c887668e175291d8ca1b50cb</code>. Create and push the fork’s <code>blood-port</code> branch from that commit if absent. Preserve existing work when resuming a port. For a new submodule, run these commands from the Quince root.</p>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere">git submodule add -b blood-port https://github.com/lispmeister/compact-encoding.git deps/compact-encoding
+git add .gitmodules deps/compact-encoding</pre>
+<p>Review and commit both changes together. The <code>.gitmodules</code> file records the path, URL and branch. The Quince commit records the dependency commit at that path. Follow the same convention for every fork in the table. Keep shared dependencies at the top level under <code>deps/</code> and avoid nested submodules.</p>
+<h3>Reproducing and updating a checkout</h3>
+<p>After cloning or pulling Quince, run <code>git submodule update --init --recursive</code> locally and in CI. Leave out <code>--remote</code> so tests use the recorded revisions. A fresh clone can also use <code>git clone --recurse-submodules -b blood-rewrite https://github.com/lispmeister/quince.git</code>.</p>
+<p>Submodule updates normally leave a detached HEAD. Before editing, switch to <code>blood-port</code> inside the fork and check its history against the pinned commit. Run the library tests, commit and push the fork first. Then stage the new dependency revision in Quince, run the interoperability tests and commit the tested revision. Verify that a clean recursive checkout reproduces the result.</p>
+<p>Keep library tests in their forks and shared fixtures and cross-library tests in Quince’s <code>interop/</code> directory. During M1, verify how Blood 0.0.19 resolves local packages from <code>deps/</code>. Check that any package lockfiles resolve to the same revisions as the submodules.</p>
 
 </section>
 <section id="interoperability" aria-labelledby="heading-7"><h2 id="heading-7"><span>08</span> Interoperability as the acceptance criterion</h2>
