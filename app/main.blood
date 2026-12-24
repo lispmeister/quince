@@ -82,7 +82,7 @@ priv fn valid_args(args: [str]) -> bool {
 }
 
 priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let action = args[0]
@@ -227,7 +227,7 @@ pub fn main() -> u8
         std.sys.Stdio.write_err_bytes("Cannot open private Quince identity. Check the directory mode (0700) and key files (0600).\n")?
         return 1
     }
-    let status = command(args[0], seed, args[1..]) ?? 1
+    let status = provide { std.tasks.PoolTasks } { command(args[0], seed, args[1..]) ?? 1 }
     if status == 2 { return usage()? }
     if status == 1 { std.sys.Stdio.write_err_bytes("Operation failed. Check peer authorization, endpoint and local storage.\n")? }
     status

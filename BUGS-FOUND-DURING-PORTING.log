@@ -649,3 +649,16 @@ The RSS assertion reported a 1001.6 MiB peak after exec from a build
 shell with compiler usage in RUSAGE_CHILDREN. Use a fresh child in that
 case. With a preceding 300 MB allocation the 64 MiB restart exercise
 now records 28.2 MiB.
+
+2026-12-24 | qui-shxg | 32fd8df agent/server.blood, agent/routes.blood | observed
+Start authenticated POST /api/stage or /api/send with a 128 MiB media file.
+During the snapshot, issue POP3 STAT and queue a separate text message by
+HTTP. The shared loop finishes the snapshot before handling either client.
+Longer copies can delay SMTP, SSE and other HTTP requests past idle limits.
+The regression in interop/agent/verify.mjs reproduced this on 32fd8df.
+
+2026-12-24 | qui-shxg | agent/server.blood, agent/staging.blood | resolved
+One scoped worker handles authenticated local file selections. Other
+clients stay on the agent loop. Concurrent selections receive HTTP 409.
+The 128 MiB regression passes for both endpoints and on one CPU. Disconnect
+and supervised shutdown during a send left one job and one transfer.

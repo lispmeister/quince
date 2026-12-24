@@ -89,10 +89,20 @@ priv fn metadata(root: str, mail: Send, recipient: str) -> quince_mail.Metadata 
 }
 
 priv fn send(
-    mut state: Session, root: str, body: str, mut events: Events
+    mut state: Session, root: str, body: str
 ) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
     if !local_fields(body, false) { problem(mut state, 400, "invalid or unsupported send fields"); return }
     let .Ok(mail) = try std.json.decode<Send>(body) else { problem(mut state, 400, "invalid JSON body"); return }
+    if !mail.files.is_empty() || !mail.inline.is_empty() {
+        state.selection = .Some(.Send(move mail))
+        return
+    }
+    submit_mail(mut state, root, mail)
+}
+
+priv fn submit_mail(mut state: Session, root: str, mail: Send)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
     if mail.subject.is_empty() && mail.body.is_empty() && mail.attachments.is_empty() && mail.files.is_empty() && mail.inline.is_empty() {
         problem(mut state, 400, "message content required")
         return
@@ -138,7 +148,7 @@ priv fn send(
         problem(mut state, 500, "could not queue message")
         return
     }
-    publish(mut events, "message.queued", id)
+    state.queued = .Some(id.clone())
     json(mut state, 202, "{\"queued\":true,\"sent\":false,\"id\":\"$id\",\"messageId\":\"<$id@quincemail.com>\"}")
 }
 
@@ -161,11 +171,11 @@ priv fn route(
     } else if (req.method == "GET" || req.method == "DELETE") && req.path.starts_with("/api/inbox/") {
         message(mut state, root, req, mut events)
     } else if req.method == "POST" && req.path == "/api/send" {
-        send(mut state, root, body, mut events)
+        send(mut state, root, body)
     } else if req.method == "GET" && req.path.starts_with("/media/") {
         media_request(mut state, req)
     } else if req.method == "POST" && req.path == "/api/stage" {
-        stage_route(mut state, root, body)
+        state.selection = .Some(.Stage(body.clone()))
     } else if req.method == "GET" && req.path == "/api/transfers" {
         transfer_list(mut state, root, req.query)
     } else if req.path.starts_with("/api/transfers/") {

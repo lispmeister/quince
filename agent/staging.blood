@@ -1,0 +1,53 @@
+namespace quince_agent
+
+// Only authenticated, fully framed requests reach this worker. Keep the
+// sockets, session deadlines, event history and client lifetime on the loop.
+priv enum SelectionJob { Stage(str), Send(Send) }
+
+priv struct SelectionReply {
+    output: std.bytes.Bytes
+    queued: Option<str>
+}
+
+priv fn process_selections(
+    root: str, jobs: std.sync.Channel<SelectionJob>, replies: std.sync.Channel<SelectionReply>
+)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    loop {
+        let .Ok(job) = try jobs.recv() else { break }
+        let state = Session {
+            protocol: .Http, pop: Maildrop {}, active_ms: 0,
+            input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new()
+        }
+        match move job {
+            .Stage(body) => stage_route(mut state, root, body),
+            .Send(mail) => submit_mail(mut state, root, mail)
+        }
+        let reply = SelectionReply { output: move state.output, queued: move state.queued }
+        if replies.send(move reply).is_err() { break }
+    }
+}
+
+// One outstanding selection matches the account's single snapshot lock.
+// Keep that connection until its unique response arrives, even if the client
+// goes away while the accepted request is committing. Never resubmit it.
+priv fn start_selection(mut state: Session, jobs: std.sync.Channel<SelectionJob>, mut busy: bool) {
+    let .Some(job) = std.mem.replace(mut state.selection, .None) else { return }
+    if busy || jobs.try_send(move job).is_err() {
+        problem(mut state, 409, "file selection busy")
+        return
+    }
+    busy = true
+    state.waiting = true
+}
+
+priv fn finish_selection(mut state: Session, replies: std.sync.Channel<SelectionReply>, mut busy: bool, now: u64) {
+    let .Ok(reply) = replies.try_recv() else { return }
+    state.waiting = false
+    busy = false
+    state.output = move reply.output
+    state.queued = move reply.queued
+    state.closing = true
+    state.active_ms = now
+}

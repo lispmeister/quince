@@ -178,6 +178,11 @@ sessions. A body containing a link by itself stays ordinary text.
 {"to":"bob","subject":"For review","files":["quince:/media/report.pdf","tables.csv"]}
 ```
 
+The agent handles one HTTP file selection at a time. While it reads local
+files for `/api/stage` or `/api/send`, other clients can read and queue mail.
+A second HTTP selection using `files` or `inline` receives 409. Retry the
+selection after the first request finishes.
+
 With the CLI use `quince ROOT enqueue bob "For review" "" --file report.pdf --file tables.csv`.
 `quince ROOT queue --all` prints JSON lines with message IDs and delivery
 details. If the recipient lacks QFILE/1, cancel the original job and send a new message

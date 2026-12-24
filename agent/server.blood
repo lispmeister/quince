@@ -10,6 +10,9 @@ priv struct Session {
     offset: u64 = 0
     closing: bool = false
     active_ms: u64
+    selection: Option<SelectionJob> = .None
+    waiting: bool = false
+    queued: Option<str> = .None
     download: Option<Download> = .None
     remaining: u64 = 0
     event_cursor: u64 = 0
@@ -94,14 +97,12 @@ priv fn service(
         .Pop => handle_pop(mut state, root, token),
         .Smtp => handle_smtp(mut state, root, token, mut events)
     }
-    // A large local snapshot can take longer than the HTTP idle limit.
-    // Charge time spent waiting for the client only after its reply exists.
     if !state.output.is_empty() { state.active_ms = std.sys.Clock.now() / 1000000 }
     true
 }
 
 pub fn serve(root: str, http_port: u16, pop_port: u16) -> u8
-    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     run_local(root, http_port, pop_port, .None, always)?
@@ -111,7 +112,7 @@ pub fn serve(root: str, http_port: u16, pop_port: u16) -> u8
 /// every listener and all outstanding client descriptors.
 pub fn service_loop(
     root: str, http_port: u16, pop_port: u16, smtp_port: u16, running: () -> bool
-) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random }
+) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     run_local(root, http_port, pop_port, .Some(smtp_port), running)?
@@ -119,7 +120,7 @@ pub fn service_loop(
 
 priv fn run_local(
     root: str, http_port: u16, pop_port: u16, smtp_port: Option<u16>, running: () -> bool
-) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random }
+) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let .Some(token) = quince_store.agent_token(root) else { return 1 }
@@ -146,6 +147,25 @@ priv fn run_local(
     } else {
         std.sys.Stdio.write_out("{\"http_port\":$hp,\"pop_port\":$pp}\n")?
     }
+    let jobs = std.sync.Channel.new<SelectionJob>(1)
+    defer std.sync.Channel.release(move jobs)
+    let replies = std.sync.Channel.new<SelectionReply>(1)
+    defer std.sync.Channel.release(move replies)
+    scope {
+        let task = fork { process_selections(root, jobs, replies) }
+        let status = serve_clients(root, token, http, pop, smtp, mut events, running, jobs, replies)
+        jobs.close()
+        std.tasks.Task.join_ok(move task)
+        status
+    }
+}
+
+priv fn serve_clients(
+    root: str, token: str, http: std.os.Fd, pop: std.os.Fd, smtp: Option<std.os.Fd>,
+    mut events: Events, running: () -> bool,
+    jobs: std.sync.Channel<SelectionJob>, replies: std.sync.Channel<SelectionReply>
+) -> u8 needs { std.sys.Net, std.sys.Clock, std.os.Libc, std.sys.Random } {
+    let busy = false
     let clients = Vec.new_linear<Connection>()
     let next_scan: u64 = 0
     let next_expiry: u64 = 0
@@ -171,7 +191,20 @@ priv fn run_local(
         for _ in 0..clients.len_linear() {
             let .Some(client) = clients.try_remove(0) else { break }
             let Connection { fd, state, file } = move client
-            if service(fd, file, mut state, root, token, mut events, now) {
+            let keep = if state.waiting {
+                finish_selection(mut state, replies, mut busy, now)
+                true
+            } else {
+                service(fd, file, mut state, root, token, mut events, now)
+            }
+            if keep {
+                if state.selection.is_some() { start_selection(mut state, jobs, mut busy) }
+                if std.mem.replace(mut state.queued, .None) is .Some(id) {
+                    // A concurrent directory refresh may already have seen this job.
+                    if !events.queue.contains(id) && !events.outcomes.contains(id) {
+                        publish(mut events, "message.queued", id)
+                    }
+                }
                 let active = if std.mem.replace(mut state.download, .None) is .Some(req) {
                     close_media(move file)
                     download_open(mut state, root, req)

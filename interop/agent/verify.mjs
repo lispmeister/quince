@@ -2,7 +2,7 @@ import { reviewThread } from './search.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import { get } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -47,10 +47,10 @@ async function serve(t, root, token) {
   assert(port > 0 && pop > 0 && pop !== port)
   const url = 'http://' + host + ':' + port + '/api/'
   const headers = { Authorization: 'Bearer ' + token }
-  async function request(path, status = 200, method = 'GET', body) {
+  async function request(path, status = 200, method = 'GET', body, timeout = 5000) {
     const response = await fetch(url + path, {
       method, headers: { ...headers, 'Content-Type': 'application/json' },
-      body: body && JSON.stringify(body), signal: AbortSignal.timeout(5000)
+      body: body && JSON.stringify(body), signal: AbortSignal.timeout(timeout)
     })
     const text = await response.text()
     assert.equal(response.status, status, path + ' ' + text.slice(0, 128))
@@ -640,3 +640,55 @@ test('SMTP stage is immutable, recipient-bound and usable only once', { timeout:
 
 test('typed PR review thread, filters, attachments and index recovery', { timeout: 30000 },
   t => reviewThread(t, { run, serve, start, host }))
+
+test('HTTP stage and send leave POP3 and ordinary mail responsive during the snapshot', { timeout: 30000 }, async t => {
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), 'quince-stage-'))
+  const root = join(tmp, 'alice')
+  const token = run(root, 'token')
+  const to = run(join(tmp, 'bob'), 'init')
+  run(root, 'allow', to)
+  const service = await serve(t, root, token)
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const pop = await login(t, service.pop, token)
+  const name = 'large.bin'
+  const source = join(root, 'media', name)
+  const snapshot = join(root, 'transfers', 'snapshot')
+  await writeFile(source, '')
+  await truncate(source, 128 * 1024 * 1024)
+  async function duringSnapshot(selection, action) {
+    // Observe real I/O so the assertion doesn't assume a particular disk speed.
+    while (!t.signal.aborted) {
+      try {
+        if ((await stat(snapshot)).size > 0) break
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 2))
+    }
+    const [statLine, mail] = await Promise.all([
+      pop.command('STAT'),
+      service.request('send', 202, 'POST', { to, body: 'During ' + action })
+    ])
+    assert.equal(statLine, '+OK 0 0')
+    assert((await stat(snapshot)).size > 0, 'requests should finish before the snapshot')
+    const busy = await service.request('stage', 409, 'POST', selection)
+    assert.equal(busy.error, 'file selection busy')
+    return mail
+  }
+
+  const queued = []
+  for (const [action, status] of [['stage', 200], ['send', 202]]) {
+    const selection = { to, files: [name] }
+    const result = service.request(action, status, 'POST', selection, 12000)
+    const mail = await Promise.race([
+      duringSnapshot(selection, action),
+      result.then(() => assert.fail('snapshot completed before concurrent requests'))
+    ])
+    queued.push(mail.id)
+    const completed = await result
+    if (action === 'send') queued.push(completed.id)
+    else assert.equal(completed.recipient, to)
+  }
+  assert.deepEqual(run(root, 'queue').split('\n').sort(), queued.sort())
+  assert.equal((await service.request('transfers')).transfers.length, 2)
+})
