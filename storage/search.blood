@@ -1,0 +1,127 @@
+namespace quince_store
+
+/// Sorting and receipt facts always come from the original record. The
+/// cache may be absent, stale or corrupt without losing the source mail.
+pub struct InboxRow {
+    pub id: str
+    pub receipt: ReceiptInfo
+    revision: str
+}
+
+priv fn row(dir: std.os.DirFd, id: str) -> Option<InboxRow> needs { std.os.Libc } {
+    let name = "$id.msg"
+    let .Ok(st) = try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) else { return .None }
+    let size = std.sys.stat_size(st)
+    if !private_mode(st, false) || size < 64 || size.to_u64() > INBOX_LIMIT { return .None }
+    let prefix: Option<u64> = if size.to_u64() > INBOX_HEADER { .Some(INBOX_HEADER) } else { .None }
+    let .Ok(bytes) = try read_record(dir, name, INBOX_LIMIT, prefix) else { return .None }
+    let .Some(receipt) = receipt_info(bytes) else { return .None }
+    .Some(InboxRow { id: id.clone(), receipt: move receipt, revision: stamp(st) })
+}
+
+priv fn inbox_order(a: InboxRow, b: InboxRow) -> std.Ordering {
+    let left = a.receipt.receivedAt
+    let right = b.receipt.receivedAt
+    if left.is_none() != right.is_none() { return if left.is_some() { .Less } else { .Greater } }
+    if left != right { return std.Ord.cmp(right.unwrap_or(0), left.unwrap_or(0)) }
+    std.text.cmp(a.id, b.id)
+}
+
+pub fn inbox_rows(root: str) -> Option<Vec<InboxRow>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { return .None }
+    let rows: Vec<InboxRow> = []
+    for id in names {
+        let .Some(entry) = row(dir, id) else { return .None }
+        rows.push(move entry)
+    }
+    rows.sort_by { a, b => inbox_order(a, b) }
+    .Some(move rows)
+}
+
+// Cache version, generation, inode and mutation times prevent reuse after
+// deletion, replacement or a parser upgrade. The digest catches torn data.
+priv const SEARCH_LIMIT: u64 = 12 * 1024 * 1024
+
+@derive(std.Json)
+priv struct Cached {
+    id: str
+    generation: str
+    revision: str
+    view: quince_mail.Parsed
+}
+
+priv fn cached_bytes(root: str, id: str) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(index) = try folder(base, "index") else { return .None }
+    defer std.os.DirFd.close_quiet(move index)
+    try load(index, "$id.idx", SEARCH_LIMIT)
+}
+
+priv fn cached_view(root: str, entry: InboxRow) -> Option<quince_mail.Parsed> needs { std.os.Libc } {
+    let .Some(data) = cached_bytes(root, entry.id) else { return .None }
+    if data.len() <= 66 || !std.bytes.starts_with(data, "I1") { return .None }
+    let bytes = data.view_of()[66..]
+    let .Ok(hash) = try data.to_str_range(2, 66) else { return .None }
+    if hash != fingerprint(bytes) { return .None }
+    let .Ok(cache) = try std.json.decode_bytes<Cached>(bytes) else { return .None }
+    if cache.id != entry.id || cache.generation != entry.receipt.generation ||
+       cache.revision != entry.revision { return .None }
+    .Some(move cache.view)
+}
+
+priv fn cache_view(root: str, entry: InboxRow, view: quince_mail.Parsed) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let json = std.json.encode(Cached {
+        id: entry.id.clone(), generation: entry.receipt.generation.clone(),
+        revision: entry.revision.clone(), view: view.clone()
+    })
+    if json.len() + 66 > SEARCH_LIMIT { return false }
+    let encoded = "I1${fingerprint(json)}"
+    encoded.push(json)
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(current) = row(dir, entry.id) else { return false }
+    if current.revision != entry.revision || current.receipt.generation != entry.receipt.generation { return false }
+    let .Ok(index) = try folder(base, "index") else { return false }
+    defer std.os.DirFd.close_quiet(move index)
+    let name = "${entry.id}.idx"
+    if exists(index, name).is_none() { return false }
+    (try persist(index, name, encoded, true)).is_ok()
+}
+
+/// Decode one message at a time. Never require index writes to read mail.
+pub fn indexed(root: str, entry: InboxRow) -> Option<quince_mail.Parsed> needs { std.os.Libc, std.sys.Random } {
+    if !valid_id(entry.id) { return .None }
+    if cached_view(root, entry) is .Some(view) { return .Some(move view) }
+    let .Some(original) = read_entry(root, entry.id, .Some(entry.receipt.generation.clone())) else { return .None }
+    let view = quince_mail.parse_message(original.mime)
+    let _ = cache_view(root, entry, view)
+    .Some(move view)
+}
+
+pub fn reindex(root: str) -> Option<u64> needs { std.os.Libc, std.sys.Random } {
+    let .Some(rows) = inbox_rows(root) else { return .None }
+    for entry in rows {
+        let .Some(original) = read_entry(root, entry.id, .Some(entry.receipt.generation.clone())) else { return .None }
+        let view = quince_mail.parse_message(original.mime)
+        if !cache_view(root, entry, view) { return .None }
+    }
+    .Some(rows.len())
+}
+
+priv fn discard_index(base: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
+    let .Ok(index) = try base.open_dir_at_nofollow("index") else { return false }
+    defer std.os.DirFd.close_quiet(move index)
+    let .Ok(st) = try index.borrow().fstat() else { return false }
+    let name = "$id.idx"
+    if !private_mode(st, true) || exists(index, name) != .Some(true) { return false }
+    (try index.unlink_at(name, 0)).is_ok() && (try index.sync()).is_ok()
+}

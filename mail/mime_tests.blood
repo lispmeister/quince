@@ -15,11 +15,11 @@ test "MIME: text line lengths use octets and base64 wraps at 76" {
     let mime = ""
     let text = ""
     for _ in 0..499 { text.push("é") }
-    assert text_part(mut mime, text)
+    assert text_part(mut mime, text, Metadata {})
     assert mime.contains("Content-Transfer-Encoding: 8bit")
     text.push("x")
     mime = ""
-    assert text_part(mut mime, text)
+    assert text_part(mut mime, text, Metadata {})
     assert mime.contains("Content-Transfer-Encoding: base64")
     let body = mime.split("\r\n\r\n")[1]
     for line in body.split("\r\n") { assert line.len() <= 76 }

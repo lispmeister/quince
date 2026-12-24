@@ -34,7 +34,8 @@ test "agent HTTP: optional message fields and explicit public-key recipients" {
     let message = std.json.decode<Send>("{\"to\":\"$address\",\"body\":\"hello\"}")?
     assert message.subject.is_empty() && message.body == "hello"
     let raw = "From: $address\r\nSubject: Café\r\nMessage-ID: <xyz@quincemail.com>\r\n\r\nBody"
-    let entry = summary("xyz", move raw, false)
+    let info = quince_store.ReceiptInfo { generation: "", sender: hex.clone() }
+    let entry = summary("xyz", quince_mail.parse_message(raw), info, .None)
     assert entry.senderPubkey == hex && entry.subject == "Café"
     assert entry.body.is_none()
 }
@@ -61,10 +62,11 @@ test "agent events: bounded replay, filter and keepalive" {
 
 test "agent HTTP: unfold subject continuations only in the summary" {
     let raw = "Subject: First\r\n second\r\n\tthird: café\r\nX-Test: hello\r\n\r\n body"
-    let entry = summary("id", raw.clone(), true)
+    let info = quince_store.ReceiptInfo { generation: "", sender: "" }
+    let entry = summary("id", quince_mail.parse_message(raw), info, .Some(raw.clone()))
     assert entry.subject == "First second\tthird: café"
     assert entry.body == .Some(raw.clone())
-    assert summary("id", move raw, false).subject == entry.subject
+    assert summary("id", quince_mail.parse_message(raw), info, .None).subject == entry.subject
 }
 
 test "agent POP3: byte-stuff complete lines and add exactly one terminator" {

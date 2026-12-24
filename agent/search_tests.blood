@@ -1,0 +1,29 @@
+namespace quince_agent
+
+test "M12: strict decoded filter names, values and unsigned counts" {
+    for query in ["unknown=field", "q", "q=", "from=%FF", "q=%", "q=%GG", "q=%00",
+        "limit=-1", "offset=", "after=18446744073709551616", "q=x&%71=y", "q=ok&bad=1"] {
+        assert inbox_filter(query).is_none()
+    }
+    let filters = inbox_filter("q=PR+%2342&in-reply-to=%3Ca%2Bb%40host%3E&limit=999&offset=2&after=0").get()?
+    assert filters.q == "pr #42" && filters.parent == "<a+b@host>"
+    assert filters.limit == 100 && filters.offset == 2 && filters.after == .Some(0)
+    assert !local_fields("{\"contentType\":\"text/plain\",\"messageType\":\"ok\",\"unknown\":true}", false)
+    assert local_fields("{\"contentType\":\"text/plain\",\"messageType\":\"ok\",\"inReplyTo\":\"<a@b>\"}", false)
+}
+
+test "M12: Unicode display search and exact thread membership" {
+    let item = quince_mail.Parsed {
+        from: "Agent@abc.quincemail.com", subject: "CAFÉ", messageType: "review-request",
+        messageId: "<head@example.com>", inReplyTo: "<parent@example.com>",
+        references: ["<original@example.com>"], text: "Focused on deployment"
+    }
+    let mixed = inbox_filter("from=AgEnt&subject=caf%C3%A9&type=review-request&q=deployment").get()?
+    assert matches_mail(mixed, item, "abc")
+    for value in [item.messageId.clone(), item.inReplyTo.clone(), "<original@example.com>"] {
+        assert matches_mail(Filter { thread: value.clone() }, item, "abc")
+    }
+    assert !matches_mail(Filter { thread: "original" }, item, "abc")
+    assert !matches_mail(Filter { parent: item.messageId.clone() }, item, "abc")
+    assert !matches_mail(Filter { q: "review-request" }, item, "abc")
+}

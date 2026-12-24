@@ -119,7 +119,11 @@ priv fn local_fields(body: str, stage: bool) -> bool {
         }
         if stage { return false }
         match name {
-            "subject" | "body" => {},
+            "subject" | "body" | "contentType" | "messageType" | "inReplyTo" => {
+                let .Some(text) = field.value.as_str() else { return false }
+                if name != "subject" && name != "body" && text.is_empty() { return false }
+            },
+            "references" => if !field.value.is_array() || field.value.len() > 32 { return false },
             "attachments" => {
                 if !field.value.is_array() || field.value.len() > 32 { return false }
                 let items = field.value.elems()

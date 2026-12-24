@@ -1,0 +1,100 @@
+namespace quince_mail
+
+/// HTTP mail options. Keep application labels outside the signed body,
+/// in the same presentation headers retained by local SMTP submission.
+pub struct Metadata {
+    pub content_type: str = "text/plain; charset=utf-8"
+    pub message_type: str = ""
+    pub parent: str = ""
+    pub references: Vec<str> = []
+}
+
+priv fn token(value: str) -> bool {
+    if value.is_empty() || value.len() > 127 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if alphanumeric(c) { continue }
+        match c {
+            '!' | '#' | '$' | '%' | '&' | '*' | '+' | '-' | '.' | '^' | '_' | '\'' | '`' | '|' | '~' => {},
+            _ => return false
+        }
+    }
+    true
+}
+
+pub fn reference_id(value: str) -> bool {
+    if value.len() > 256 || !value.starts_with("<") || !value.ends_with(">") { return false }
+    let .Ok(at) = try value.find("@") else { return false }
+    if at < 2 || at + 2 >= value.len() || !valid_label(value[at + 1..value.len() - 1], 128) { return false }
+    let local = value[1..at]
+    if local.starts_with(".") || local.ends_with(".") || local.contains("..") { return false }
+    for i in 0..local.len() {
+        let c = local.byte(i)
+        if !alphanumeric(c) && c != '.' && c != '_' && c != '-' && c != '+' { return false }
+    }
+    true
+}
+
+pub fn local_reference(value: str) -> Option<str> {
+    if !reference_id(value) || !value.ends_with("@$DOMAIN>") { return .None }
+    let .Ok(at) = try value.find("@") else { return .None }
+    let id = value[1..at]
+    if !valid_label(id, 128) { return .None }
+    .Some(id.clone())
+}
+
+priv fn typed_content(value: str) -> bool {
+    if value.is_empty() || value.len() > 512 || !header_value(value) ||
+       value.trim() != value || !std.text.is_ascii(value) { return false }
+    let fields = value.split(";")
+    if fields.is_empty() || fields.len() > 2 { return false }
+    let kind = fields[0].trim().split("/")
+    if kind.len() != 2 || !token(kind[0]) || !token(kind[1]) || fields[0].contains("*") ||
+       std.text.eq_ignore_ascii_case(kind[0], "multipart") { return false }
+    if fields.len() == 1 { return true }
+    let pair = fields[1].split("=")
+    if pair.len() != 2 || !std.text.eq_ignore_ascii_case(pair[0].trim(), "charset") { return false }
+    let charset = std.text.ascii_lower_str(pair[1].trim())
+    charset == "utf-8" || charset == "\"utf-8\""
+}
+
+priv fn presentation(mut mime: str, meta: Metadata) -> bool {
+    if !typed_content(meta.content_type) || meta.references.len() > 32 { return false }
+    if !meta.message_type.is_empty() {
+        if !token(meta.message_type) { return false }
+        mime.push("X-Quince-Message-Type: ${meta.message_type}\r\n")
+    }
+    if !meta.parent.is_empty() {
+        if !reference_id(meta.parent) { return false }
+        mime.push("In-Reply-To: ${meta.parent}\r\n")
+    }
+    let chain = meta.references.clone()
+    if !meta.parent.is_empty() && !chain.contains(meta.parent) { chain.push(meta.parent.clone()) }
+    if chain.len() > 32 { return false }
+    if !chain.is_empty() {
+        mime.push("References:")
+        let width: u64 = 11
+        for item in chain {
+            if !reference_id(item) { return false }
+            if width + item.len() + 1 > 998 {
+                mime.push("\r\n")
+                width = 0
+            }
+            mime.push(" $item")
+            width += item.len() + 1
+        }
+        mime.push("\r\n")
+    }
+    true
+}
+
+/// Record verification independently of the transport. Historical imports
+/// and fixture records need not have passed through the authenticated SMTP
+/// server, so a present sender key alone does not establish a signature.
+pub fn signed_by(mime: str, sender: [u8; 32]) -> bool {
+    let .Some(fields) = headers(mime) else { return false }
+    let .Some(route) = mailbox_route(fields.recipient) else { return false }
+    let recipient: [u8; 32] = [0; 32]
+    if (std.enc.hex_decode(route, mut recipient) ?? 0) != 32 { return false }
+    verify(mime, sender, recipient)
+}

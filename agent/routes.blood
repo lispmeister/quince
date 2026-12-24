@@ -1,40 +1,5 @@
 namespace quince_agent
 
-@derive(std.Json)
-priv struct Summary {
-    id: str
-    from: str = ""
-    to: str = ""
-    subject: str = ""
-    senderPubkey: str = ""
-    messageId: str = ""
-    body: Option<str> = .None
-}
-
-priv fn summary(id: str, move raw: str, include_body: bool) -> Summary {
-    let result = Summary { id: id.clone() }
-    let end = raw.find("\r\n\r\n") ?? 0
-    // Unfold presentation headers without altering the signed message.
-    let unfolded = raw[..end].clone().replace("\r\n ", " ").replace("\r\n\t", "\t")
-    for line in unfolded.split("\r\n") {
-        let .Ok(colon) = try line.find(":") else { continue }
-        let name = std.text.ascii_lower_str(line[..colon].clone())
-        let value = line[colon + 1..].trim()
-        match name {
-            "from" => {
-                if recipient_key(value) is .Some(key) { result.senderPubkey = std.enc.hex_str(key) }
-                result.from = move value
-            },
-            "to" => result.to = move value,
-            "subject" => result.subject = move value,
-            "message-id" => result.messageId = move value,
-            _ => {}
-        }
-    }
-    if include_body { result.body = .Some(move raw) }
-    move result
-}
-
 priv fn recipient_key(input: str) -> Option<[u8; 32]> {
     if input.contains("@") {
         let .Some(route) = quince_mail.mailbox_route(input) else { return .None }
@@ -49,21 +14,6 @@ priv fn resolve_recipient(root: str, input: str) -> Option<str> needs { std.os.L
         return quince_store.resolve(root, route)
     }
     quince_store.resolve(root, input)
-}
-
-priv fn inbox(mut state: Session, root: str, query: str) needs { std.os.Libc } {
-    let .Some(ids) = quince_store.inbox(root) else { problem(mut state, 500, "mailbox unavailable"); return }
-    let offset = decimal(parameter(query, "offset")).unwrap_or(0)
-    let limit = std.num.min(100, decimal(parameter(query, "limit")).unwrap_or(50))
-    let start = std.num.min(offset, ids.len())
-    let end = std.num.min(start + limit, ids.len())
-    let messages: Vec<Summary> = []
-    for i in start..end {
-        if quince_store.read(root, ids[i]) is .Some(raw) {
-            messages.push(summary(ids[i], move raw, false))
-        }
-    }
-    json(mut state, 200, "{\"messages\":${std.json.encode(messages)},\"total\":${ids.len()},\"offset\":$offset,\"limit\":$limit}")
 }
 
 priv fn message(mut state: Session, root: str, req: Request, mut events: Events) needs { std.os.Libc } {
@@ -83,11 +33,16 @@ priv fn message(mut state: Session, root: str, req: Request, mut events: Events)
         }
         return
     }
-    let .Some(raw) = quince_store.read(root, id) else { problem(mut state, 404, "message not found"); return }
+    let .Some(entry) = quince_store.read_entry(root, id, .None) else {
+        problem(mut state, 404, "message not found")
+        return
+    }
     if path.len() == 2 {
-        respond(mut state, 200, "message/rfc822", raw)
+        respond(mut state, 200, "message/rfc822", entry.mime)
     } else {
-        json(mut state, 200, std.json.encode(summary(id, move raw, true)))
+        let parsed = quince_mail.parse_message(entry.mime)
+        let view = message_view(root, id, move parsed, entry.receipt, .Some(move entry.mime))
+        json(mut state, 200, std.json.encode(view))
     }
 }
 
@@ -102,9 +57,35 @@ priv struct Send {
     to: str
     subject: str = ""
     body: str = ""
+    contentType: str = "text/plain; charset=utf-8"
+    messageType: str = ""
+    inReplyTo: str = ""
+    references: Vec<str> = []
     attachments: Vec<File> = []
     files: Vec<str> = []
     inline: Vec<str> = []
+}
+
+// Copy an ancestor chain only for a reply to the same authenticated
+// sender. Forwarding to a new peer must not disclose other private IDs.
+priv fn metadata(root: str, mail: Send, recipient: str) -> quince_mail.Metadata needs { std.os.Libc } {
+    let tags = quince_mail.Metadata {
+        content_type: mail.contentType.clone(), message_type: mail.messageType.clone(),
+        parent: mail.inReplyTo.clone(), references: mail.references.clone()
+    }
+    if !tags.references.is_empty() { return move tags }
+    let .Some(id) = quince_mail.local_reference(mail.inReplyTo) else { return move tags }
+    let .Some(entry) = quince_store.read_entry(root, id, .None) else { return move tags }
+    if entry.receipt.sender != recipient { return move tags }
+    let prior = quince_mail.parse_message(entry.mime)
+    if prior.references.is_empty() && quince_mail.reference_id(prior.inReplyTo) {
+        prior.references.push(prior.inReplyTo.clone())
+    }
+    for parent in prior.references {
+        if tags.references.len() == 31 { break }
+        tags.references.push(parent.clone())
+    }
+    move tags
 }
 
 priv fn send(
@@ -117,7 +98,7 @@ priv fn send(
         return
     }
     let .Some(recipient) = resolve_recipient(root, mail.to) else { problem(mut state, 422, "invalid recipient"); return }
-    let .Some(key) = compact_encoding.parse_key(recipient) else { problem(mut state, 422, "invalid recipient"); return }
+    let .Some(key) = recipient_key(recipient) else { problem(mut state, 422, "invalid recipient"); return }
     if !quince_store.allowed(root, recipient) { problem(mut state, 422, "unknown contact"); return }
     let seed: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut seed)
@@ -143,7 +124,8 @@ priv fn send(
         files.push(move file)
     }
     let username = quince_store.username(root)
-    let .Some(draft) = quince_mail.compose_as(username, seed, key, id, mail.subject, mail.body, files) else {
+    let tags = metadata(root, mail, recipient)
+    let .Some(draft) = quince_mail.compose_typed(username, seed, key, id, mail.subject, mail.body, files, tags) else {
         problem(mut state, 422, "invalid mail")
         return
     }

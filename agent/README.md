@@ -23,8 +23,8 @@ Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are re
 | Method and path | Result |
 | --- | --- |
 | GET /api/identity | Public key and mail address |
-| GET /api/inbox | Message summaries, total, offset and limit. Default limit 50, maximum 100 |
-| GET /api/inbox/ID | Summary plus signed MIME text in `body` |
+| GET /api/inbox | Filtered summaries, total, offset and limit. Default limit 50, maximum 100 |
+| GET /api/inbox/ID | Summary, decoded `text`, unfolded `headers`, current `transfers` and signed MIME in `body` |
 | GET /api/inbox/ID/raw | Original message/rfc822 bytes |
 | DELETE /api/inbox/ID | Delete one durable message |
 | POST /api/send | Sign and queue mail to an allowed contact, returning 202 with the ID |
@@ -41,7 +41,7 @@ Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are re
 | GET /media/KEY/NAME | Verified file bytes, including support for a single HTTP byte range |
 | GET /api/events | Persistent text/event-stream connection |
 
-POST a JSON object with `to` and at least one of `subject`, `body` or
+POST a JSON object with `to` and at least one of `subject`, `body`,
 `attachments`, `files` or `inline`. The recipient can be a public key, configured alias or
 Quince email address. Permit the recipient first with `quince ROOT allow KEY`.
 Each entry in `attachments` has a UTF-8 filename and a standard padded base64 string.
@@ -54,6 +54,74 @@ The signed MIME including all transfer encoding must fit 10 MiB. For example
 The HTTP response confirms durable queuing. Delivery uses the configured
 outgoing worker or the CLI flush command. Retrieve signed MIME including
 attachments with `GET /api/inbox/ID/raw` and parse with a MIME library.
+
+## Typed messages and replies
+
+The following example assumes a configured alias called `bob`. The user must
+have granted its resolved key. Post this JSON to `/api/send`.
+
+```json
+{"to":"bob","subject":"Review PR #42","body":"Please review the authentication changes.","contentType":"text/plain","messageType":"review-request"}
+```
+
+Set `inReplyTo` to the exact `messageId` from the request, including the angle
+brackets. For example, the other user can send this reply.
+
+```json
+{"to":"alice","subject":"Re: Review PR #42","body":"Check token refresh.","messageType":"review-response","inReplyTo":"<abc123@quincemail.com>"}
+```
+
+| Optional field | Behavior |
+| --- | --- |
+| `contentType` | MIME type of the body, including a type such as `text/html` or `application/json`. The default is UTF-8 plain text. An optional charset parameter must specify UTF-8. Quince builds the multipart wrapper for attachments. |
+| `messageType` | A single ASCII token up to 127 bytes, stored as `X-Quince-Message-Type`. |
+| `inReplyTo` | A single bracketed Message-ID. Also appended to References when absent. |
+| `references` | An optional array of bracketed Message-IDs, up to 32 entries including the parent. When omitted, a reply to the original sender inherits the ancestor chain from the local inbox. |
+
+Unsupported or repeated JSON fields return 400. Unsafe header values are
+rejected before enqueue. Outer message headers can help organize mail.
+The signature authenticates the MIME body only. Check the authenticated
+`senderPubkey` and signed content before acting on a request.
+
+## Inbox search
+
+Use the same URL-encoded query with HTTP or the CLI. Quote the CLI argument
+to keep the shell from interpreting `&`. Bare `inbox` continues to print IDs.
+
+```sh
+quince ROOT search 'type=review-request&subject=PR+%2342&limit=10'
+quince ROOT search 'thread=%3Cabc123%40quincemail.com%3E'
+curl --get --header "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'thread=<abc123@quincemail.com>' http://127.0.0.1:8080/api/inbox
+```
+
+| Query parameter | Selection |
+| --- | --- |
+| `from` | Case-insensitive substring in the address or authenticated sender key |
+| `subject` | Case-insensitive substring in the decoded subject |
+| `q` | Case-insensitive substring in the decoded subject, From address or body text. Excludes attachment bytes and generated transfer metadata. |
+| `type` | Exact message type |
+| `thread` | Exact Message-ID, parent or individual References entry |
+| `in-reply-to` | Exact parent Message-ID |
+| `after` | Receipt time strictly greater than this unsigned Unix millisecond value. Excludes historical records with unknown times. |
+| `limit`, `offset` | Unsigned decimal counts. Limit defaults to 50 and is capped at 100. Offset defaults to zero. |
+
+Use each parameter at most once. Unknown names, invalid percent escapes,
+empty values and invalid numbers return 400. All filters must match.
+`total` is the count before pagination. Newest receipts come first, with
+ascending IDs for ties. Historical records without receipt times come last.
+
+Each summary includes `id`, `messageId`, `senderPubkey`, `from`, `to`,
+`subject`, `receivedAt`, `signatureValid`, `messageType`, `contentType`,
+`inReplyTo`, `references`, `attachmentCount`, `attachments` and `transfers`.
+The two receipt fields are null for older native records. MIME attachment
+descriptions are capped at 32 entries and 8 KiB per summary. Read the
+individual message for the full parsed view. Treat decoded HTML as untrusted
+text. The original signed bytes remain available at `/api/inbox/ID/raw`.
+
+The private `index/` directory is a disposable cache of decoded messages.
+Search rebuilds missing or damaged entries from the inbox. Use
+`quince ROOT reindex` to rebuild every current entry explicitly.
 
 ## Delivery status and cancellation
 

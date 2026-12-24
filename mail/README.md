@@ -12,9 +12,27 @@ Create `Client.new(local_key, remote_key, signed_mime)` with the authenticated d
 
 The [local agent](../agent/README.md) authenticates SMTP users separately from the peer-to-peer SMTP session. `mailbox_route` extracts a key or alias from an explicit Quince mailbox. The agent resolves and authorizes it before calling `submit(username, seed, recipient, id, raw)`.
 
-Submission builds fresh From, To, Message-ID and signature headers. It retains Subject, Date, In-Reply-To, References, MIME-Version, Content-Type, Content-Disposition, Content-ID, Content-Language, Content-Description and Content-Transfer-Encoding with their continuations. Duplicate retained headers, invalid field names, malformed folds, bare CR or LF and embedded NUL are rejected. The UTF-8 MIME body remains byte-for-byte intact after SMTP dot unstuffing, including encoded binary attachments and nested multipart boundaries. Quince does not extract files to disk from untrusted MIME. Generated binary parts use standard base64 wrapped to 76 columns. Non-ASCII filenames use the UTF-8 extended parameter form.
+Submission builds fresh From, To, Message-ID and signature headers. It retains Subject, Date, X-Quince-Message-Type, In-Reply-To, References, MIME-Version, Content-Type, Content-Disposition, Content-ID, Content-Language, Content-Description and Content-Transfer-Encoding with their continuations. Duplicate retained headers, invalid field names, malformed folds, bare CR or LF and embedded NUL are rejected. The UTF-8 MIME body remains byte-for-byte intact after SMTP dot unstuffing, including encoded binary attachments and nested multipart boundaries. Quince does not extract files to disk from untrusted MIME. Generated binary parts use standard base64 wrapped to 76 columns. Non-ASCII filenames use the UTF-8 extended parameter form.
 
 Locally composed MIME ends with CRLF before signing so POP3 retrieval preserves the signed bytes. When any generated text line exceeds 998 octets, the composer encodes that text part as base64 with 76-column lines. The same rule applies to the text part of multipart mail.
+
+## Parsed views
+
+Use `compose_typed` with `Metadata` for the HTTP content type, application
+tag, parent and ancestor IDs. `parse_message` returns the ordered unfolded
+header fields, decoded subject and text, MIME attachment descriptions
+and IDs of separately transferred files. It handles RFC 2047 B and Q
+subject words, UTF-8, Latin-1, Windows-1252, base64, quoted-printable,
+and nested multipart messages through depth 12 and 256 parts. The text
+view joins readable text, JSON and XML parts. An attachment disposition
+or filename excludes a part from the searchable body. Invalid or unsupported
+encodings can leave a part absent from that view. Preserve and use the raw
+message when exact bytes or a full MIME implementation are needed.
+
+For a signed QFILE/1 wrapper, the first part contains the user's original
+MIME content. Search excludes the generated reference list and manifest.
+The local [agent](../agent/README.md#inbox-search) reads current transfer
+status separately on each query.
 
 ## Receiving
 

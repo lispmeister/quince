@@ -26,26 +26,57 @@ priv fn ids(dir: std.os.DirFd) -> Option<Vec<str>> needs { std.os.Libc } {
     .Some(move names)
 }
 
-// Q1 and a fresh 128-bit nonce distinguish deliveries even if an ID and
-// its exact signed MIME are reused after deletion. Legacy records start
-// with the sender's hex key and have no generation prefix.
-priv const INBOX_LIMIT: u64 = 34 + 64 + quince_mail.MAX_MAIL_BYTES
+// Q2 keeps the 128-bit delivery nonce and adds receipt time in Unix
+// milliseconds plus a one-byte verification result before the sender key.
+// Preserve Q1 and earlier records with unknown time and verification.
+priv const INBOX_HEADER: u64 = 34 + 9 + 64
+priv const INBOX_LIMIT: u64 = INBOX_HEADER + quince_mail.MAX_MAIL_BYTES
 
 priv fn inbox_generation(data: std.bytes.Bytes) -> Option<str> {
     if data.len() < 64 { return .None }
     if data.byte(0) != 'Q' { return .Some("") }
-    if data.byte(1) != '1' { return .None }
+    if data.byte(1) != '1' && data.byte(1) != '2' { return .None }
     let .Ok(prefix) = try data.to_str_range(0, 34) else { return .None }
     let nonce: [u8; 16] = [0; 16]
     if !get_hex(prefix[2..], mut nonce) { return .None }
     .Some(move prefix)
 }
 
+pub struct ReceiptInfo {
+    pub generation: str
+    pub sender: str
+    pub receivedAt: Option<u64> = .None
+    pub signatureValid: Option<bool> = .None
+}
+
+priv fn sender_offset(generation: str) -> u64 {
+    if generation.starts_with("Q2") { 43 } else { generation.len() }
+}
+
+priv fn receipt_info(data: std.bytes.Bytes) -> Option<ReceiptInfo> {
+    let .Some(generation) = inbox_generation(data) else { return .None }
+    let at = sender_offset(generation)
+    if data.len() < at + 64 { return .None }
+    let .Ok(key) = try data.to_str_range(at, at + 64) else { return .None }
+    let .Some(sender) = canonical_key(key) else { return .None }
+    let receipt = ReceiptInfo { generation: move generation, sender: move sender }
+    if at == 43 {
+        if data.byte(42) > 1 { return .None }
+        receipt.receivedAt = .Some(std.bytes.load_u64_le(data, 34))
+        receipt.signatureValid = .Some(data.byte(42) == 1)
+    }
+    .Some(move receipt)
+}
+
 /// The caller checks authentication first. Recheck policy and store the authenticated
 /// sender and exact MIME bytes in one durable record. Only identical replays
 /// return Some(false). An ID collision with different bytes is a failure.
-pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.os.Libc, std.sys.Random } {
-    let .Some(key) = canonical_key(sender) else { return .None }
+pub fn incoming(root: str, sender: str, mime: str) -> Option<bool>
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let .Some(public) = compact_encoding.parse_key(sender) else { return .None }
+    let key = std.enc.hex_str(public)
+    let verified = quince_mail.signed_by(mime, public)
     let .Some(id) = quince_mail.message_id(mime) else { return .None }
     if !valid_id(id) { return .None }
     let .Some(files) = quince_mail.offers(mime) else { return .None }
@@ -58,8 +89,8 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
     let .Some(found) = exists(dir, name) else { return .None }
     if found {
         let .Ok(data) = try load(dir, name, INBOX_LIMIT) else { return .None }
-        let .Some(generation) = inbox_generation(data) else { return .None }
-        let start = generation.len()
+        let .Some(info) = receipt_info(data) else { return .None }
+        let start = sender_offset(info.generation)
         if data.len() != start + 64 + mime.len() { return .None }
         if data.view_of()[start..start + 64] != std.bytes.of_str(key).view_of() { return .None }
         if data.view_of()[start + 64..] != std.bytes.of_str(mime).view_of() { return .None }
@@ -70,8 +101,12 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
         return .Some(false)
     }
     let .Some(nonce) = random_id() else { return .None }
-    let record = std.bytes.Bytes.with_capacity(34 + 64 + mime.len())
-    record.push_str("Q1$nonce")
+    let now = std.time.wall_ns()
+    if now < 0 { return .None }
+    let record = std.bytes.Bytes.with_capacity(INBOX_HEADER + mime.len())
+    record.push_str("Q2$nonce")
+    record.push_u64_le(now.to_u64() / 1000000)
+    record.push_byte(if verified { 1 } else { 0 })
     record.push_str(key)
     record.push_str(mime)
     if (try persist(dir, name, record, false)).is_err() { return .None }
@@ -89,6 +124,7 @@ pub fn inbox(root: str) -> Option<Vec<str>> needs { std.os.Libc } {
 
 pub struct InboxEntry {
     pub generation: str
+    pub receipt: ReceiptInfo
     pub mime: str
 }
 
@@ -101,18 +137,15 @@ pub fn read_entry(root: str, id: str, expected: Option<str>) -> Option<InboxEntr
     let .Ok(dir) = try folder(base, "inbox") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let .Ok(record) = try load(dir, "$id.msg", INBOX_LIMIT) else { return .None }
-    let .Some(generation) = inbox_generation(record) else { return .None }
+    let .Some(info) = receipt_info(record) else { return .None }
     if expected is .Some(prior) {
-        if generation != prior { return .None }
+        if info.generation != prior { return .None }
     }
-    let start = generation.len()
-    if record.len() < start + 64 { return .None }
-    let .Ok(key) = try record.to_str_range(start, start + 64) else { return .None }
-    if canonical_key(key).is_none() { return .None }
+    let start = sender_offset(info.generation)
     let .Ok(mime) = try record.to_str_range(start + 64, record.len()) else { return .None }
     let .Some(actual) = quince_mail.message_id(mime) else { return .None }
     if actual != id { return .None }
-    .Some(InboxEntry { generation: move generation, mime: move mime })
+    .Some(InboxEntry { generation: info.generation.clone(), receipt: move info, mime: move mime })
 }
 
 pub fn read(root: str, id: str) -> Option<str> needs { std.os.Libc } {
@@ -134,7 +167,10 @@ pub fn remove_entry(root: str, id: str, expected: Option<str>) -> bool needs { s
         if generation != prior { return false }
     } else if exists(dir, name) != .Some(true) { return false }
     if (try dir.unlink_at(name, 0)).is_err() { return false }
-    (try dir.sync()).is_ok()
+    if (try dir.sync()).is_err() { return false }
+    // A cache cleanup error cannot undo a durable mailbox deletion.
+    let _ = discard_index(base, id)
+    true
 }
 
 pub fn remove(root: str, id: str) -> bool needs { std.os.Libc } {

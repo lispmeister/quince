@@ -1,0 +1,180 @@
+namespace quince_agent
+
+@derive(std.Json)
+priv struct Summary {
+    id: str
+    from: str
+    to: str
+    subject: str
+    senderPubkey: str
+    receivedAt: Option<u64>
+    signatureValid: Option<bool>
+    contentType: str
+    messageType: str
+    messageId: str
+    inReplyTo: str
+    references: Vec<str>
+    attachmentCount: u64
+    attachments: Vec<quince_mail.AttachmentInfo>
+    transfers: Vec<TransferView> = []
+    headers: Option<Vec<quince_mail.Header>> = .None
+    text: Option<str> = .None
+    body: Option<str> = .None
+}
+
+priv fn summary(id: str, move parsed: quince_mail.Parsed, receipt: quince_store.ReceiptInfo, move raw: Option<str>) -> Summary {
+    let details = raw.is_some()
+    let count = parsed.attachments.len()
+    if !details {
+        // A page must not accumulate arbitrary nested MIME headers from
+        // 100 messages. Full descriptors remain available on item reads.
+        let bytes: u64 = 0
+        let keep: u64 = 0
+        for file in parsed.attachments {
+            bytes += file.name.len() + file.contentType.len()
+            if bytes > 8192 || keep == 32 { break }
+            keep += 1
+        }
+        parsed.attachments.truncate(keep)
+    }
+    Summary {
+        id: id.clone(), senderPubkey: receipt.sender.clone(), receivedAt: receipt.receivedAt,
+        signatureValid: receipt.signatureValid, from: move parsed.from, to: move parsed.to,
+        subject: move parsed.subject, messageId: move parsed.messageId, contentType: move parsed.contentType,
+        messageType: move parsed.messageType, inReplyTo: move parsed.inReplyTo,
+        references: move parsed.references, attachmentCount: count, attachments: move parsed.attachments,
+        text: if details { .Some(move parsed.text) } else { .None },
+        headers: if details { .Some(move parsed.headers) } else { .None },
+        body: move raw
+    }
+}
+
+// Transfer progress is independent of the immutable MIME and cached text.
+priv fn message_view(
+    root: str, id: str, move parsed: quince_mail.Parsed, receipt: quince_store.ReceiptInfo, move raw: Option<str>
+) -> Summary needs { std.os.Libc } {
+    let files = parsed.files.clone()
+    let item = summary(id, move parsed, receipt, move raw)
+    for file in files {
+        if quince_store.transfer_summary(root, file) is .Some(entry) {
+            if !entry.outgoing && entry.offer.message == id && entry.offer.sender == receipt.sender {
+                item.transfers.push(transfer_view(entry))
+            }
+        }
+    }
+    move item
+}
+
+priv struct Filter {
+    sender: str = ""
+    subject: str = ""
+    q: str = ""
+    kind: str = ""
+    thread: str = ""
+    parent: str = ""
+    after: Option<u64> = .None
+    limit: u64 = 50
+    offset: u64 = 0
+}
+
+priv fn decoded_parameter(input: str) -> Option<str> {
+    let .Ok(data) = try std.enc.percent_decode_form_bytes(input) else { return .None }
+    if data.is_empty() { return .None }
+    for byte in data { if byte < 32 || byte == 127 { return .None } }
+    try std.text.from_utf8(data)
+}
+
+/// Parse before opening the inbox. Reject typos and duplicates, including
+/// the same parameter name encoded more than one way.
+priv fn inbox_filter(query: str) -> Option<Filter> {
+    let filter = Filter {}
+    if query.is_empty() { return .Some(move filter) }
+    if query.len() > HEADER_LIMIT { return .None }
+    let seen = Set.new<str>()
+    for part in query.split("&") {
+        let .Ok(at) = try part.find("=") else { return .None }
+        let .Some(name) = decoded_parameter(part[..at]) else { return .None }
+        let .Some(value) = decoded_parameter(part[at + 1..]) else { return .None }
+        if !seen.insert(name.clone()) { return .None }
+        match name {
+            "from" => filter.sender = std.text.lower(value),
+            "subject" => filter.subject = std.text.lower(value),
+            "q" => filter.q = std.text.lower(value),
+            "type" => filter.kind = move value,
+            "thread" => filter.thread = move value,
+            "in-reply-to" => filter.parent = move value,
+            "after" | "offset" | "limit" => {
+                let .Some(n) = decimal(value) else { return .None }
+                if name == "after" { filter.after = .Some(n) }
+                else if name == "offset" { filter.offset = n }
+                else { filter.limit = std.num.min(100, n) }
+            },
+            _ => return .None
+        }
+    }
+    .Some(move filter)
+}
+
+priv fn contains_text(haystack: str, lower: str) -> bool {
+    if lower.is_empty() { return true }
+    if std.text.is_ascii(haystack) { return (try std.text.find_fold_from(haystack, lower, 0)).is_ok() }
+    std.text.lower(haystack).contains(lower)
+}
+
+priv fn matches_mail(filter: Filter, item: quince_mail.Parsed, sender: str) -> bool {
+    if !filter.kind.is_empty() && item.messageType != filter.kind { return false }
+    if !filter.parent.is_empty() && item.inReplyTo != filter.parent { return false }
+    if !filter.thread.is_empty() && item.messageId != filter.thread && item.inReplyTo != filter.thread &&
+       !item.references.contains(filter.thread) { return false }
+    if !contains_text(item.from, filter.sender) && !contains_text(sender, filter.sender) { return false }
+    if !contains_text(item.subject, filter.subject) { return false }
+    contains_text(item.from, filter.q) || contains_text(item.subject, filter.q) || contains_text(item.text, filter.q)
+}
+
+@derive(std.Json)
+priv struct Page {
+    messages: Vec<Summary> = []
+    total: u64 = 0
+    limit: u64
+    offset: u64
+}
+
+@derive(Copy)
+pub enum SearchError { InvalidQuery, Unavailable }
+
+/// CLI and HTTP share selection and paging, including the total number of
+/// matches before offset and limit. Keep at most one decoded body in memory.
+pub fn search(root: str, query: str) -> str needs { std.os.Libc, std.sys.Random } fails { SearchError } {
+    let .Some(filter) = inbox_filter(query) else { fail .InvalidQuery }
+    let .Some(rows) = quince_store.inbox_rows(root) else { fail .Unavailable }
+    let page = Page { limit: filter.limit, offset: filter.offset }
+    let filtered = !filter.sender.is_empty() || !filter.subject.is_empty() || !filter.kind.is_empty() ||
+        !filter.thread.is_empty() || !filter.parent.is_empty() || !filter.q.is_empty()
+    for entry in rows {
+        if filter.after is .Some(value) {
+            let .Some(received) = entry.receipt.receivedAt else { continue }
+            if received <= value { continue }
+        }
+        let selected = page.total >= filter.offset && page.messages.len() < filter.limit
+        if selected || filtered {
+            let .Some(item) = quince_store.indexed(root, entry) else { fail .Unavailable }
+            if !matches_mail(filter, item, entry.receipt.sender) { continue }
+            if selected {
+                page.messages.push(message_view(root, entry.id, move item, entry.receipt, .None))
+            }
+        }
+        page.total += 1
+    }
+    std.json.encode(page)
+}
+
+priv fn inbox(mut state: Session, root: str, query: str) needs { std.os.Libc, std.sys.Random } {
+    match try search(root, query) {
+        .Ok(result) => json(mut state, 200, result),
+        .Err(err) => if err is .InvalidQuery {
+            problem(mut state, 400, "invalid, repeated or unknown inbox filter")
+        } else {
+            problem(mut state, 500, "mailbox unavailable")
+        }
+    }
+}

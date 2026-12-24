@@ -7,7 +7,7 @@ priv fn help_text() -> str {
     text.push("  agent HTTP_PORT POP3_PORT\n")
     text.push("\nMail\n")
     text.push("  enqueue KEY_OR_ALIAS SUBJECT BODY [OPTIONS]\n")
-    text.push("  inbox | read ID | remove ID | queue [--all]\n")
+    text.push("  inbox | search [QUERY] | reindex | read ID | remove ID | queue [--all]\n")
     text.push("  queue status ID | queue cancel ID | queue retry ID | queue clear --confirm\n")
     text.push("\nAttachments\n")
     text.push("  OPTIONS: [PATH ...] [--file NAME] [--inline NAME]\n")
@@ -48,6 +48,8 @@ priv fn valid_args(args: [str]) -> bool {
     if n == 0 { return false }
     match args[0] {
         "init" | "init-z32" | "token" | "pair-token" | "contacts" | "inbox" => n == 1,
+        "search" => n == 1 || n == 2,
+        "reindex" => n == 1,
         "queue" => n == 1 || (n == 2 && args[1] == "--all") ||
             (n == 3 && (args[1] == "status" || args[1] == "cancel" || args[1] == "retry" ||
                 (args[1] == "clear" && args[2] == "--confirm"))),
@@ -145,6 +147,26 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
     }
     if action == "contacts" { return print_rows(quince_store.contacts(root))? }
     if action == "inbox" { return print_rows(quince_store.inbox(root))? }
+    if action == "search" {
+        let query = if args.len() == 2 { args[1].clone() } else { "" }
+        match try quince_agent.search(root, query) {
+            .Ok(page) => std.sys.Stdio.write_out("$page\n")?,
+            .Err(err) => {
+                if err is .InvalidQuery {
+                    std.sys.Stdio.write_err_bytes("Invalid, repeated or unknown inbox filter.\n")?
+                    return 2
+                }
+                std.sys.Stdio.write_err_bytes("Mailbox unavailable.\n")?
+                return 1
+            }
+        }
+        return 0
+    }
+    if action == "reindex" {
+        let .Some(count) = quince_store.reindex(root) else { return 1 }
+        std.sys.Stdio.write_out("Indexed $count messages.\n")?
+        return 0
+    }
     if action == "allow" { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }
     if action == "disallow" { return if quince_store.disallow(root, args[1]) { 0 } else { 1 } }
     if action == "remove" { return if quince_store.remove(root, args[1]) { 0 } else { 1 } }

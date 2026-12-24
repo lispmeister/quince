@@ -1,0 +1,321 @@
+namespace quince_mail
+
+@derive(std.Json)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+@derive(std.Json)
+pub struct AttachmentInfo {
+    pub name: str
+    pub contentType: str
+}
+
+/// A disposable view. Never serialize this back into a signed message.
+@derive(std.Json)
+pub struct Parsed {
+    pub from: str = ""
+    pub to: str = ""
+    pub subject: str = ""
+    pub messageId: str = ""
+    pub messageType: str = ""
+    pub inReplyTo: str = ""
+    pub references: Vec<str> = []
+    pub contentType: str = ""
+    pub headers: Vec<Header> = []
+    pub text: str = ""
+    pub attachments: Vec<AttachmentInfo> = []
+    pub files: Vec<str> = []
+}
+
+priv fn quoted_bytes(value: str, word: bool) -> Option<Vec<u8>> {
+    let result = std.bytes.Bytes.with_capacity(value.len())
+    let at: u64 = 0
+    while at < value.len() {
+        let c = value.byte(at)
+        at += 1
+        if c != '=' {
+            result.push_byte(if word && c == '_' { ' ' } else { c })
+            continue
+        }
+        if at + 2 > value.len() { return .None }
+        if !word && value.byte(at) == 13 && value.byte(at + 1) == 10 {
+            at += 2
+            continue
+        }
+        let .Some(a) = std.enc.hex_nibble(value.byte(at)) else { return .None }
+        let .Some(b) = std.enc.hex_nibble(value.byte(at + 1)) else { return .None }
+        result.push_byte((a << 4) | b)
+        at += 2
+    }
+    .Some(std.bytes.Bytes.into_vec(move result))
+}
+
+priv fn decoded_bytes(data: [u8], charset: str) -> Option<str> {
+    match std.text.ascii_lower_str(charset) {
+        "windows-1252" | "cp1252" => .Some(std.text.from_windows_1252(data)),
+        "iso-8859-1" | "latin1" => {
+            let text = ""
+            for c in data { std.text.push_char(mut text, std.text.Char(c.to_u32())) }
+            .Some(move text)
+        },
+        _ => try std.text.from_utf8_slice(data)
+    }
+}
+
+priv fn encoded_word(value: str) -> Option<str> {
+    let parts = value.split("?")
+    if parts.len() != 3 || parts[0].is_empty() { return .None }
+    let bytes: Option<Vec<u8>> = match std.text.ascii_lower_str(parts[1]) {
+        "b" => try std.enc.base64_decode_vec(parts[2], .Standard),
+        "q" => quoted_bytes(parts[2], true),
+        _ => .None
+    }
+    let .Some(data) = bytes else { return .None }
+    let .Some(text) = decoded_bytes(data, parts[0]) else { return .None }
+    if !header_value(text) { return .None }
+    .Some(move text)
+}
+
+// Decode RFC 2047 B/Q words in the display subject. Suppress whitespace
+// between adjacent encoded words only. Preserve malformed words literally.
+priv fn display_header(value: str) -> str {
+    let result = ""
+    let pos: u64 = 0
+    let adjacent = false
+    while pos < value.len() {
+        let .Ok(start) = try value.find_from("=?", pos) else { break }
+        // A Q-encoded word may start with '=XX', directly after the
+        // encoding separator. Only look for the terminator in the payload.
+        let limit = std.num.min(start + 998, value.len())
+        let charset = std.bytes.find_byte(value, start + 2, limit, '?')
+        if charset + 3 <= limit && value.byte(charset + 2) == '?' {
+            let end = std.bytes.find(value, charset + 3, limit, "?=")
+            if end < limit {
+                if encoded_word(value[start + 2..end]) is .Some(text) {
+                    let between = value[pos..start]
+                    if !adjacent || !between.trim().is_empty() { result.push(between) }
+                    result.push(text)
+                    pos = end + 2
+                    adjacent = true
+                    continue
+                }
+            }
+        }
+        result.push(value[pos..start + 2])
+        adjacent = false
+        pos = start + 2
+    }
+    result.push(value[pos..])
+    move result
+}
+
+priv fn fields_of(raw: str) -> Vec<Header> {
+    let result: Vec<Header> = []
+    let unfolded = raw.replace("\r\n ", " ").replace("\r\n\t", "\t")
+    for line in unfolded.split("\r\n") {
+        let .Ok(colon) = try line.find(":") else { continue }
+        result.push(Header { name: line[..colon].clone(), value: line[colon + 1..].trim() })
+    }
+    move result
+}
+
+priv fn field(fields: [Header], name: str) -> str {
+    for h in fields {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return h.value.clone() }
+    }
+    ""
+}
+
+priv fn media_kind(value: str) -> str {
+    let end = value.find(";") ?? value.len()
+    std.text.ascii_lower_str(value[..end].trim())
+}
+
+priv fn attribute(header: str, name: str) -> str {
+    let .Ok(first) = try header.find(";") else { return "" }
+    let at = first + 1
+    while at < header.len() {
+        let .Ok(eq) = try header.find_from("=", at) else { break }
+        let key = header[at..eq].trim()
+        let start = eq + 1
+        while start < header.len() && (header.byte(start) == ' ' || header.byte(start) == 9) { start += 1 }
+        let quoted = start < header.len() && header.byte(start) == '"'
+        if quoted { start += 1 }
+        let end = header.find_from(if quoted { "\"" } else { ";" }, start) ?? header.len()
+        if std.text.eq_ignore_ascii_case(key, name) { return header[start..end].trim() }
+        if !quoted { at = end + 1; continue }
+        let .Ok(next) = try header.find_from(";", end) else { break }
+        at = next + 1
+    }
+    ""
+}
+
+priv fn file_label(disposition: str, kind: str) -> str {
+    let encoded = attribute(disposition, "filename*")
+    if encoded.is_empty() { encoded = attribute(kind, "name*") }
+    if !encoded.is_empty() {
+        if (try encoded.find("''")) is .Ok(at) {
+            if (try std.enc.percent_decode_bytes(encoded[at + 2..])) is .Ok(bytes) {
+                if decoded_bytes(bytes, encoded[..at]) is .Some(name) { return move name }
+            }
+        }
+        return move encoded
+    }
+    let name = attribute(disposition, "filename")
+    if !name.is_empty() { return display_header(name) }
+    display_header(attribute(kind, "name"))
+}
+
+priv fn text_body(body: str, encoding: str, charset: str) -> Option<str> {
+    let decoded: Option<Vec<u8>> = match std.text.ascii_lower_str(encoding) {
+        "" | "7bit" | "8bit" | "binary" => return decoded_bytes(body, charset),
+        "quoted-printable" => quoted_bytes(body, false),
+        "base64" => {
+            let compact = body.replace("\r\n", "").replace(" ", "").replace("\t", "")
+            try std.enc.base64_decode_vec(compact, .Standard)
+        },
+        _ => .None
+    }
+    let .Some(data) = decoded else { return .None }
+    decoded_bytes(data, charset)
+}
+
+priv fn message_refs(value: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    let pos: u64 = 0
+    while pos < value.len() {
+        let .Ok(start) = try value.find_from("<", pos) else { break }
+        let .Ok(end) = try value.find_from(">", start) else { break }
+        let id = value[start..end + 1]
+        if reference_id(id) { ids.push(id.clone()) }
+        pos = end + 1
+    }
+    move ids
+}
+
+@derive(Copy)
+priv struct Span {
+    start: u64
+    end: u64
+}
+
+priv fn nested_part(mut parsed: Parsed, mime: str, part: Span, depth: u64, mut budget: u64) {
+    if mime[part.start..part.end].starts_with("\r\n") {
+        let span = Span { start: part.start + 2, end: part.end }
+        scan_part(mut parsed, [], mime, span, depth, mut budget)
+        return
+    }
+    let split = std.bytes.find(mime, part.start, part.end, "\r\n\r\n")
+    if split == part.end || split - part.start > MAX_HEADERS { return }
+    let headers = fields_of(mime[part.start..split].clone())
+    let span = Span { start: split + 4, end: part.end }
+    scan_part(mut parsed, headers, mime, span, depth, mut budget)
+}
+
+@derive(Copy)
+priv struct Boundary {
+    before: u64
+    after: u64
+    closing: bool
+}
+
+// A delimiter must occupy its own line. A prefix inside user text or
+// a nested boundary is not the end of the current part.
+priv fn next_boundary(mime: str, span: Span, line: str, first: bool) -> Option<Boundary> {
+    let separator = "\r\n$line"
+    let pos = span.start
+    let initial = first && mime[pos..span.end].starts_with(line)
+    while pos < span.end {
+        let start = if initial { pos } else { std.bytes.find(mime, pos, span.end, separator) }
+        if start == span.end { break }
+        pos = if initial { start + line.len() } else { start + separator.len() }
+        initial = false
+        let closing = mime[pos..span.end].starts_with("--")
+        if closing { pos += 2 }
+        while pos < span.end && (mime.byte(pos) == ' ' || mime.byte(pos) == 9) { pos += 1 }
+        if pos == span.end && closing { return .Some(Boundary { before: start, after: pos, closing }) }
+        if mime[pos..span.end].starts_with("\r\n") {
+            return .Some(Boundary { before: start, after: pos + 2, closing })
+        }
+    }
+    .None
+}
+
+priv fn multipart_text(mut parsed: Parsed, mime: str, span: Span, boundary: str, depth: u64, mut budget: u64) {
+    if boundary.is_empty() || boundary.len() > 200 { return }
+    let line = "--$boundary"
+    let .Some(open) = next_boundary(mime, span, line, true) else { return }
+    while budget > 0 && !open.closing {
+        let rest = Span { start: open.after, end: span.end }
+        let .Some(next) = next_boundary(mime, rest, line, false) else { return }
+        budget -= 1
+        nested_part(mut parsed, mime, Span { start: open.after, end: next.before }, depth + 1, mut budget)
+        open = next
+    }
+}
+
+priv fn scan_part(mut parsed: Parsed, fields: [Header], mime: str, span: Span, depth: u64, mut budget: u64) {
+    if depth > 12 { return }
+    // Ambiguous part headers cannot safely identify searchable content.
+    let seen = Set.new<str>()
+    for h in fields {
+        let key = std.text.ascii_lower_str(h.name)
+        if key == "content-type" || key == "content-transfer-encoding" || key == "content-disposition" {
+            if !seen.insert(move key) { return }
+        }
+    }
+    let content = field(fields, "content-type")
+    if content.is_empty() { content = "text/plain" }
+    let disposition = field(fields, "content-disposition")
+    let name = file_label(disposition, content)
+    let kind = media_kind(content)
+    if media_kind(disposition) == "attachment" || !name.is_empty() {
+        parsed.attachments.push(AttachmentInfo { name: move name, contentType: move content })
+        return
+    }
+    if kind.starts_with("multipart/") {
+        multipart_text(mut parsed, mime, span, attribute(content, "boundary"), depth, mut budget)
+        return
+    }
+    if !kind.starts_with("text/") && kind != "application/json" && kind != "application/xml" &&
+       !kind.ends_with("+json") && !kind.ends_with("+xml") { return }
+    if parsed.contentType.is_empty() { parsed.contentType = content.clone() }
+    let .Some(text) = text_body(mime[span.start..span.end], field(fields, "content-transfer-encoding"), attribute(content, "charset")) else { return }
+    if !parsed.text.is_empty() { parsed.text.push("\r\n") }
+    parsed.text.push(text)
+}
+
+pub fn parse_message(mime: str) -> Parsed {
+    let result = Parsed {}
+    let .Ok(end) = try mime.find("\r\n\r\n") else { return move result }
+    if end > MAX_HEADERS { return move result }
+    let fields = fields_of(mime[..end].clone())
+    result.from = field(fields, "from")
+    result.to = field(fields, "to")
+    result.subject = display_header(field(fields, "subject"))
+    result.messageId = field(fields, "message-id")
+    result.messageType = field(fields, "x-quince-message-type")
+    result.inReplyTo = field(fields, "in-reply-to")
+    result.references = message_refs(field(fields, "references"))
+    let body = mime[end + 4..]
+    let budget: u64 = 256
+    if body.starts_with(FILE_PREFIX) {
+        // QFILE's first part holds the user's original MIME. Do not index
+        // the generated URI list, the transfer manifest or its hash table.
+        if offers(mime) is .Some(files) {
+            for file in files { result.files.push(file.id.clone()) }
+            let .Ok(line) = try body.find("\r\n") else { return move result }
+            let delimiter = body[..line]
+            let .Ok(stop) = try body.find("\r\n$delimiter") else { return move result }
+            let first = Span { start: end + 4 + line + 2, end: end + 4 + stop }
+            if first.start <= first.end { nested_part(mut result, mime, first, 0, mut budget) }
+        }
+    } else {
+        scan_part(mut result, fields, mime, Span { start: end + 4, end: mime.len() }, 0, mut budget)
+    }
+    if result.contentType.is_empty() { result.contentType = field(fields, "content-type") }
+    result.headers = move fields
+    move result
+}

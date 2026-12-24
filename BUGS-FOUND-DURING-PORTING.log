@@ -602,3 +602,26 @@ Linux and macOS jobs 159534093261 and 159534092851 treated the new
 documented --help as an invalid command. Check exit zero, usage text
 and no account creation. Keep exit 2 checks for malformed invocations.
 All five application checks passed locally.
+
+2026-12-24 | qui-tgwk | src/http/handlers.ts:66–112, src/inbox.ts:124 | reproduced in JavaScript reference
+With a fixture whose References contains <ancestor@example>, thread=ancest
+returned the record by substring. With base64 text aGVsbG8= and attachment
+QUJD, q=hello missed the body while q=QUJD selected the attachment bytes.
+The handler searched the raw MIME returned by getMessageContent. Also,
+after=150oops and an unknown filter both returned 200 with a record at
+200 ms. The reference code stays unchanged. Native selection uses whole
+IDs, decoded body text and strict decoded query names and numbers.
+
+2026-12-24 | qui-tgwk | agent/routes.blood, agent/search.blood, mail/metadata.blood | fixed in native build
+Resolved the two qui-ocnr findings about discarded send fields and ignored
+inbox filters. interop/agent/search.mjs delivers a typed HTML review request
+and JSON reply, checks all seven negative filters, exercises ancestor
+selection and validates both rebuilt and historical records. Unknown fields
+and malformed query values now return a 4xx response.
+
+2026-12-24 | qui-tgwk | M12 mail/parsed.blood | reproduced and fixed
+With a Q-encoded Subject beginning in =C3=A9, the display parser read the
+encoding separator as the word terminator. A line containing --partial
+inside a multipart body with boundary part truncated the searchable text.
+Search for the word terminator only inside its payload and require a whole
+boundary line. mail/parsed_tests.blood exercises both cases.

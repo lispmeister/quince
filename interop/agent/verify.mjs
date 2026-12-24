@@ -1,3 +1,4 @@
+import { reviewThread } from './search.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -240,6 +241,11 @@ test('POP3 preserves legacy signed bytes in storage and counts its required fina
   await retrieve(pop, raw + '\r\n')
   await pop.command('QUIT')
   const stored = await service.request('inbox/legacy/raw')
+  const legacy = await service.request('inbox/legacy')
+  assert.equal(legacy.signatureValid, null)
+  assert.equal(legacy.receivedAt, null)
+  assert.equal(legacy.senderPubkey, key)
+  assert.equal(legacy.text, '.hello')
   assert.equal(stored, raw)
   assert(verifyMessage(stored, key).valid)
   assert.equal(await readFile(path, 'utf8'), key + raw)
@@ -397,6 +403,8 @@ test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachment
     'From: forged@example.org', 'To: wrong@example.org', 'Cc: no@example.org', 'Bcc: hidden@example.org',
     'Reply-To: impersonator@example.org', 'Sender: forged@example.org', 'X-Quince-Signature: wrong',
     'Message-ID: <forged@quincemail.com>', 'Subject: Re:', ' Café', 'MIME-Version: 1.0',
+    'X-Quince-Message-Type: review-response', 'In-Reply-To: <parent@quincemail.com>',
+    'References: <topic@quincemail.com>', ' <parent@quincemail.com>',
     'Content-Type: multipart/mixed;', ' boundary="q"'
   ].join('\r\n')
   const body = [
@@ -427,12 +435,21 @@ test('configured SMTP AUTH, MIME submission, signed delivery and HTTP attachment
   assert.deepEqual(await receiver.exit, [0, null])
   assert.equal(run(bob, 'inbox'), id)
   const stored = await readFile(join(bob, 'inbox', id + '.msg'))
-  assert.match(stored.subarray(0, 34).toString(), /^Q1[0-9a-f]{32}$/)
-  assert.equal(stored.subarray(34, 98).toString(), aliceKey)
-  assert.deepEqual(stored.subarray(98), Buffer.from(mime))
+  assert.match(stored.subarray(0, 34).toString(), /^Q2[0-9a-f]{32}$/)
+  assert(stored.readBigUInt64LE(34) > 0n)
+  assert.equal(stored[42], 1)
+  assert.equal(stored.subarray(43, 107).toString(), aliceKey)
+  assert.deepEqual(stored.subarray(107), Buffer.from(mime))
   const mailbox = await serve(t, bob, run(bob, 'token'))
   assert.equal((await mailbox.request('inbox')).messages[0].subject, 'Re: Café')
-  assert.equal((await mailbox.request('inbox/' + id)).subject, 'Re: Café')
+  const detail = await mailbox.request('inbox/' + id)
+  assert.equal(detail.subject, 'Re: Café')
+  assert.equal(detail.messageType, 'review-response')
+  assert.equal(detail.inReplyTo, '<parent@quincemail.com>')
+  assert.deepEqual(detail.references, ['<topic@quincemail.com>', '<parent@quincemail.com>'])
+  assert.equal(detail.contentType, 'text/plain; charset=utf-8')
+  assert.equal(detail.text, 'αβ\r\n.\r\n..dots')
+  assert.equal(detail.attachments[0].name, 'binary.bin')
   assert.equal(await mailbox.request('inbox/' + id + '/raw'), mime)
   assert(mime.includes('Subject: Re:\r\n Café\r\n'))
   await mailbox.stop()
@@ -620,3 +637,6 @@ test('SMTP stage is immutable, recipient-bound and usable only once', { timeout:
   await submit(bob, expired, link, 550)
   await login.command('QUIT', 221)
 })
+
+test('typed PR review thread, filters, attachments and index recovery', { timeout: 30000 },
+  t => reviewThread(t, { run, serve, start, host }))

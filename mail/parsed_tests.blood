@@ -1,0 +1,76 @@
+namespace quince_mail
+
+test "M12: decode subject words, base64 and quoted printable without indexing attachment bytes" {
+    let subject = "Subject: =?utf-8?Q?Caf=C3=A9_?=\r\n =?UTF-8?B?4piV?=\r\n"
+    let mime = move subject
+    mime.push("Content-Type: multipart/mixed; boundary=\"body\"\r\n")
+    mime.push("In-Reply-To: <reply@quincemail.com>\r\nReferences: <first@example.com>\r\n\t<reply@quincemail.com>\r\n\r\n")
+    mime.push("preamble\r\n--body\r\nContent-Type: text/plain; charset=UTF-8\r\n")
+    mime.push("Content-Transfer-Encoding: quoted-printable\r\n\r\nauth=20chan=\r\nges=21\r\n")
+    mime.push("--body\r\nContent-Type: text/plain\r\nContent-Disposition: attachment;\r\n filename=\"artifact.txt\"\r\n\r\n")
+    mime.push("do not index\r\n--body\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    mime.push("bmV4\r\ndA==\r\n--body--\r\nepilogue")
+    let entry = parse_message(mime)
+    assert entry.subject == "Café ☕"
+    assert entry.references.len() == 2 && entry.references[0] == "<first@example.com>"
+    assert entry.inReplyTo == "<reply@quincemail.com>"
+    assert entry.text == "auth changes!\r\nnext"
+    assert entry.attachments.len() == 1 && entry.attachments[0].name == "artifact.txt"
+    assert display_header("=?UTF-8?B?%?=") == "=?UTF-8?B?%?="
+    assert display_header("=?ISO-8859-1?Q?caf=E9?=") == "café"
+    assert quoted_bytes("cut=0", false).is_none()
+    assert quoted_bytes("bad=ZZ", false).is_none()
+}
+
+test "M12: explicit HTTP metadata with nested MIME attachment and signed QFILE offer" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let tags = Metadata {
+        content_type: "text/html; charset=utf-8", message_type: "review-request",
+        parent: "<pr+42@quincemail.com>", references: ["<topic@example.com>"]
+    }
+    let attachment = Attachment { name: "résumé.pdf", data: [1, 2, 3] }
+    let draft = compose_typed("alice", seed, bob, "test", "PR", "<p>text</p>", [move attachment], tags).get()?
+    let file = Offer {
+        id: "0123456789abcdef0123456789abcdef", message: "test",
+        sender: std.enc.hex_str(alice), recipient: std.enc.hex_str(bob),
+        name: "out.bin", size: 0, chunk: FILE_CHUNK, hashes: "",
+        digest: "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+    }
+    let signed = attach_offers(draft, seed, [file.clone()]).get()?
+    let parsed = parse_message(signed)
+    assert signed_by(signed, alice) && !signed_by(signed, bob)
+    assert parsed.messageId == "<test@quincemail.com>"
+    assert parsed.messageType == tags.message_type && parsed.inReplyTo == tags.parent
+    assert parsed.references.len() == 2 && parsed.references[1] == tags.parent
+    assert parsed.contentType == tags.content_type && parsed.text == "<p>text</p>"
+    assert parsed.files.len() == 1 && parsed.files[0] == file.id
+    assert parsed.attachments.len() == 1 && parsed.attachments[0].name == "résumé.pdf"
+}
+
+test "M12: typed parent and media values reject injected or ambiguous headers" {
+    for value in ["", "text", "text/", "multipart/mixed", "text/html\r\nTo: intruder", "text/plain; charset=unknown"] {
+        assert !typed_content(value)
+    }
+    assert typed_content("application/json") && typed_content("text/markdown; charset=\"UTF-8\"")
+    assert !token("review\r\nFrom") && !token("two tags")
+    assert reference_id("<reply@example.org>")
+    assert !reference_id("a") && !reference_id("<@x>") && !reference_id("<a@b> <c@d>")
+    assert !reference_id("<response@example.org>\r\nSubject: injection")
+    let invalid = "X-Quince-Message-Type: review\r\n response\r\n\r\ntext\r\n"
+    assert submit("bob", [1; 32], [2; 32], "reply", invalid).is_none()
+    let smtp = "X-Quince-Message-Type: review-response\r\nIn-Reply-To: <request@quincemail.com>\r\n"
+    smtp.push("References: <topic@quincemail.com> <request@quincemail.com>\r\nContent-Type: text/plain\r\n\r\ndone\r\n")
+    let signed = submit("bob", [1; 32], [2; 32], "reply", smtp).get()?
+    let view = parse_message(signed)
+    assert view.messageType == "review-response" && view.references.len() == 2
+    assert view.inReplyTo == "<request@quincemail.com>" && view.text == "done\r\n"
+}
+
+test "M12: leading encoded character and boundary-like text remain searchable" {
+    assert display_header("=?UTF-8?Q?=C3=A9tude?=") == "étude"
+    let raw = "Content-Type: multipart/mixed; boundary=part\r\n\r\n--part\r\nContent-Type: text/plain\r\n\r\n"
+    raw.push("before\r\n--partial\r\nafter\r\n--part--\r\n")
+    assert parse_message(raw).text == "before\r\n--partial\r\nafter"
+}
