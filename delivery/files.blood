@@ -244,6 +244,11 @@ pub fn pull_file(mut socket: hyperdht.DirectClient, root: str, id: str, deadline
     }
     if item.state != "complete" {
         if !quince_store.allowed(root, peer) { return file_failure(mut socket, root, id, peer, deadline_ns, true) }
+        // Authenticate the final byte generation before asking for the
+        // sender's approval. Publication rechecks that exact generation.
+        if !quince_store.verify_file(root, id, peer) {
+            return file_failure(mut socket, root, id, peer, deadline_ns, false)
+        }
         let reply = file_request(mut socket, id, FILE_PREPARE, 0, deadline_ns)?
         if reply is .Denied { return file_failure(mut socket, root, id, peer, deadline_ns, true) }
         if !(reply is .Accepted(_)) { return file_close(mut socket, [], false, deadline_ns) }
