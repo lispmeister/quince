@@ -42,7 +42,7 @@ for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
 done
 cp release/USAGE.md "$tree/README.md"
 mkdir "$tree/docs"
-cp docs/native-files.md "$tree/docs/"
+cp docs/native-files.md docs/native-peers.md "$tree/docs/"
 
 while read -r _ path; do
   mkdir -p "$tree/licenses/$path"

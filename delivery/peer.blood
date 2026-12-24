@@ -1,0 +1,92 @@
+namespace quince_delivery
+
+// One authenticated request and response on a separate encrypted session.
+// Never accept presence or introductions through MIME headers or discovery.
+priv const PEER_HEADER: str = "QPEER/1 "
+
+@derive(std.Json)
+priv struct Update {
+    status: str
+    capabilities: quince_store.Capabilities
+    request: Option<quince_store.Introduction> = .None
+    receipt: str = ""
+}
+
+priv fn encode_update(root: str, move request: Option<quince_store.Introduction>, receipt: str)
+    -> std.bytes.Bytes needs { std.os.Libc }
+{
+    let out = std.bytes.Bytes.new()
+    out.push_str(PEER_HEADER)
+    out.push_str(std.json.encode(Update {
+        status: quince_store.local_status(root), capabilities: quince_store.capabilities(),
+        request: move request, receipt: receipt.clone()
+    }))
+    move out
+}
+
+priv fn decode_update(data: [u8]) -> Option<Update> {
+    if data.len() > 4096 || !std.bytes.starts_with(data, PEER_HEADER) { return .None }
+    let body = data[PEER_HEADER.len()..]
+    let .Ok(update) = try std.json.decode_bytes<Update>(body) else { return .None }
+    if !quince_store.valid_status(update.status) || !std.bytes.eq(body, std.json.encode(update)) {
+        return .None
+    }
+    .Some(move update)
+}
+
+priv fn peer_request(mut client: hyperdht.DirectClient, root: str, first: [u8], deadline: u64) -> bool
+    needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let key = std.enc.hex_str(client.remote_key)
+    if !quince_store.allowed(root, key) { return false }
+    let .Some(update) = decode_update(first) else { return false }
+    if !update.receipt.is_empty() { return false }
+    let id = ""
+    if update.request is .Some(request) {
+        if !quince_store.receive_introduction(root, key, request) { return false }
+        id = request.id.clone()
+    }
+    if !quince_store.note_contact(root, key, update.status, .Some(move update.capabilities)) { return false }
+    let out = encode_update(root, .None, id)
+    if !quince_store.allowed(root, key) { return false }
+    finish(mut client, mut out, true, deadline)?
+}
+
+pub fn update_peer(mut client: hyperdht.DirectClient, root: str, request: Option<quince_store.Introduction>,
+    deadline: u64) -> bool needs { std.os.Libc, std.sys.Random, std.sys.Net, std.sys.Clock }
+    fails { hyperdht.DirectError, std.sys.IoError }
+{
+    let key = std.enc.hex_str(client.remote_key)
+    let id = ""
+    if request is .Some(invite) {
+        if invite.target != key { return false }
+        id = invite.id.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let hello = exchange(mut client, mut out, deadline)?
+    if hello.len() != 1 || hello[0].len() > 512 || !std.bytes.starts_with(hello[0], "220 ") { return false }
+    let .Ok(line) = try std.bytes.to_str_ascii(hello[0]) else { return false }
+    if !line.trim().split(" ").contains("QPEER/1") || !quince_store.allowed(root, key) { return false }
+    if request is .Some(invite) {
+        if !quince_store.allowed(root, invite.peer) { return false }
+    }
+    out = encode_update(root, request.clone(), "")
+    let reply = exchange(mut client, mut out, deadline)?
+    if reply.len() != 1 { return false }
+    let .Some(update) = decode_update(reply[0]) else { return false }
+    if update.request.is_some() || update.receipt != id ||
+        !quince_store.note_contact(root, key, update.status, .Some(move update.capabilities)) { return false }
+    if !id.is_empty() && !quince_store.delivered_introduction(root, id) { return false }
+    let _ = finish(mut client, mut out, true, deadline) ?? false
+    true
+}
+
+test "authenticated presence rejects unsolicited framing and unknown statuses" {
+    let update = Update { status: "busy", capabilities: quince_store.capabilities() }
+    let body = "$PEER_HEADER${std.json.encode(update)}"
+    assert decode_update(body).get()?.status == "busy"
+    assert decode_update(body.replace("busy", "forged")).is_none()
+    assert decode_update("$body ").is_none()
+    assert decode_update(b"QPEER/2 {}").is_none()
+}

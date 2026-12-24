@@ -172,6 +172,8 @@ priv fn route(
         let username = quince_store.username(root)
         let .Some(address) = quince_mail.address_as(username, key) else { problem(mut state, 500, "invalid identity"); return }
         json(mut state, 200, "{\"publicKey\":\"${std.enc.hex_str(key)}\",\"username\":\"$username\",\"address\":\"$address\"}")
+    } else if req.path == "/api/presence" && (req.method == "GET" || req.method == "POST") {
+        presence_route(mut state, root, req, body)
     } else if req.method == "GET" && req.path == "/api/inbox" {
         inbox(mut state, root, req.query)
     } else if (req.method == "GET" || req.method == "DELETE") && req.path.starts_with("/api/inbox/") {

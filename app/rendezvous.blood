@@ -197,6 +197,7 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             let unsupported = false
             let ok = send_by_key(root, cfg, seed, remote, job.mime, mut unsupported) ?? false
             if ok {
+                let _ = quince_store.note_contact(root, job.to, "", .None)
                 if !quince_store.sent(root, job.id) { return 1 }
                 std.sys.Stdio.write_out("sent ${job.id}\n")?
             } else {

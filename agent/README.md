@@ -14,6 +14,8 @@ connections. Stop the process to release its listeners.
 
 ## HTTP and server-sent events
 
+For peer, presence and introduction endpoints see the [peer API](../docs/native-peers.md#local-http-api).
+
 Every request requires `Authorization: Bearer TOKEN`. Use HTTP/1.1 with
 one request per connection. Send JSON bodies with an explicit Content-Length.
 Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are rejected.

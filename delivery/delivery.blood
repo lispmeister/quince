@@ -171,6 +171,10 @@ pub fn receive(
             if !allowed || messages.len() != 1 { return false }
             return serve_file(mut socket, root, messages[0], deadline_ns)?
         }
+        if first && std.bytes.starts_with(messages[0], PEER_HEADER) {
+            if !allowed || messages.len() != 1 { return false }
+            return peer_request(mut socket, root, messages[0], deadline_ns)?
+        }
         first = false
         for message in messages {
             if !server.feed(message, mut out) {
@@ -183,6 +187,7 @@ pub fn receive(
             check_time(deadline_ns)?
             let stored = authorized && quince_store.incoming(root, sender, mime).is_some()
             check_time(deadline_ns)?
+            if stored { let _ = quince_store.note_contact(root, sender, "", .None) }
             if !server.ack(stored, mut out) { return finish(mut socket, mut out, false, deadline_ns)? }
         }
         if hyperdht.direct_eof(socket) { break }

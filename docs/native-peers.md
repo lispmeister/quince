@@ -70,3 +70,66 @@ Use the bearer credential from `quince ROOT token` on loopback. Send JSON for re
 | `GET /api/introductions` | `{"introductions":[{"request":{...},"state":"pending"}]}` |
 | `POST /api/introductions/ID/accept` | Explicit local approval, empty body |
 | `POST /api/introductions/ID/reject` | Decline, empty body |
+
+## Presence and capabilities
+
+`quince ROOT presence` displays the local setting. Announcements are off
+by default. Use `quince ROOT presence available`, `busy`, `away` or `off`
+to change it. With a configured route, the service sends a change and
+refreshes an enabled status about every 30 seconds. Turning it off sends
+a final update. A peer can still observe sessions where you exchange mail,
+files or introductions. Only allowed peers receive status or capabilities.
+
+Authenticated HTTP clients use `GET /api/presence` or
+`POST /api/presence` with a body such as `{"status":"busy"}`. Inspect
+`presence` in the peer record. `lastContact` and `updated` are local Unix
+timestamps in milliseconds. Zero means no observation. A recent exchange
+sets `reachable` to true. False means reachability is unknown. An observed
+status expires to `unknown` after 90 seconds, even if newer mail arrived.
+The last advertised `capabilities` describe supported message types
+(`*` allows custom types), file protocol versions, chunk size and byte
+limits. The actual send still checks the current connection.
+
+Watch the authenticated `/api/events` stream for `peer.updated`,
+`peer.revoked` and `introduction.updated`. Refresh the lists after
+reconnecting. A pending request never grants access. If an approval was
+interrupted, inspect the peer's current grant before resuming the decision.
+
+## Optional private directory
+
+A directory publishes key suggestions for human review. Keep it separate
+from the seed and mail accounts. It uses encrypted QDIR/1 sessions with
+a pinned server key. To start a disposable local directory that accepts
+Alice and Bob, run the following in a separate terminal and save the first
+command's public key.
+
+```sh
+quince directory-account init
+quince directory-account allow "$ALICE_KEY"
+quince directory-account allow "$BOB_KEY"
+quince directory-account directory-serve 127.0.0.1 49738
+```
+
+Add the following field to each user's configuration, replacing the
+placeholder with the public key you verified. Keep the existing route
+settings. Stop the account service before running `configure`, then
+restart it.
+
+```json
+{"directory":{"host":"127.0.0.1","port":49738,"publicKey":"DIRECTORY_KEY"}}
+```
+
+```sh
+quince alice directory publish alice
+quince bob directory list
+quince bob directory lookup alice
+quince alice directory withdraw alice
+```
+
+The service holds up to 100 names of up to 32 lowercase ASCII letters,
+digits, underscores, hyphens or periods, using the same restrictions on
+punctuation as media filenames. Only the authenticated owner can republish
+or withdraw a name. All clients admitted to that directory can see active
+listings. There is no automatic registration, lookup or grant. Verify the
+key independently and use `peers add KEY` if you approve. A directory
+outage leaves known-key mail and transfers available.

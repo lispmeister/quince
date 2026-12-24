@@ -1,0 +1,109 @@
+namespace quince_store
+
+@derive(std.Json)
+pub struct Capabilities {
+    pub messageTypes: Vec<str>
+    pub fileVersions: Vec<u64>
+    pub maxMailBytes: u64
+    pub maxFileBytes: u64
+    pub chunkBytes: u64
+}
+
+pub fn capabilities() -> Capabilities {
+    Capabilities {
+        messageTypes: ["*"], fileVersions: [1], maxMailBytes: quince_mail.MAX_MAIL_BYTES,
+        maxFileBytes: quince_mail.MAX_FILE_BYTES, chunkBytes: quince_mail.FILE_CHUNK
+    }
+}
+
+@derive(std.Json)
+pub struct Presence {
+    pub status: str = "unknown"
+    pub reachable: bool = false
+    pub lastContact: u64 = 0
+    pub updated: u64 = 0
+    pub capabilities: Option<Capabilities> = .None
+}
+
+pub fn valid_status(status: str) -> bool {
+    status == "available" || status == "busy" || status == "away" || status == "off"
+}
+
+pub fn local_status(root: str) -> str needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return "off" }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(raw) = try load(base, "status", 16) else { return "off" }
+    let .Ok(status) = try raw.to_str() else { return "off" }
+    if valid_status(status) { move status } else { "off" }
+}
+
+pub fn set_status(root: str, status: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    if !valid_status(status) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    (try persist(base, "status", status, true)).is_ok()
+}
+
+priv fn presence_ms() -> u64 needs { std.sys.Clock } {
+    let value = std.time.wall_ns() / 1000000
+    if value > 0 { value.to_u64() } else { 0 }
+}
+
+priv fn current_presence(dir: std.os.DirFd, key: str) -> Presence needs { std.os.Libc } {
+    let .Ok(data) = try load(dir, key, 4096) else { return Presence {} }
+    std.json.decode_bytes<Presence>(data) ?? Presence {}
+}
+
+// A mail or file session proves recent contact but must not refresh stale
+// user status. Discovery, attempted connections and keepalives prove neither.
+priv fn recent(time: u64, now: u64) -> bool {
+    time != 0 && now >= time && now - time < 90000
+}
+
+priv fn expire_presence(move record: Presence, now: u64) -> Presence {
+    record.reachable = recent(record.lastContact, now)
+    if !recent(record.updated, now) { record.status = "unknown" }
+    move record
+}
+
+pub fn presence(root: str, key: str) -> Presence needs { std.os.Libc, std.sys.Clock } {
+    let .Some(peer) = canonical_key(key) else { return Presence {} }
+    let .Ok(base) = try locked(root) else { return Presence {} }
+    defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, peer) { return Presence {} }
+    let .Ok(dir) = try folder(base, "presence") else { return Presence {} }
+    defer std.os.DirFd.close_quiet(move dir)
+    expire_presence(current_presence(dir, peer), presence_ms())
+}
+
+pub fn note_contact(root: str, key: str, status: str, reported: Option<Capabilities>) -> bool
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let .Some(peer) = canonical_key(key) else { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, peer) { return false }
+    let .Ok(dir) = try folder(base, "presence") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let record = current_presence(dir, peer)
+    record.lastContact = presence_ms()
+    if reported is .Some(caps) {
+        if !valid_status(status) || caps.messageTypes.len() > 32 || caps.fileVersions.len() > 16 ||
+            std.json.encode(caps).len() > 2048 { return false }
+        record.updated = record.lastContact
+        record.status = if status == "off" { "unknown" } else { status.clone() }
+        record.capabilities = .Some(caps.clone())
+    }
+    (try persist(dir, peer, std.json.encode(record), true)).is_ok()
+}
+
+test "presence expires by local receipt time independently of mail activity" {
+    let record = Presence { lastContact: 80000, updated: 5000, status: "busy" }
+    let prior = expire_presence(record.clone(), 94999)
+    assert prior.reachable && prior.status == "busy"
+    let stale = expire_presence(record.clone(), 95000)
+    assert stale.reachable && stale.status == "unknown"
+    assert !expire_presence(record.clone(), 170000).reachable
+    assert !expire_presence(move record, 3000).reachable
+    assert !valid_status("offline")
+}

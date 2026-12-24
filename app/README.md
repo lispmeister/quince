@@ -17,7 +17,7 @@ the current account in z-base-32. `init`, contacts, queue destinations and
 signed mail addresses continue to use lowercase hex. Invalid encodings and
 nonzero padding are rejected before updating contacts.
 
-For large attachments, see [send and recover a native file](../docs/native-files.md).
+Use `quince --help` for the full command list. See [peer grants, presence and introductions](../docs/native-peers.md) and [sending and recovering a native file](../docs/native-files.md) for worked examples.
 
 ## Run an account
 
@@ -88,6 +88,7 @@ or configuration change fails while those locks are held.
 | `bind`, `udpPort` | IPv4 `0.0.0.0` and an ephemeral UDP listener. Outgoing lookups bind their own ephemeral sockets. |
 | `bootstrap`, `allowedHosts` | Both empty. No connection to the public network by default. |
 | `publicDht` | `false`. Explicitly enabling this announces the account on the public DHT and exposes its public key and UDP mapping to other nodes. Public mode rejects private and reserved destinations and uses HyperDHT 6.29.0's seed addresses if `bootstrap` is empty. |
+| `directory` | Absent. Optional `publicKey`, IPv4 `host` and `port` for explicit directory commands. Lookup never grants permission. |
 | `relay` | Absent. A trusted fallback can be configured as described below. |
 
 ### Host a private bootstrap node
@@ -179,7 +180,10 @@ SMTP runs directly over an authenticated HyperDHT Noise IK and SecretStream conn
 | `contacts`, `allow KEY`, `disallow KEY` | Read or change permitted public keys. Both parties must allow each other. |
 | `inbox`, `read ID`, `remove ID` | List IDs, write exact MIME, or delete one stored message. |
 | `enqueue KEY SUBJECT BODY [FILE ...]` | Sign mail and persist it for later delivery. |
-| `queue` | List pending IDs, including messages waiting to retry. |
+| `queue [--all]` | List pending IDs. Use `--all` for delivery details in JSON lines. |
+| `queue status ID`, `queue retry ID`, `queue cancel ID` | Inspect, retry with identical signed bytes or cancel an unsent job. |
+| `queue clear --confirm` | Cancel all queued jobs except those in flight. Inspect skipped IDs before trying again. |
+| `fetch ID IP PORT` | Request one bounded file session manually from the sender running `serve`. Repeat until the receipt is confirmed. Use `run` for automatic transfers. |
 | `send KEY IP PORT SUBJECT BODY [FILE ...]` | Persist, then attempt immediate delivery. Exit 75 means the job remains queued for retry. |
 | `flush KEY IP PORT` | Attempt currently due jobs for this recipient once. |
 | `worker KEY IP PORT` | Poll the queue until stopped or the recipient is removed from the whitelist. Use one worker per destination. |

@@ -1,0 +1,56 @@
+namespace quince
+
+priv fn notify_peer(root: str, cfg: Settings, seed: [u8; 32], peer: str, request: Option<quince_store.Introduction>)
+    -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let .Some(remote) = key(peer) else { return false }
+    if !quince_store.allowed(root, peer) { return false }
+    let client = connect_by_key(cfg, seed, remote)?
+    defer hyperdht.direct_close(move client)
+    quince_delivery.update_peer(mut client, root, request, std.sys.Clock.now() + 6000000000)?
+}
+
+// No periodic advertisements until the user selects a presence. Use a
+// separate worker, and contact each key at most once in a refresh round.
+priv fn peer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let last = "off"
+    let refresh: u64 = 0
+    let retry = Map.new<str, u64>()
+    while parent_running() {
+        std.sys.Clock.sleep(std.time.millis(500))
+        let now = std.sys.Clock.now()
+        let status = quince_store.local_status(root)
+        let updated = Set.new<str>()
+        // A rejected or expired invitation must not starve another
+        // introduction for the same recipient or suppress status updates.
+        if quince_store.outgoing_introductions(root) is .Some(pending) {
+            let later = Map.new<str, u64>()
+            for item in pending {
+                if !parent_running() { return 0 }
+                let due = retry.get_cloned(item.id).unwrap_or(0)
+                if now < due {
+                    later.insert(item.id.clone(), due)
+                    continue
+                }
+                if !updated.insert(item.target.clone()) { continue }
+                if !(notify_peer(root, cfg, seed, item.target, .Some(item.clone())) ?? false) {
+                    later.insert(item.id.clone(), std.sys.Clock.now() + 30000000000)
+                }
+            }
+            retry = move later
+        }
+        if status == last && (last == "off" || now < refresh) { continue }
+        let .Some(contacts) = quince_store.contacts(root) else { continue }
+        for peer in contacts {
+            if !parent_running() { return 0 }
+            if updated.contains(peer) { continue }
+            let _ = notify_peer(root, cfg, seed, peer, .None) ?? false
+        }
+        last = move status
+        refresh = std.sys.Clock.now() + 30000000000
+    }
+    0
+}

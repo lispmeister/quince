@@ -1,7 +1,38 @@
 namespace quince
 
+priv fn help_text() -> str {
+    let text = "Usage: quince ROOT COMMAND [ARGS]\n"
+    text.push("\nAccount and local services\n")
+    text.push("  init | init-z32 | token | configure FILE|- | config | run\n")
+    text.push("  agent HTTP_PORT POP3_PORT\n")
+    text.push("\nMail\n")
+    text.push("  enqueue KEY_OR_ALIAS SUBJECT BODY [OPTIONS]\n")
+    text.push("  inbox | read ID | remove ID | queue [--all]\n")
+    text.push("  queue status ID | queue cancel ID | queue retry ID | queue clear --confirm\n")
+    text.push("\nAttachments\n")
+    text.push("  OPTIONS: [PATH ...] [--file NAME] [--inline NAME]\n")
+    text.push("  --file transfers a snapshot of ROOT/media/NAME separately. PATH and --inline use MIME.\n")
+    text.push("  stage KEY_OR_ALIAS NAME [NAME ...]   Print a one-use SMTP X-Quince-Stage ID\n")
+    text.push("  transfers [--all] | transfers cancel ID | transfers resume ID\n")
+    text.push("\nPeers and trust\n")
+    text.push("  contacts | allow KEY | disallow KEY | peers | peers show KEY_OR_ALIAS\n")
+    text.push("  peers add KEY | peers revoke KEY | peers delegate KEY on|off\n")
+    text.push("  peers alias NAME KEY [--replace OLD_KEY] | peers unalias NAME KEY\n")
+    text.push("  introduce TARGET_KEY PEER_KEY [TTL_SECONDS] | introductions [accept|reject ID]\n")
+    text.push("  presence [available|busy|away|off]\n")
+    text.push("  directory list | directory lookup NAME | directory publish NAME | directory withdraw NAME\n")
+    text.push("\nNetwork services and manual routes\n")
+    text.push("  bootstrap IP PORT | directory-serve IP PORT | pair-token\n")
+    text.push("  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n")
+    text.push("  punch-receive KEY IP PORT | relay-receive KEY | fetch ID IP PORT\n")
+    text.push("  send KEY IP PORT SUBJECT BODY [OPTIONS] | flush KEY IP PORT | worker KEY IP PORT\n")
+    text.push("  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT\n")
+    text.push("  relay-serve IP PORT OWNER_PORT\n")
+    move text
+}
+
 priv fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_err_bytes("Usage: quince ROOT COMMAND [ARGS]\n  init | init-z32 | token | pair-token | contacts | allow KEY | disallow KEY\n  configure FILE|- | config | run | bootstrap IP PORT\n  inbox | read ID | remove ID | queue [--all]\n  queue status ID | queue cancel ID | queue retry ID | queue clear --confirm\n  transfers [--all] | transfers cancel ID | transfers resume ID\n  stage KEY NAME [NAME ...] (use X-Quince-Stage header for SMTP)\n  receive IP PORT | serve IP PORT | announced IP PORT SEED_IP SEED_PORT\n  punch-receive KEY IP PORT | relay-receive KEY\n  send KEY IP PORT SUBJECT BODY [OPTIONS] | enqueue KEY SUBJECT BODY [OPTIONS]\n    [PATH ...] [--file NAME] [--inline NAME]  Select NAME inside ROOT/media\n  flush KEY IP PORT | worker KEY IP PORT\n  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT\n  relay-serve IP PORT OWNER_PORT | agent HTTP_PORT POP3_PORT\n")?
+    std.sys.Stdio.write_err_bytes(help_text())?
     2
 }
 
@@ -24,7 +55,8 @@ priv fn valid_args(args: [str]) -> bool {
         "stage" => n >= 3 && n <= 34 && (key(args[1]).is_some() || label(args[1])),
         "transfers" => n == 1 || (n == 2 && args[1] == "--all") ||
             (n == 3 && (args[1] == "cancel" || args[1] == "resume")),
-        "config" | "run" | "--incoming" | "--outgoing" | "--local" | "--transfers" => n == 1,
+        "config" | "run" | "--incoming" | "--outgoing" | "--local" | "--transfers" | "--peers" => n == 1,
+        "presence" => n == 1 || (n == 2 && quince_store.valid_status(args[1])),
         "configure" | "read" | "remove" => n == 2,
         "allow" | "disallow" | "relay-receive" => n == 2 && key(args[1]).is_some(),
         "directory-serve" => n == 3 && endpoint(args[1], args[2], true).is_some(),
@@ -76,6 +108,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         if action == "config" { std.sys.Stdio.write_out("$text\n")?; return 0 }
         if !parent_running() { return 1 }
         if action == "--incoming" { return incoming_service(root, cfg, seed)? }
+        if action == "--peers" { return peer_service(root, cfg, seed) }
         if action == "--transfers" { return transfer_service(root, cfg, seed)? }
         if action == "--outgoing" { return outbox_service(root, cfg, seed)? }
         if action == "--local" { return quince_agent.service_loop(root, cfg.httpPort, cfg.pop3Port, cfg.smtpPort, parent_running)? }
@@ -105,6 +138,11 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         return 0
     }
     if action == "peers" || action == "introduce" || action == "introductions" { return peer_command(root, args)? }
+    if action == "presence" {
+        if args.len() == 2 && !quince_store.set_status(root, args[1]) { return 1 }
+        std.sys.Stdio.write_out("${quince_store.local_status(root)}\n")?
+        return 0
+    }
     if action == "contacts" { return print_rows(quince_store.contacts(root))? }
     if action == "inbox" { return print_rows(quince_store.inbox(root))? }
     if action == "allow" { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }
@@ -155,6 +193,11 @@ pub fn main() -> u8
     fails { std.sys.IoError }
 {
     let args = std.os.args()
+    if (args.len() == 1 || args.len() == 2) &&
+        (args[args.len() - 1] == "--help" || args[args.len() - 1] == "help") {
+        std.sys.Stdio.write_out(help_text())?
+        return 0
+    }
     if args.len() < 2 || !valid_args(args[1..]) { return usage()? }
     let seed: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut seed)

@@ -1,0 +1,48 @@
+namespace quince_agent
+
+priv fn presence_route(mut state: Session, root: str, req: Request, body: str)
+    needs { std.os.Libc, std.sys.Random }
+{
+    if req.method == "POST" {
+        let .Ok(doc) = try std.json.Doc.parse(body) else { problem(mut state, 400, "invalid JSON"); return }
+        let .Some(value) = doc.root().get("status") else { problem(mut state, 400, "status required"); return }
+        let status = value.as_str().unwrap_or("")
+        if doc.root().len() != 1 || !quince_store.valid_status(status) {
+            problem(mut state, 422, "use available, busy, away or off")
+            return
+        }
+        if !quince_store.set_status(root, status) { problem(mut state, 500, "status unavailable"); return }
+    }
+    let status = std.json.encode(quince_store.local_status(root))
+    let caps = std.json.encode(quince_store.capabilities())
+    json(mut state, 200, "{\"status\":$status,\"capabilities\":$caps}")
+}
+
+priv fn refresh_presence(mut events: Events, root: str) needs { std.os.Libc, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < events.presence_due { return }
+    events.presence_due = now + 1000000000
+    let .Some(keys) = quince_store.contacts(root) else { return }
+    let next = Map.new<str, str>()
+    for key in keys {
+        let value = std.json.encode(quince_store.presence(root, key))
+        if events.started && events.peers.get_view(key) != .Some(value) {
+            publish_json(mut events, "peer.updated", "{\"key\":\"$key\",\"presence\":$value}")
+        }
+        next.insert(key.clone(), move value)
+    }
+    for (peer, prior) in events.peers.entries() {
+        if !next.contains(peer) { publish(mut events, "peer.revoked", peer) }
+    }
+    events.peers = move next
+    let .Some(incoming) = quince_store.introductions(root) else { return }
+    let states = Map.new<str, str>()
+    for entry in incoming {
+        let id = entry.request.id
+        if events.started && events.intros.get_view(id) != .Some(entry.state) {
+            publish_json(mut events, "introduction.updated", std.json.encode(entry))
+        }
+        states.insert(id.clone(), entry.state.clone())
+    }
+    events.intros = move states
+}

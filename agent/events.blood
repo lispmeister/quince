@@ -13,6 +13,9 @@ priv struct Events {
     outcomes: Map<str, str>
     versions: quince_store.MailVersions = quince_store.MailVersions {}
     polls: u64 = 0
+    intros: Map<str, str>
+    peers: Map<str, str>
+    presence_due: u64 = 0
     started: bool = false
     origin: u64 = 0
     sequence: u64 = 0
@@ -21,6 +24,7 @@ priv struct Events {
 
 priv fn events_new() -> Events {
     Events {
+        peers: Map.new<str, str>(), intros: Map.new<str, str>(),
         known: Map.new<str, str>(), transfers: Map.new<str, str>(),
         queue: Map.new<str, str>(), outcomes: Map.new<str, str>()
     }
@@ -114,7 +118,8 @@ priv fn refresh_inbox(mut events: Events, root: str) -> bool needs { std.os.Libc
     true
 }
 
-priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc } {
+priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc, std.sys.Clock } {
+    refresh_presence(mut events, root)
     let current = quince_store.mail_versions(root)
     let full = events.polls == 0
     events.polls = (events.polls + 1) % 100
