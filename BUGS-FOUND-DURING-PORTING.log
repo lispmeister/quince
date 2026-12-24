@@ -692,3 +692,13 @@ loss. Decode and validate the filter, reject duplicates and typos with
 400. The macOS run 159538866376 also exposed a test assuming unfiltered
 mail and transfer events could never interleave with presence. Subscribe
 to the intended event types. Nine agent tests and four workflows passed.
+
+2026-12-24 | qui-s7r6 | cc09265 interop/agent/search.mjs | observed
+Running node interop/agent/verify.mjs ./quince intermittently failed
+with ENOTEMPTY removing Bob's review account. The cleanup hook ran
+before the restarted agent stopped and that process could recreate
+directories during removal. The test process then waited for timeout.
+
+2026-12-24 | qui-s7r6 | interop/agent/search.mjs | resolved
+Stop the current agents before removing the review accounts, including
+the one started after registering cleanup. All nine agent checks passed.

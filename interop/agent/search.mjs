@@ -46,7 +46,12 @@ export async function reviewThread (t, { run, serve, start, host }) {
 
   const a = await account('alice')
   const b = await account('bob')
-  t.after(() => rm(tmp, { recursive: true, force: true }))
+  t.after(async () => {
+    // Bob restarts below, after this cleanup hook was registered. Stop
+    // the current processes before they can recreate account directories.
+    await Promise.all([a.service.stop(), b.service.stop()])
+    await rm(tmp, { recursive: true, force: true })
+  })
   run(a.root, 'allow', b.key)
   run(b.root, 'allow', a.key)
   for (const [extra, expected] of [
