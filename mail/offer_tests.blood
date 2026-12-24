@@ -1,0 +1,53 @@
+namespace quince_mail
+
+priv fn example_offer(alice: [u8; 32], bob: [u8; 32]) -> Offer {
+    let digest = std.enc.hex_str([10u8; 32])
+    Offer {
+        id: std.enc.hex_str([1u8; 16]), sender: std.enc.hex_str(alice), recipient: std.enc.hex_str(bob),
+        message: "report", name: "report.pdf", size: 12, chunk: FILE_CHUNK, digest: digest.clone(), hashes: move digest
+    }
+}
+
+test "QFILE: bind the signed body to both identities, message and chunk table" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let file = example_offer(alice, bob)
+    let draft = compose(seed, bob, "report", "Report", "See attached.\n.", []).get()?
+    assert offers(draft).get()?.is_empty()
+    let mime = attach_offers(draft, seed, [file.clone()]).get()?
+    assert verify(mime, alice, bob)
+    assert mime.contains("quince:/media/report.pdf (12 bytes)")
+    assert mime.contains("See attached.\r\n.\r\n")
+    assert offers(mime.replace("12 bytes", "13 bytes")).is_none()
+    assert offers(mime.replace("<report@", "<different@")).is_none()
+    assert offers(mime.replace(std.enc.hex_str(bob), std.enc.hex_str(alice))).is_none()
+    let parsed = offers(mime).get()?
+    assert parsed.len() == 1 && std.json.encode(parsed[0]) == std.json.encode(file)
+    assert attach_offers(draft, seed, [file.clone(), file.clone()]).is_none()
+    assert compose(seed, bob, "report", "Test", "$FILE_PREFIX", []).is_none()
+    file.hashes = ""
+    assert !valid_offer(file)
+    file.size = 0
+    assert valid_offer(file)
+    for name in ["/etc/passwd", ".", "..", ".env", "dir/f", "a%2fb", "a..b", "a?b"] {
+        assert !media_name(name)
+    }
+}
+
+test "QFILE: refuse unsupported mode before disclosing the envelope or file metadata" {
+    let seed: [u8; 32] = [1; 32]
+    let alice = std.crypto.ed25519_public(seed)
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let draft = compose(seed, bob, "report", "Test", "quince:/media/report.pdf", []).get()?
+    let mime = attach_offers(draft, seed, [example_offer(alice, bob)]).get()?
+    let out = std.bytes.Bytes.new()
+    let client = Client.new(alice, bob, mime).get()?
+    let native = client.clone()
+    assert !client.feed(b"220 previous QFILE/10\r\n", mut out)
+    assert out.is_empty() && client.unsupported()
+    client = move native
+    assert client.feed(b"220 native QFILE/1\r\n", mut out)
+    assert !client.unsupported()
+    assert out.to_str()? == "EHLO quince.local\r\n"
+}

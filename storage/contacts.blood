@@ -31,6 +31,10 @@ pub fn allowed(root: str, key: str) -> bool needs { std.os.Libc } {
     let .Some(name) = canonical_key(key) else { return false }
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
+    granted_locked(base, name)
+}
+
+priv fn granted_locked(base: std.os.DirFd, name: str) -> bool needs { std.os.Libc } {
     let .Ok(dir) = try folder(base, "contacts") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
     marker(dir, name)

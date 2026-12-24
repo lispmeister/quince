@@ -117,6 +117,12 @@ pub fn message_id(mime: str) -> Option<str> {
 /// with BLAKE2b-256, then sign the digest and append a hex signature header.
 pub fn sign_message(mime: str, seed: [u8; 32]) -> Option<str> {
     let .Some(fields) = headers(mime) else { return .None }
+    if mime[fields.end + 4..].starts_with(FILE_PREFIX) { return .None }
+    sign_body(mime, seed)
+}
+
+priv fn sign_body(mime: str, seed: [u8; 32]) -> Option<str> {
+    let .Some(fields) = headers(mime) else { return .None }
     if !fields.signature.is_empty() { return .None }
     let .Ok(hash) = try hypercore_crypto.hash(mime[fields.end + 4..]) else { return .None }
     let signature = std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, hash))

@@ -21,3 +21,109 @@ pub struct Offer {
 pub fn media_name(name: str) -> bool {
     valid_label(name, 180) && !name.starts_with("-")
 }
+
+// The first boundary is inside the signed body. No header or quoted link
+// can promote ordinary text to a request for a local file.
+priv const FILE_PREFIX: str = "--=_quince_files_v1_"
+priv const FILE_MANIFEST: str = "Content-Type: application/vnd.quince.files+json\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+
+priv fn lowercase_hex(value: str, width: u64) -> bool {
+    if value.len() != width { return false }
+    for i in 0..width {
+        let c = value.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+pub fn valid_offer(file: Offer) -> bool {
+    if file.size > MAX_FILE_BYTES || file.chunk != FILE_CHUNK { return false }
+    let count = (file.size + FILE_CHUNK - 1) / FILE_CHUNK
+    lowercase_hex(file.id, 32) && valid_label(file.message, 128) && media_name(file.name) &&
+        lowercase_hex(file.sender, 64) && lowercase_hex(file.recipient, 64) &&
+        lowercase_hex(file.digest, 64) && lowercase_hex(file.hashes, count * 64)
+}
+
+priv fn bound_files(mime: str, fields: Headers, files: [Offer]) -> bool {
+    if files.is_empty() || files.len() > 32 { return false }
+    let .Some(id) = message_id(mime) else { return false }
+    let bytes: u64 = 0
+    for i in 0..files.len() {
+        let file = files[i]
+        if !valid_offer(file) || file.message != id ||
+            mailbox_route(fields.sender) != .Some(file.sender.clone()) ||
+            mailbox_route(fields.recipient) != .Some(file.recipient.clone()) { return false }
+        for j in 0..i {
+            if files[j].id == file.id || files[j].name == file.name { return false }
+        }
+        bytes += file.size
+    }
+    bytes <= MAX_FILE_BYTES
+}
+
+priv fn file_trailer(delimiter: str, files: [Offer]) -> Option<str> {
+    let end = "\r\n$delimiter\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+    for file in files { end.push("quince:/media/${file.name} (${file.size} bytes)\r\n") }
+    end.push("\r\n$delimiter\r\n$FILE_MANIFEST")
+    let table = std.json.encode(std.slice.to_vec(files))
+    if !base64_lines(mut end, table) { return .None }
+    end.push("\r\n$delimiter--\r\n")
+    .Some(move end)
+}
+
+/// Preserve presentation headers on the outer message. Move all original
+/// Content-* fields (including continuations) and body into the first part.
+pub fn attach_offers(mime: str, seed: [u8; 32], files: [Offer]) -> Option<str> {
+    if files.is_empty() { return .Some(mime.clone()) }
+    let .Some(fields) = headers(mime) else { return .None }
+    if !bound_files(mime, fields, files) || !belongs_to(fields.sender, std.crypto.ed25519_public(seed)) {
+        return .None
+    }
+    let delimiter = "$FILE_PREFIX${files[0].id}"
+    if mime.contains(delimiter) { return .None }
+    let outer = ""
+    let inner = ""
+    let content = false
+    let drop = false
+    for line in mime[..fields.end].clone().split("\r\n") {
+        if !line.starts_with(" ") && !line.starts_with("\t") {
+            let lower = std.text.ascii_lower_str(line)
+            content = lower.starts_with("content-")
+            drop = lower.starts_with("x-quince-signature:") || lower.starts_with("mime-version:")
+        }
+        if drop { continue }
+        if content { inner.push("$line\r\n") }
+        else { outer.push("$line\r\n") }
+    }
+    outer.push("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"${delimiter[2..]}\"\r\n\r\n")
+    outer.push("$delimiter\r\n$inner\r\n")
+    outer.push(mime[fields.end + 4..])
+    let .Some(suffix) = file_trailer(delimiter, files) else { return .None }
+    outer.push(suffix)
+    sign_body(outer, seed)
+}
+
+/// Inspect an already authenticated message. Require a canonical final
+/// manifest and unique names and IDs, even on an identical SMTP replay.
+pub fn offers(mime: str) -> Option<Vec<Offer>> {
+    let .Some(fields) = headers(mime) else { return .None }
+    let body = mime[fields.end + 4..]
+    if !body.starts_with(FILE_PREFIX) { return .Some([]) }
+    let .Ok(first) = try body.find("\r\n") else { return .None }
+    if first != FILE_PREFIX.len() + 32 || !lowercase_hex(body[FILE_PREFIX.len()..first], 32) { return .None }
+    let delimiter = body[..first]
+    let .Ok(start) = try body.find("\r\n$delimiter") else { return .None }
+    let marker = "\r\n$delimiter\r\n$FILE_MANIFEST"
+    let .Ok(at) = try body.find_from(marker, start) else { return .None }
+    let closing = "\r\n$delimiter--\r\n"
+    let pos = at + marker.len()
+    if !body.ends_with(closing) || pos + closing.len() >= body.len() ||
+        body.len() - pos > 1600000 { return .None }
+    let encoded = body[pos..body.len() - closing.len()].clone().replace("\r\n", "")
+    let .Ok(table) = try std.enc.base64_decode_vec(encoded, .Standard) else { return .None }
+    let .Ok(files) = try std.json.decode_bytes<Vec<Offer>>(table) else { return .None }
+    if !bound_files(mime, fields, files) || files[0].id != delimiter[FILE_PREFIX.len()..] { return .None }
+    let .Some(expected) = file_trailer(delimiter, files) else { return .None }
+    if body[start..] != expected { return .None }
+    .Some(move files)
+}

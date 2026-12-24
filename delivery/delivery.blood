@@ -113,6 +113,14 @@ priv fn linger(mut socket: hyperdht.DirectClient, deadline_ns: u64) needs { std.
 pub fn send(
     mut socket: hyperdht.DirectClient, local: [u8; 32], mime: str, deadline_ns: u64
 ) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+    let unsupported = false
+    send_status(mut socket, local, mime, deadline_ns, mut unsupported)?
+}
+
+pub fn send_status(
+    mut socket: hyperdht.DirectClient, local: [u8; 32], mime: str, deadline_ns: u64, mut unsupported: bool
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { hyperdht.DirectError, std.sys.IoError } {
+    unsupported = false
     check_time(deadline_ns)?
     let out = std.bytes.Bytes.new()
     let .Some(client) = quince_mail.Client.new(local, socket.remote_key, mime) else {
@@ -123,6 +131,7 @@ pub fn send(
         if messages.is_empty() { break }
         for message in messages {
             if !out.is_empty() || !client.feed(message, mut out) {
+                unsupported = client.unsupported()
                 out.clear()
                 return finish(mut socket, mut out, false, deadline_ns)?
             }

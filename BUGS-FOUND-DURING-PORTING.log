@@ -512,3 +512,9 @@ subject, q, type, thread and in-reply-to values and a future after timestamp.
 All seven requests returned 200 and the unrelated message. Only limit and
 offset changed the selection. Agents relying on the original filters can
 act on the wrong mail. See BLOOD-README-COMPARISON.md for the assessment.
+
+2026-12-24 | qui-0qf3 | 5cfa9c6 storage/inbox.blood, storage/queue.blood | fixed
+A disallow between the last check in delivery/agent code and the store lock
+could still publish or enqueue mail. The store adapter accepted incoming and
+enqueue for a just-revoked key. Recheck the marker inside each mutation's
+critical section. interop/store/verify.mjs now exercises both refusals.

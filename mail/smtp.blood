@@ -44,7 +44,7 @@ pub struct Server {
 /// its whitelist decision for that exact remote key before any SMTP input.
 pub fn Server.new(local: [u8; 32], remote: [u8; 32], allowed: bool, mut out: std.bytes.Bytes) -> Server {
     let phase: Phase = if allowed { .Hello } else { .Closed }
-    if allowed { out.push_str("220 quince.local ESMTP quince\r\n") }
+    if allowed { out.push_str("220 quince.local ESMTP quince QFILE/1\r\n") }
     else { out.push_str("554 Unauthorized peer\r\n") }
     Server { local, remote, phase, line: Line { bytes: std.bytes.Bytes.new() }, data: std.bytes.Bytes.new() }
 }
@@ -237,18 +237,22 @@ pub struct Client {
     priv recipient: str
     priv mime: str
     priv stored: bool = false
+    priv files: bool
+    priv unsupported: bool = false
     priv replies: u64 = 0
 }
 
 pub fn Client.new(local: [u8; 32], remote: [u8; 32], mime: str) -> Option<Client> {
     if !smtp_text(mime) { return .None }
     let .Some(fields) = checked_mail(mime, local, remote) else { return .None }
+    let .Some(files) = offers(mime) else { return .None }
     .Some(Client {
-        state: .Greeting, line: Line { bytes: std.bytes.Bytes.new() },
+        files: !files.is_empty(), state: .Greeting, line: Line { bytes: std.bytes.Bytes.new() },
         sender: move fields.sender, recipient: move fields.recipient, mime: mime.clone()
     })
 }
 
+pub fn Client.unsupported(s: Client) -> bool { s.unsupported }
 pub fn Client.closed(s: Client) -> bool { s.state == .Closed }
 pub fn Client.accepted(s: Client) -> bool { s.stored }
 
@@ -278,6 +282,13 @@ priv fn response(mut s: Client, line: [u8], mut out: std.bytes.Bytes) -> bool {
     if line.len() > 3 && line[3] != ' ' { return false }
     match s.state {
         .Greeting => {
+            if s.files {
+                let .Ok(greeting) = try std.text.from_utf8_slice(line) else { return false }
+                if !greeting.split(" ").contains("QFILE/1") {
+                    s.unsupported = true
+                    return false
+                }
+            }
             out.push_str("EHLO quince.local\r\n")
             s.state = .Hello
         },

@@ -25,13 +25,13 @@ priv fn attachment(path: str) -> Option<quince_mail.Attachment> needs { std.os.L
     })
 }
 
-priv fn transmit(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, mime: str) -> bool
+priv fn transmit(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, mime: str, mut unsupported: bool) -> bool
     needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let client = dial(seed, remote, peer, true)?
     defer hyperdht.direct_close(move client)
-    quince_delivery.send(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS)?
+    quince_delivery.send_status(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
 priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, id: str, mime: str) -> u8
@@ -39,13 +39,15 @@ priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
     fails { std.sys.IoError }
 {
     if !quince_store.allowed(root, std.enc.hex_str(remote)) { return 1 }
-    let delivered = transmit(seed, remote, peer, mime) ?? false
+    let unsupported = false
+    let delivered = transmit(seed, remote, peer, mime, mut unsupported) ?? false
     if delivered {
         if !quince_store.sent(root, id) { return 1 }
         std.sys.Stdio.write_out("sent $id\n")?
         return 0
     }
-    if !quince_store.retry(root, id, now_ms()) { return 1 }
+    if unsupported { std.sys.Stdio.write_err_bytes("Peer lacks QFILE/1. Cancel the queued job before an explicit inline retry.\n")? }
+    if !quince_store.retry(root, id, if unsupported { std.u64.MAX } else { now_ms() }) { return 1 }
     std.sys.Stdio.write_out("queued $id\n")?
     75
 }

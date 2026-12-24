@@ -93,6 +93,7 @@ pub fn main() -> u8
     let body = std.sys.Stdio.read_all_bytes(quince_mail.MAX_MAIL_BYTES)?
     let .Ok(text) = try body.to_str() else { return 2 }
     let .Some(mime) = quince_mail.compose(alice, remote, ID, "subject", text, []) else { return 2 }
+    if !quince_store.allow(root, std.enc.hex_str(remote)) { return 2 }
     if !quince_store.enqueue(root, std.enc.hex_str(remote), mime, 0) { return 2 }
     let .Some(jobs) = quince_store.due(root, 0) else { return 2 }
     if jobs.len() != 1 || jobs[0].mime != mime { return 2 }

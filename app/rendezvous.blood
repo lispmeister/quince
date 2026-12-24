@@ -130,7 +130,7 @@ priv fn select_direct(
     .None
 }
 
-priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str) -> bool
+priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str, mut unsupported: bool) -> bool
     needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
@@ -156,7 +156,7 @@ priv fn send_by_key(cfg: Settings, seed: [u8; 32], remote: [u8; 32], mime: str) 
     }
     defer hyperdht.direct_close(move client)
     std.sys.Stdio.write_out(if route.is_some() { "route direct\n" } else { "route relay\n" })?
-    quince_delivery.send(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS)?
+    quince_delivery.send_status(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
 priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
@@ -176,12 +176,13 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             if !quince_store.allowed(root, entry.to) { continue }
             let .Some(job) = quince_store.queued(root, entry) else { return 1 }
             let .Some(remote) = key(job.to) else { return 1 }
-            let ok = send_by_key(cfg, seed, remote, job.mime) ?? false
+            let unsupported = false
+            let ok = send_by_key(cfg, seed, remote, job.mime, mut unsupported) ?? false
             if ok {
                 if !quince_store.sent(root, job.id) { return 1 }
                 std.sys.Stdio.write_out("sent ${job.id}\n")?
             } else {
-                if !quince_store.retry(root, job.id, now_ms()) { return 1 }
+                if !quince_store.retry(root, job.id, if unsupported { std.u64.MAX } else { now_ms() }) { return 1 }
                 std.sys.Stdio.write_out("retry ${job.id}\n")?
             }
         }

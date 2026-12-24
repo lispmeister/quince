@@ -15,6 +15,7 @@ pub struct Pending {
     pub to: str
     pub attempts: u64
     pub next_ms: u64
+    pub reason: str = ""
 }
 
 // The outgoing record is a 64-hex recipient, two little-endian u64 fields,
@@ -51,6 +52,7 @@ pub fn enqueue(root: str, to: str, mime: str, now_ms: u64) -> bool needs { std.o
     if !valid_id(id) { return false }
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, key) { return false }
     let .Ok(archive) = try folder(base, "sent") else { return false }
     defer std.os.DirFd.close_quiet(move archive)
     if exists(archive, "$id.msg") != .Some(false) { return false }
@@ -93,7 +95,10 @@ pub fn scheduled(root: str, now_ms: u64) -> Vec<Pending> needs { std.os.Libc } f
             if canonical_key(to) != .Some(to.clone()) { fail std.os.Errno { code: std.os.EIO } }
             let next_ms = std.bytes.load_u64_le(head, 72)
             if next_ms <= now_ms {
-                jobs.push(Pending { id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64), next_ms })
+                let reason = if !granted_locked(base, to) { "blocked" }
+                    else if next_ms == std.u64.MAX { "unsupported QFILE/1" }
+                    else { "" }
+                jobs.push(Pending { id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64), next_ms, reason })
             }
         }
         at = end
@@ -145,6 +150,8 @@ pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.s
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
     let .Some(job) = load_job(dir, id) else { return false }
+    // A peer without QFILE/1 requires a deliberate user choice. Retain the
+    // original signed job for inspection and explicit retry or cancellation.
     let delay = retry_delay(job.attempts)
     save_job(dir, id, job.to, job.mime, job.attempts.saturating_add(1), now_ms.saturating_add(delay), true)
 }

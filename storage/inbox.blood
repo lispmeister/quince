@@ -41,7 +41,7 @@ priv fn inbox_generation(data: std.bytes.Bytes) -> Option<str> {
     .Some(move prefix)
 }
 
-/// The caller checks authentication and policy first. Store the authenticated
+/// The caller checks authentication first. Recheck policy and store the authenticated
 /// sender and exact MIME bytes in one durable record. Only identical replays
 /// return Some(false). An ID collision with different bytes is a failure.
 pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.os.Libc, std.sys.Random } {
@@ -50,6 +50,7 @@ pub fn incoming(root: str, sender: str, mime: str) -> Option<bool> needs { std.o
     if !valid_id(id) { return .None }
     let .Ok(base) = try locked(root) else { return .None }
     defer std.os.DirFd.close_quiet(move base)
+    if !granted_locked(base, key) { return .None }
     let .Ok(dir) = try folder(base, "inbox") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let name = "$id.msg"
