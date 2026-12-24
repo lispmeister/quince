@@ -8,6 +8,7 @@ from email.parser import BytesParser
 import fcntl
 import http.client
 import json
+import os
 from pathlib import Path
 import poplib
 import signal
@@ -135,7 +136,15 @@ def interrupted_selections(base, cli, stack):
                 return None
 
             marker, ids = wait(copying, 15)
-            proc.send_signal(signal.SIGSTOP)
+            # Pause the whole process while the polling thread has no
+            # account lock. Only the live snapshot lock should be held.
+            account = os.open(a.root, os.O_RDONLY)
+            try:
+                fcntl.flock(account, fcntl.LOCK_EX)
+                proc.send_signal(signal.SIGSTOP)
+                assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
+            finally:
+                os.close(account)
             # A second reader and competing selection must leave the live one intact.
             a.run("transfers")
             a.reject("stage", b.key, "first")
