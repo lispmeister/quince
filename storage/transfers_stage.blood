@@ -115,13 +115,22 @@ pub fn stage(root: str, file: Selection) -> Option<quince_mail.Offer>
     if !quince_mail.media_name(file.name) || !valid_id(file.message) { return .None }
     let .Ok(guard) = try account_lock(root, "staging.lock", .ExclusiveNonBlocking) else { return .None }
     defer std.os.close_quiet(move guard)
+    let .Some(id) = random_id() else { return .None }
+    stage_snapshot(root, file, id)
+}
+
+// Batch callers hold staging.lock through the final queue or grant write.
+// The durable intent already records this transfer ID before copying starts.
+priv fn stage_snapshot(root: str, file: Selection, id: str) -> Option<quince_mail.Offer>
+    needs { std.os.Libc, std.sys.Random }
+{
+    if !file_id(id) || !quince_mail.media_name(file.name) || !valid_id(file.message) { return .None }
     let .Ok(source) = try source_file(root, file) else { return .None }
     defer std.os.close_quiet(move source)
     let .Ok(dir) = try transfer_dir(root) else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(id) = random_id() else { return .None }
     let offer = quince_mail.Offer {
-        id: move id, sender: file.sender.clone(), recipient: file.recipient.clone(),
+        id: id.clone(), sender: file.sender.clone(), recipient: file.recipient.clone(),
         message: file.message.clone(), name: file.name.clone(), size: 0, chunk: quince_mail.FILE_CHUNK, digest: "", hashes: ""
     }
     if !snapshot(dir, source, mut offer) || !commit_snapshot(root, dir, offer) {

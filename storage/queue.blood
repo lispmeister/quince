@@ -54,6 +54,13 @@ pub fn enqueue(root: str, to: str, mime: str, now_ms: u64) -> bool needs { std.o
     if !valid_id(id) { return false }
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
+    enqueue_locked(base, key, id, mime, now_ms)
+}
+
+// Retain the account lock when converting a one-use SMTP grant into a job.
+priv fn enqueue_locked(base: std.os.DirFd, key: str, id: str, mime: str, now_ms: u64) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
     if !granted_locked(base, key) { return false }
     let .Ok(archive) = try folder(base, "sent") else { return false }
     defer std.os.DirFd.close_quiet(move archive)

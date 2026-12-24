@@ -139,13 +139,14 @@ priv fn submit_mail(mut state: Session, root: str, mail: Send)
         problem(mut state, 422, "invalid mail")
         return
     }
-    let .Some(mime) = quince_store.attach_media(root, seed, recipient, id, move draft, mail.files) else {
-        problem(mut state, 422, "missing, unsafe or oversized media selection")
+    let now = std.time.wall_ns() / 1000000
+    if now < 0 { problem(mut state, 500, "clock unavailable"); return }
+    let .Ok(queued) = try quince_store.submit_media(root, seed, recipient, id, move draft, mail.files, now.to_u64()) else {
+        problem(mut state, 500, "could not queue message")
         return
     }
-    let now = std.time.wall_ns() / 1000000
-    if now < 0 || !quince_store.enqueue_media(root, recipient, mime, now.to_u64(), false) {
-        problem(mut state, 500, "could not queue message")
+    if queued.is_none() {
+        problem(mut state, 422, "missing, unsafe or oversized media selection")
         return
     }
     state.queued = .Some(id.clone())

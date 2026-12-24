@@ -34,64 +34,9 @@ pub fn inline_media(root: str, input: str, limit: u64) -> Option<quince_mail.Att
     .Some(quince_mail.Attachment { name: move name, data: std.bytes.Bytes.into_vec(move data) })
 }
 
-priv fn discard(root: str, offers: [quince_mail.Offer]) needs { std.os.Libc, std.sys.Random } {
-    for offer in offers { let _ = control_transfer(root, offer.id, "cancel") }
-}
-
-priv struct BatchSelection {
-    sender: str
-    recipient: str
-    message: str
-}
-
-priv fn stage_batch(
-    root: str, selection: BatchSelection, inputs: [str]
-) -> Option<Vec<quince_mail.Offer>> needs { std.os.Libc, std.sys.Random } {
-    if inputs.is_empty() || inputs.len() > 32 || !allowed(root, selection.recipient) { return .None }
-    let names: Vec<str> = []
-    let seen = Set.new<str>()
-    for input in inputs {
-        let .Some(name) = media_selection(input) else { return .None }
-        if !seen.insert(std.text.ascii_lower_str(name)) { return .None }
-        names.push(move name)
-    }
-    let offers: Vec<quince_mail.Offer> = []
-    let size: u64 = 0
-    for name in names {
-        let file = Selection {
-            sender: selection.sender.clone(), recipient: selection.recipient.clone(),
-            message: selection.message.clone(), name: name.clone()
-        }
-        let .Some(offer) = stage(root, file) else {
-            discard(root, offers)
-            return .None
-        }
-        size += offer.size
-        offers.push(move offer)
-        if size > quince_mail.MAX_FILE_BYTES { discard(root, offers); return .None }
-    }
-    .Some(move offers)
-}
-
-/// Complete an explicit CLI/API selection before exposing its mail to
-/// delivery. Failed staging cannot degrade into a mail-only submission.
-pub fn attach_media(
-    root: str, seed: [u8; 32], recipient: str, message: str, move mime: str, inputs: [str]
-) -> Option<str> needs { std.os.Libc, std.sys.Random } {
-    if inputs.is_empty() { return .Some(move mime) }
-    let sender = std.enc.hex_str(std.crypto.ed25519_public(seed))
-    let selection = BatchSelection { sender: move sender, recipient: recipient.clone(), message: message.clone() }
-    let .Some(offers) = stage_batch(root, selection, inputs) else { return .None }
-    let .Some(signed) = quince_mail.attach_offers(mime, seed, offers) else {
-        discard(root, offers)
-        return .None
-    }
-    .Some(move signed)
-}
-
-// The SMTP grant holds only IDs of immutable, preselected snapshots.
-// Possession of a link, a similar name, or the recipient alias cannot add
-// other files. The grant ID also becomes the signed message ID.
+// A pending intent records every future transfer ID before the first copy.
+// A successful SMTP stage changes only its name, atomically publishing a
+// grant. Only an unexpired grant can authorize a matching submission.
 @derive(std.Json)
 priv struct Grant {
     recipient: str
@@ -99,12 +44,112 @@ priv struct Grant {
     transfers: Vec<str>
 }
 
-priv fn persist_grant(root: str, id: str, grant: Grant) -> bool needs { std.os.Libc, std.sys.Random } {
+priv struct Batch {
+    message: str
+    sender: str
+    names: Vec<str>
+    grant: Grant
+}
+
+priv fn read_grant(dir: std.os.DirFd, name: str) -> Option<Grant> needs { std.os.Libc } {
+    let .Ok(bytes) = try load(dir, name, 4096) else { return .None }
+    let .Ok(grant) = try std.json.decode_bytes<Grant>(bytes) else { return .None }
+    if grant.transfers.is_empty() || grant.transfers.len() > 32 ||
+       canonical_key(grant.recipient) != .Some(grant.recipient.clone()) { return .None }
+    for id in grant.transfers { if !file_id(id) { return .None } }
+    .Some(move grant)
+}
+
+// Distinguish missing jobs from indeterminate storage. Even when a folder
+// mode prevents writing, a proven absence permits rollback of a failed
+// selection. Never follow links or read any MIME bytes here.
+priv fn job_exists(base: std.os.DirFd, id: str) -> Option<bool> needs { std.os.Libc } {
+    for name in ["queue", "sent", "cancelled"] {
+        let dir = base.open_dir_at_nofollow(name) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { continue }
+                return .None
+            }
+        }
+        defer std.os.DirFd.close_quiet(move dir)
+        let .Some(found) = exists(dir, "$id.msg") else { return .None }
+        if found {
+            if (try dir.sync()).is_err() { return .None }
+            return .Some(true)
+        }
+    }
+    .Some(false)
+}
+
+priv fn begin_batch(
+    root: str, sender: str, recipient: str, inputs: [str], message: str, expires: u64
+) -> Option<Batch> needs { std.os.Libc, std.sys.Random } {
+    if !file_id(message) || inputs.is_empty() || inputs.len() > 32 { return .None }
+    let names: Vec<str> = []
+    let ids: Vec<str> = []
+    let seen = Set.new<str>()
+    for input in inputs {
+        let .Some(name) = media_selection(input) else { return .None }
+        if !seen.insert(std.text.ascii_lower_str(name)) { return .None }
+        let .Some(id) = random_id() else { return .None }
+        if ids.contains(id) { return .None }
+        names.push(move name)
+        ids.push(move id)
+    }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    if !mine(base, sender) || !cleared(base, recipient) || job_exists(base, message) != .Some(false) { return .None }
+    let .Ok(dir) = try folder(base, "staged") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    if exists(dir, message) != .Some(false) { return .None }
+    let grant = Grant { recipient: recipient.clone(), expires, transfers: move ids }
+    if (try persist(dir, "$message.pending", std.json.encode(grant), false)).is_err() { return .None }
+    .Some(Batch { message: message.clone(), sender: sender.clone(), names: move names, grant: move grant })
+}
+
+priv fn stage_batch(root: str, batch: Batch) -> Option<Vec<quince_mail.Offer>>
+    needs { std.os.Libc, std.sys.Random }
+{
+    let offers: Vec<quince_mail.Offer> = []
+    let size: u64 = 0
+    for i in 0..batch.names.len() {
+        let file = Selection {
+            sender: batch.sender.clone(), recipient: batch.grant.recipient.clone(),
+            message: batch.message.clone(), name: batch.names[i].clone()
+        }
+        let .Some(offer) = stage_snapshot(root, file, batch.grant.transfers[i]) else { return .None }
+        size += offer.size
+        if size > quince_mail.MAX_FILE_BYTES { return .None }
+        offers.push(move offer)
+    }
+    .Some(move offers)
+}
+
+// Recheck each snapshot under the same account lock as the final commit.
+// A local cancel or revocation during a later copy must prevent publication.
+priv fn ready_batch(base: std.os.DirFd, message: str, grant: Grant) -> bool needs { std.os.Libc } {
+    if !cleared(base, grant.recipient) || job_exists(base, message) != .Some(false) { return false }
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    for id in grant.transfers {
+        let .Some(cp) = checkpoint(dir, id) else { return false }
+        let file = cp.item.offer
+        if !cp.item.outgoing || cp.item.state != "pending" || file.message != message ||
+           file.recipient != grant.recipient || !mine(base, file.sender) ||
+           exists(dir, "$id.part") != .Some(true) { return false }
+    }
+    true
+}
+
+priv fn publish_grant(root: str, batch: Batch) -> bool needs { std.os.Libc } {
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
+    let id = batch.message
+    if !ready_batch(base, id, batch.grant) { return false }
     let .Ok(dir) = try folder(base, "staged") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
-    (try persist(dir, id, std.json.encode(grant), false)).is_ok()
+    if exists(dir, id) != .Some(false) || (try dir.rename_at_bytes("$id.pending", dir, id)).is_err() { return false }
+    (try dir.sync()).is_ok()
 }
 
 pub fn stage_smtp(root: str, sender: str, recipient: str, inputs: [str]) -> Option<str>
@@ -113,36 +158,24 @@ pub fn stage_smtp(root: str, sender: str, recipient: str, inputs: [str]) -> Opti
     let now = std.time.wall_ns() / 1000000000
     if now < 0 { return .None }
     let .Some(id) = random_id() else { return .None }
-    let selection = BatchSelection { sender: sender.clone(), recipient: recipient.clone(), message: id.clone() }
-    let .Some(offers) = stage_batch(root, selection, inputs) else { return .None }
-    let ids: Vec<str> = []
-    for offer in offers { ids.push(offer.id.clone()) }
-    let grant = Grant { recipient: recipient.clone(), expires: now.to_u64() + 86400, transfers: move ids }
-    if !persist_grant(root, id, grant) { discard(root, offers); return .None }
-    .Some(move id)
+    let .Ok(guard) = try account_lock(root, "staging.lock", .ExclusiveNonBlocking) else { return .None }
+    defer std.os.close_quiet(move guard)
+    recover_batches(root, now.to_u64())
+    let .Some(batch) = begin_batch(root, sender, recipient, inputs, id, now.to_u64() + 86400) else { return .None }
+    defer recover_selection(root, id, true, 0)
+    if stage_batch(root, batch).is_none() || !publish_grant(root, batch) { return .None }
+    .Some(id.clone())
 }
 
-priv fn read_grant(dir: std.os.DirFd, id: str) -> Option<Grant> needs { std.os.Libc } {
-    let key: [u8; 16] = [0; 16]
-    if !get_hex(id, mut key) || std.enc.hex_str(key) != id { return .None }
-    let .Ok(bytes) = try load(dir, id, 4096) else { return .None }
-    let .Ok(text) = try bytes.to_str() else { return .None }
-    let .Ok(grant) = try std.json.decode<Grant>(text) else { return .None }
-    if grant.transfers.is_empty() || grant.transfers.len() > 32 { return .None }
-    .Some(move grant)
-}
-
-priv fn smtp_grant(root: str, recipient: str, id: str, consume: bool) -> Option<Grant>
+priv fn smtp_grant(base: std.os.DirFd, recipient: str, id: str) -> Option<Grant>
     needs { std.os.Libc, std.sys.Clock }
 {
-    let .Ok(base) = try locked(root) else { return .None }
-    defer std.os.DirFd.close_quiet(move base)
+    if !file_id(id) || job_exists(base, id) != .Some(false) { return .None }
     let .Ok(dir) = try folder(base, "staged") else { return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let .Some(grant) = read_grant(dir, id) else { return .None }
     let now = std.time.wall_ns() / 1000000000
     if now < 0 || grant.recipient != recipient || now.to_u64() >= grant.expires { return .None }
-    if consume && ((try dir.unlink_at(id, 0)).is_err() || (try dir.sync()).is_err()) { return .None }
     .Some(move grant)
 }
 
@@ -151,7 +184,12 @@ priv fn smtp_grant(root: str, recipient: str, id: str, consume: bool) -> Option<
 pub fn redeem_smtp(
     root: str, seed: [u8; 32], recipient: str, id: str, mime: str, names: [str]
 ) -> Option<str> needs { std.os.Libc, std.sys.Clock } {
-    let .Some(grant) = smtp_grant(root, recipient, id, false) else { return .None }
+    let grant = {
+        let .Ok(base) = try locked(root) else { return .None }
+        defer std.os.DirFd.close_quiet(move base)
+        let .Some(valid) = smtp_grant(base, recipient, id) else { return .None }
+        move valid
+    }
     let ids = grant.transfers
     if ids.len() != names.len() { return .None }
     let sender = std.enc.hex_str(std.crypto.ed25519_public(seed))
@@ -165,68 +203,128 @@ pub fn redeem_smtp(
     quince_mail.attach_offers(mime, seed, offers)
 }
 
-// A write failure can include failure of a directory sync *after* publish.
-// Inspect both names under the same lock as the delivery worker. Even if
-// a folder mode is invalid, only inspect the existence of the entry, never
-// open it or follow links.
-priv fn no_job(base: std.os.DirFd, folder_name: str, id: str) -> bool needs { std.os.Libc } {
-    let dir = base.open_dir_at_nofollow(folder_name) catch {
-        std.os.Errno { code } => return code == std.os.ENOENT
-    }
-    defer std.os.DirFd.close_quiet(move dir)
-    if (try dir.fstatat("$id.msg", std.os.AT_SYMLINK_NOFOLLOW)) is .Err(err) { return err.code == std.os.ENOENT }
-    false
+priv fn forget_grant(dir: std.os.DirFd, name: str) needs { std.os.Libc } {
+    if (try dir.unlink_at(name, 0)).is_err() { return }
+    if (try dir.sync()).is_err() { return }
 }
 
-priv fn unqueued(root: str, id: str) -> bool needs { std.os.Libc } {
-    let .Ok(base) = try locked(root) else { return false }
-    defer std.os.DirFd.close_quiet(move base)
-    no_job(base, "queue", id) && no_job(base, "sent", id)
-}
-
-/// Claim the grant immediately before handing work to the queue. Restore
-/// it for a temporary SMTP failure only when neither a queued job nor
-/// an archived delivery exists. Ordinary explicit selections instead free
-/// their staged snapshots on a failed submission.
-pub fn enqueue_media(root: str, recipient: str, mime: str, now_ms: u64, staged: bool) -> bool
+/// A job is the durable one-use receipt. A crash before enqueue leaves the
+/// grant available for retry. A crash after enqueue cannot permit replay.
+pub fn enqueue_smtp(root: str, recipient: str, mime: str, now_ms: u64, staged: bool) -> bool
     needs { std.os.Libc, std.sys.Random, std.sys.Clock }
 {
-    if staged {
-        let .Some(id) = quince_mail.message_id(mime) else { return false }
-        let .Some(grant) = smtp_grant(root, recipient, id, true) else { return false }
-        if enqueue(root, recipient, mime, now_ms) { return true }
-        if unqueued(root, id) { let _ = persist_grant(root, id, grant) }
-        return false
-    }
-    if enqueue(root, recipient, mime, now_ms) { return true }
-    if quince_mail.offers(mime) is .Some(files) {
-        if !files.is_empty() && unqueued(root, files[0].message) { discard(root, files) }
-    }
-    false
+    if !staged { return enqueue(root, recipient, mime, now_ms) }
+    let .Some(id) = quince_mail.message_id(mime) else { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Some(grant) = smtp_grant(base, recipient, id) else { return false }
+    if !ready_batch(base, id, grant) || !enqueue_locked(base, recipient, id, mime, now_ms) { return false }
+    let .Ok(dir) = try folder(base, "staged") else { return true }
+    defer std.os.DirFd.close_quiet(move dir)
+    forget_grant(dir, id)
+    true
 }
 
-// Unlink expired grants under the same lock used at redemption. Release
-// the account lock before cancelling any individual snapshot.
-priv fn expired_grants(root: str, now: u64) -> Vec<str> needs { std.os.Libc } {
+priv fn enqueue_selection(root: str, batch: Batch, mime: str, now_ms: u64) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    ready_batch(base, batch.message, batch.grant) &&
+        enqueue_locked(base, batch.grant.recipient, batch.message, mime, now_ms)
+}
+
+/// CLI and HTTP send hold the staging lock through the durable queue write.
+/// A rejected selection returns None. A storage error during enqueue is
+/// separate so callers can distinguish invalid input from an unavailable queue.
+pub fn submit_media(
+    root: str, seed: [u8; 32], recipient: str, message: str, move mime: str, inputs: [str], now_ms: u64
+) -> Option<str> needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    if inputs.is_empty() {
+        if !enqueue(root, recipient, mime, now_ms) { fail std.os.Errno { code: std.os.EIO } }
+        return .Some(move mime)
+    }
+    let sender = std.enc.hex_str(std.crypto.ed25519_public(seed))
+    let guard = account_lock(root, "staging.lock", .ExclusiveNonBlocking)?
+    defer std.os.close_quiet(move guard)
+    recover_batches(root, now_ms / 1000)
+    let .Some(batch) = begin_batch(root, sender, recipient, inputs, message, 0) else { return .None }
+    defer recover_selection(root, message, true, 0)
+    let .Some(offers) = stage_batch(root, batch) else { return .None }
+    let .Some(signed) = quince_mail.attach_offers(mime, seed, offers) else { return .None }
+    if !enqueue_selection(root, batch, signed, now_ms) { fail std.os.Errno { code: std.os.EIO } }
+    .Some(move signed)
+}
+
+// A batch intent also covers a crash before the checkpoint was linked.
+// Remove only the generated private files for this transfer, and keep the
+// intent on any failure so the next recovery pass can finish.
+priv fn discard_selection(dir: std.os.DirFd, id: str, message: str, recipient: str) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Some(found) = exists(dir, "$id.meta") else { return false }
+    if !found { return remove_part(dir, id) }
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if !cp.item.outgoing || cp.item.offer.message != message || cp.item.offer.recipient != recipient ||
+       !cp.target.is_empty() { return false }
+    if cp.item.state == "complete" { return true }
+    cancel_checkpoint(dir, mut cp)
+}
+
+// Caller holds staging.lock. The account lock serializes expiry against
+// final SMTP acceptance, queue cancellation and archival. Never unlink the
+// sole recovery record until ownership passed to the queue or cleanup ended.
+priv fn recover_selection(root: str, message: str, pending: bool, now: u64)
+    needs { std.os.Libc, std.sys.Random }
+{
+    if !file_id(message) { return }
+    let .Ok(base) = try locked(root) else { return }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "staged") else { return }
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = if pending { "$message.pending" } else { message.clone() }
+    let .Some(grant) = read_grant(dir, name) else { return }
+    let .Some(submitted) = job_exists(base, message) else { return }
+    if !submitted {
+        if !pending && grant.expires > now { return }
+        let .Ok(files) = try folder(base, "transfers") else { return }
+        defer std.os.DirFd.close_quiet(move files)
+        if pending {
+            let .Some(copy) = exists(files, "snapshot") else { return }
+            if copy && (try files.unlink_at("snapshot", 0)).is_err() { return }
+        }
+        for transfer_id in grant.transfers {
+            if !discard_selection(files, transfer_id, message, grant.recipient) { return }
+        }
+    }
+    forget_grant(dir, name)
+}
+
+priv fn grant_names(root: str) -> Vec<str> needs { std.os.Libc } {
     let .Ok(base) = try locked(root) else { return [] }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "staged") else { return [] }
     defer std.os.DirFd.close_quiet(move dir)
     let .Ok(entries) = try dir.list_dir() else { return [] }
-    let ids: Vec<str> = []
+    let names: Vec<str> = []
     for entry in entries {
-        let .Some(grant) = read_grant(dir, entry.name) else { continue }
-        if now >= grant.expires && (try dir.unlink_at(entry.name, 0)).is_ok() {
-            for id in grant.transfers { ids.push(id.clone()) }
-        }
-        if ids.len() >= 32 { break }
+        if entry.name.ends_with(".pending") || file_id(entry.name) { names.push(entry.name.clone()) }
     }
-    if !ids.is_empty() && (try dir.sync()).is_err() { return [] }
-    move ids
+    move names
+}
+
+priv fn recover_batches(root: str, now: u64) needs { std.os.Libc, std.sys.Random } {
+    for name in grant_names(root) {
+        let pending = name.ends_with(".pending")
+        let end = if pending { name.len() - ".pending".len() } else { name.len() }
+        recover_selection(root, name[..end], pending, now)
+    }
 }
 
 pub fn expire_staged(root: str) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
     let now = std.time.wall_ns() / 1000000000
-    if now < 0 { return }
-    for id in expired_grants(root, now.to_u64()) { let _ = control_transfer(root, id, "cancel") }
+    if now < 0 || grant_names(root).is_empty() { return }
+    let .Ok(guard) = try account_lock(root, "staging.lock", .ExclusiveNonBlocking) else { return }
+    defer std.os.close_quiet(move guard)
+    recover_batches(root, now.to_u64())
 }

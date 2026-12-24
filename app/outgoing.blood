@@ -58,11 +58,14 @@ priv fn compose(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
     fails { std.sys.IoError }
 {
     let .Some(id) = quince_store.random_id() else { return 1 }
-    let .Some(mime) = cli_draft(root, seed, remote, id, args) else {
+    let .Ok(queued) = try cli_submit(root, seed, remote, id, args) else {
+        std.sys.Stdio.write_err_bytes("Could not queue message. Check the account and queue status before retrying.\n")?
+        return 1
+    }
+    let .Some(mime) = move queued else {
         std.sys.Stdio.write_err_bytes("Check mail size and attachments. Use --file NAME or --inline NAME inside ROOT/media.\n")?
         return 1
     }
-    if !quince_store.enqueue_media(root, std.enc.hex_str(remote), mime, now_ms(), false) { return 1 }
     if peer.port == 0 {
         std.sys.Stdio.write_out("queued $id\n")?
         return 0

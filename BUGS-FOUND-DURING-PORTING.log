@@ -670,3 +670,17 @@ the bound key before each command and each bounded transport refill.
 Stop unsent DATA on revocation and keep the blocked queue entry. If all
 bytes have already been submitted, preserve the peer's final positive
 receipt. Both cases passed alongside transport backpressure and EOF.
+
+2026-12-24 | qui-dm02 | 32fd8df storage/grants.blood | observed
+Kill a multi-file CLI or HTTP submission during the second copy. The
+first snapshot already had a checkpoint but no batch or queued message
+identified it for cleanup. Killing SMTP after grant removal and before
+queue publication lost the retry authorization. Interrupting expiry
+after grant removal could also leave private snapshots consuming quota.
+
+2026-12-24 | qui-dm02 | storage/grants.blood, storage/transfers_stage.blood | resolved
+Persist the transfer IDs before copying. Recover incomplete batches
+under the staging lock. Keep grants until a durable queue receipt or
+successful expiry cleanup. interop/agent/workflows.py exercises process
+death during all four selection paths, a competing selection, interrupted
+expiry, queue write failure, retry and stale grants after acceptance.

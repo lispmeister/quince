@@ -10,6 +10,7 @@ import http.client
 import json
 from pathlib import Path
 import poplib
+import signal
 import smtplib
 import socket
 import subprocess
@@ -93,6 +94,165 @@ class Events:
         if expected is not None:
             assert data["id"] == expected, (expected, fields)
         return data
+
+
+def interrupted_selections(base, cli, stack):
+    a, b = [Client(base, name, cli, stack) for name in ("batches", "staging-peer")]
+    a.run("allow", b.key)
+    media = a.root / "media"
+    staged = a.root / "staged"
+    files = a.root / "transfers"
+    (media / "saved.txt").write_bytes(b"keep this unsubmitted grant")
+    (media / "first").write_bytes(b"first")
+    (media / "second").write_bytes(b"second")
+    with (media / "large").open("wb") as stream:
+        stream.truncate(128 * 1024 * 1024)
+    saved = staged / a.run("stage", b.key, "saved.txt")
+    preserved = json.loads(saved.read_bytes())["transfers"][0]
+    own = files / (preserved + ".part")
+    for mode in ("stage", "enqueue", "api/stage", "api/send"):
+        conn = None
+        if mode.startswith("api/"):
+            a.local()
+            proc = a.process
+            conn = a.connection()
+            conn.request("POST", "/" + mode, json.dumps({"to": b.key, "files": ["first", "large"]}),
+                         {**a.headers, "Content-Type": "application/json"})
+        else:
+            args = ["stage", b.key, "first", "large"] if mode == "stage" else [
+                "enqueue", b.key, "subject", "body", "--file", "first", "--file", "large"
+            ]
+            proc = subprocess.Popen([cli, a.root, *args], env={"PATH": ""}, stdout=subprocess.PIPE)
+        try:
+            def copying():
+                assert proc.poll() is None, (mode, "stage ended too soon")
+                marker = next(staged.glob("*.pending"), None)
+                if marker is not None:
+                    ids = json.loads(marker.read_bytes())["transfers"]
+                    if (files / (ids[0] + ".meta")).exists() and (files / "snapshot").exists():
+                        return marker, ids
+                return None
+
+            marker, ids = wait(copying, 15)
+            proc.send_signal(signal.SIGSTOP)
+            # A second reader and competing selection must leave the live one intact.
+            a.run("transfers")
+            a.reject("stage", b.key, "first")
+            assert marker.is_file() and (files / (ids[0] + ".part")).is_file()
+            assert (files / "snapshot").is_file()
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+            if conn:
+                conn.close()
+
+        # Also exercise a later death between the second rename and
+        # publishing its checkpoint, when the .meta file is still absent.
+        torn = mode == "api/send"
+        if torn:
+            (files / "snapshot").rename(files / (ids[1] + ".part"))
+            (files / (ids[1] + ".hashes")).touch(mode=0o600)
+        if mode.startswith("api/"):
+            a.local()
+            wait(lambda: not marker.exists())
+            a.stop()
+        else:
+            a.run("transfers")
+        assert not marker.exists() and not (files / "snapshot").exists()
+        assert not any((files / (item + ".part")).exists() for item in ids)
+        assert not any((files / (item + ".hashes")).exists() for item in ids)
+        assert not a.run("queue") and saved.exists() and own.exists()
+
+    # Allow cleanup of the first expired snapshot. Fail the second unlink by
+    # making it non-private, then recover in another process after repair.
+    expired = staged / a.run("stage", b.key, "first", "second")
+    grant = json.loads(expired.read_bytes())
+    expired.write_text(json.dumps({**grant, "expires": 0}))
+    first, second = [files / (ident + ".part") for ident in grant["transfers"]]
+    second.chmod(0o644)
+    a.run("transfers")
+    assert expired.exists() and not first.exists() and second.exists()
+    second.chmod(0o600)
+    a.local()
+    wait(lambda: not expired.exists())
+    assert not second.exists() and saved.exists() and own.exists()
+    a.stop()
+    print("PASS death during CLI/HTTP stage and send, live selection exclusion, interrupted expiry", flush=True)
+
+
+def grant_handoff(base, cli, stack):
+    a, b = [Client(base, name, cli, stack) for name in ("staging", "recipient")]
+    a.run("allow", b.key)
+    a.run("configure", "-", stdin=json.dumps({
+        "username": "staging", "bind": HOST, "httpPort": 0, "smtpPort": 0, "pop3Port": 0
+    }))
+    (a.root / "media" / "note").write_bytes(b"keep the snapshot")
+    msg = a.run("stage", b.key, "note")
+    marker = a.root / "staged" / msg
+    inode = marker.stat().st_ino
+    saved = marker.read_bytes()
+    transfer, = json.loads(saved)["transfers"]
+    snapshot = a.root / "transfers" / (transfer + ".part")
+    queue = a.root / "queue" / (msg + ".msg")
+    mime = ("X-Quince-Stage: " + msg + "\r\nSubject: Durable grant\r\n\r\nquince:/media/note\r\n"
+            + ("x" * 800 + "\r\n") * 60).encode()
+
+    def start(limited=False):
+        command = [cli, a.root, "run"]
+        if limited:
+            # Limit only this process tree. A queue data write is larger
+            # than the limit. The kernel stops or rejects it before publish.
+            command = [sys.executable, "-c",
+                       "import os, resource, sys; resource.setrlimit(resource.RLIMIT_CORE, (0,0)); "
+                       "resource.setrlimit(resource.RLIMIT_FSIZE, (8192,8192)); "
+                       "os.execv(sys.argv[1], sys.argv[1:])", *command]
+        a.process = subprocess.Popen(command, env={"PATH": ""}, stdout=subprocess.PIPE)
+        a.ports = json.loads(a.process.stdout.readline())
+
+    def submit():
+        with closing(smtplib.SMTP(HOST, a.ports["smtp_port"], timeout=10)) as client:
+            client.login("staging", a.token)
+            try:
+                client.sendmail("staging@local.test", "user@" + b.key + ".quincemail.com", mime)
+            except smtplib.SMTPDataError as failure:
+                return failure.smtp_code
+            except smtplib.SMTPServerDisconnected:
+                return None
+            return 250
+
+    # Pin the original inode to distinguish keeping the grant in place
+    # from trying to recreate it on a best-effort basis after failure.
+    with marker.open("rb"):
+        start(limited=True)
+        assert submit() in (451, None)
+        a.stop()
+        assert marker.stat().st_ino == inode and marker.read_bytes() == saved
+    assert snapshot.exists() and not queue.exists()
+    start()
+    assert submit() == 250 and queue.exists() and not marker.exists()
+    accepted = queue.read_bytes()
+    # A direct submission may also die after queue acceptance and
+    # before removing its batch intent.
+    intent = marker.with_suffix(".pending")
+    intent.write_text(json.dumps({**json.loads(saved), "expires": 0}))
+    intent.chmod(0o600)
+    a.run("transfers")
+    assert not intent.exists() and snapshot.exists() and queue.read_bytes() == accepted
+    # Simulate death immediately after durable acceptance and before
+    # forgetting the grant, including a retry after the original expires.
+    for folder in ("queue", "sent", "cancelled"):
+        if folder != "queue":
+            queue = queue.rename(a.root / folder / queue.name)
+        marker.write_bytes(saved)
+        marker.chmod(0o600)
+        assert submit() == 550
+        marker.write_text(json.dumps({**json.loads(saved), "expires": 0}))
+        a.run("transfers")
+        assert not marker.exists() and snapshot.exists()
+        assert queue.read_bytes() == accepted
+        assert len(list((a.root / "queue").glob("*.msg"))) == (1 if folder == "queue" else 0)
+    a.stop()
+    print("PASS queue write failure, grant retry and replay rejection for queued, sent and cancelled IDs", flush=True)
 
 
 def queue_actions(base, cli, stack):
@@ -305,5 +465,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         root = Path(temp).resolve()
+        interrupted_selections(root, args.cli.resolve(), stack)
+        grant_handoff(root, args.cli.resolve(), stack)
         queue_actions(root, args.cli.resolve(), stack)
         mail_clients(root, args.cli.resolve(), stack)

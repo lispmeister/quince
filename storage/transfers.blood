@@ -341,6 +341,16 @@ pub fn transfer_state(root: str, id: str, state: str) -> bool needs { std.os.Lib
     save_checkpoint(dir, cp, true)
 }
 
+priv fn cancel_checkpoint(dir: std.os.DirFd, mut cp: Checkpoint) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    if cp.item.state != "cancelled" {
+        cp.item.state = "cancelled"
+        if !save_checkpoint(dir, cp, true) { return false }
+    }
+    remove_part(dir, cp.item.offer.id)
+}
+
 pub fn control_transfer(root: str, id: str, action: str) -> bool needs { std.os.Libc, std.sys.Random } {
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
@@ -350,13 +360,7 @@ pub fn control_transfer(root: str, id: str, action: str) -> bool needs { std.os.
     // Finish an already visible publication before considering cancellation.
     if !cp.target.is_empty() && !finish_target(base, dir, mut cp) { return false }
     if cp.item.state == "complete" { return false }
-    if action == "cancel" {
-        if cp.item.state != "cancelled" {
-            cp.item.state = "cancelled"
-            if !save_checkpoint(dir, cp, true) { return false }
-        }
-        return remove_part(dir, id)
-    }
+    if action == "cancel" { return cancel_checkpoint(dir, mut cp) }
     if action != "resume" || cp.item.state == "cancelled" || !cleared(base, counterpart(cp.item)) ||
        manifest(dir, cp).is_none() { return false }
     cp.item.state = "pending"

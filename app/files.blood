@@ -14,6 +14,7 @@ priv fn file_command(root: str, seed: [u8; 32], args: [str]) -> u8
         std.sys.Stdio.write_out("$id\n")?
         return 0
     }
+    quince_store.expire_staged(root)
     if args.len() == 3 {
         return if quince_store.control_transfer(root, args[2], args[1]) { 0 } else { 1 }
     }
@@ -24,8 +25,8 @@ priv fn file_command(root: str, seed: [u8; 32], args: [str]) -> u8
 
 // Keep the existing positional attachment paths as inline MIME. Only the
 // explicit --file selection opts into the out-of-band protocol.
-priv fn cli_draft(root: str, seed: [u8; 32], remote: [u8; 32], id: str, args: [str]) -> Option<str>
-    needs { std.os.Libc, std.sys.Random }
+priv fn cli_submit(root: str, seed: [u8; 32], remote: [u8; 32], id: str, args: [str]) -> Option<str>
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock } fails { std.os.Errno }
 {
     let files: Vec<quince_mail.Attachment> = []
     let selected: Vec<str> = []
@@ -57,5 +58,5 @@ priv fn cli_draft(root: str, seed: [u8; 32], remote: [u8; 32], id: str, args: [s
     let .Some(draft) = quince_mail.compose_as(quince_store.username(root), seed, remote, id, args[0], args[1], files) else {
         return .None
     }
-    quince_store.attach_media(root, seed, std.enc.hex_str(remote), id, move draft, selected)
+    quince_store.submit_media(root, seed, std.enc.hex_str(remote), id, move draft, selected, now_ms())?
 }
