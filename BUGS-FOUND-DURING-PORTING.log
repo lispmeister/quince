@@ -201,3 +201,177 @@ mail link or the CLI guide's development references. Their targets were
 outside the archive. The package now includes the mail guide and resolves
 development links against the exact Git revision. The installer smoke test
 also checks the local links in all five guides.
+
+2026-12-24 | qui-a53p | 01 P1 | 44303ab storage/queue.blood:55–66 | open
+The queue scan locks the entire account and decodes every MIME body, even
+for jobs whose retry time is in the future. Listing 64 jobs with 6 MiB
+attachments took 423 ms and peaked at 546 MiB RSS on Linux. A concurrent
+contacts command failed after the lock budget in storage/files.blood:52–62.
+Starting run with this backlog also exited 1. A separate 120-job trial
+reproduced the shutdown. The supervisor stops every role on worker failure
+(app/supervisor.blood:57–58). Scan metadata under short locks, load one
+body per delivery and retry temporary lock contention.
+
+2026-12-24 | qui-a53p | 02 P1 | 44303ab app/supervisor.blood:38–55 | open
+Only the supervisor owns the account and delivery locks. They close on
+exec (storage/settings.blood:55–64). End the supervisor during the sender's
+mapping sample with one silent and one working seed, then restart using the
+working seed. The new worker delivered and archived the job. After removal
+from the inbox, the old worker delivered it again. It checks parent status
+before starting work (app/rendezvous.blood:166–174). In a second trial an
+old incoming worker withdrew a replacement registration during shutdown
+(lines 249–254). Require worker-held locks through transmission, archival
+and withdrawal. Test immediate restart with both roles still in flight.
+
+2026-12-24 | qui-a53p | 03 P1 | 44303ab delivery/delivery.blood:54–76,91–105 | open
+The SMTP client records acceptance after the DATA 250 response in
+mail/smtp.blood:301–306. Omit only the 221 reply after receiving QUIT.
+The receiver stored the mail, but the client retained the job. A JS peer
+produced CLI status 75. With two native peers, losing only the final UDX
+ACK after 221 also caused a retry. Removing the first copy from the inbox
+before retry defeats duplicate detection. Preserve the positive DATA result
+across bounded connection cleanup and acknowledge duplicate FINs briefly.
+Keep retrying when the storage response itself is missing.
+
+2026-12-24 | qui-a53p | 04 P2 | 44303ab agent/pop3.blood:24–26,81,98–101 | open
+A POP3 session stores only IDs and sizes. With the fixed-ID delivery
+fixture, mark a message using DELE, remove it independently via HTTP and
+deliver different signed mail with that ID. QUIT returned success and
+deleted the replacement. RETR also reads whichever record now has that ID.
+Randomly generated IDs make this rare. Compare a stable record version
+under the storage lock on retrieval and deletion in storage/inbox.blood.
+
+2026-12-24 | qui-a53p | 05 P2 | 44303ab delivery/delivery.blood:35–42,67–70,94–98 | open
+Stock JS HyperDHT 6.29.0 sends an empty encrypted keepalive after five
+seconds. Pace a 2 MiB SMTP submission to 350,000 bytes/s on loopback.
+The default JS peer received 1,966,080 DATA bytes before the native
+probe exited 4. With connectionKeepAlive disabled it received all
+2,097,646 bytes and the probe exited 0. During backpressure the sender
+treats the empty record as an early SMTP reply. Ignore keepalives before
+checking SMTP sequencing and shutdown while retaining deadlines and EOF.
+
+2026-12-24 | qui-a53p | 06 P2 | hyperdht ffe1426 direct_server.blood:125–135 | known limitation, reproduced
+Drop only the first direct handshake response between native loopback
+delivery probes. The client sends three requests (direct_client.blood:
+102–106). The server replies once, switches to UDX and misses both
+retries. Both peers time out. The control completes in one exchange.
+This was noted in qui-h0qy. Retain a bounded replay of the exact reply
+for identical retries from the original endpoint during handoff.
+
+2026-12-24 | qui-a53p | 07 P2 | hyperdht ffe1426 direct_client.blood:84–88 | open
+Expire a JS relay registration between FIND_PEER and PEER_HANDSHAKE
+in the two-seed maintained fixture. HyperDHT 6.29.0 lib/router.js:133–136
+returns a null value. Native code treats this as a rejection and exits 4
+without trying the working seed. negotiated.blood:70–73 only retries a
+timeout. Distinguish an unavailable route from an authenticated refusal
+and try the remaining bounded candidates only for the former.
+
+2026-12-24 | qui-a53p | 08 P2 | blind-relay 06bf399 control.blood:17–42 | open
+Close a JS control with socket.end() while a PAIR is pending. The native
+mixed fixture waited its full eight seconds. UNPAIR disconnected in 43 ms.
+The loop checks full close and misses remote EOF. Also, forward.blood:119–122
+blocks on the second accept without servicing the first control, so an
+early disconnect also consumes the deadline. The single active pair can
+occupy relay-serve for 60 seconds. Poll both legs during setup and cancel
+abandoned live pairs promptly. Keep the explicit handoff mode separate.
+
+2026-12-24 | qui-a53p | 09 P2 | 44303ab agent/pop3.blood:24–26,56–61,81–86 | open
+Send a CLI body with no trailing newline. POP3 announced 520 octets but
+the unstuffed message contained 522. The exact stored MIME passed the
+reference verifyMessage check. The RETR copy failed because POP3 appended
+a CRLF to the signed body. A message signed with a final CRLF passed both
+checks. interop/agent/verify.mjs:189–190 strips the difference. Canonicalize
+generated MIME before signing and verify the actual POP3 bytes and size.
+Preserve existing signatures when handling previously stored messages.
+
+2026-12-24 | qui-a53p | 10 P2 | 44303ab mail/mime.blood:178–179,209–228 | open
+A CLI message with a 5,000-character line was accepted and delivered.
+Python poplib authenticated and reported STAT but failed RETR with
+"line too long". Both plain and multipart text use unwrapped 8bit data.
+Select a line-bounded MIME transfer encoding for long generated text
+before signing. Test the decoded text with a real POP3 client.
+
+2026-12-24 | qui-a53p | 11 P2 | 44303ab storage/files.blood:6–12,120–126 | open
+A stop between linking a new record and unlinking its temporary name
+can leave two links to one inode. Simulated that disk state on a valid
+delivery using a same-directory .tmp-<nonce> link. The inbox listing
+failed and the new message could not be read. Removing the temporary
+link restored both messages. The queue uses the same listing checks in
+storage/inbox.blood:15–26. Use atomic no-replace publication or narrowly
+recover matching internal temp links under lock. Retain the general
+hard-link checks. No real power failure was induced.
+
+2026-12-24 | qui-a53p | 12 P2 | 44303ab app/supervisor.blood:18–21,57–63 | open
+The children share the foreground process group. Sending SIGINT to the
+entire test service group, as with Ctrl+C, left its signed registration
+discoverable even though the supervisor exited 0. Signaling only the
+parent withdrew it. Isolate child groups or handle termination in every
+worker so the incoming worker can complete withdrawal before exit.
+
+2026-12-24 | qui-a53p | 13 P2 | 44303ab app/settings.blood:47–75 | open
+Configure two different authorized keys under the same alias in the JSON
+peers object. Configuration succeeded and enqueue used the second key.
+The top-level duplicate check does not examine peers before map decoding.
+A misspelled ownerport in relay was also silently dropped. Reject duplicate
+aliases and unknown nested fields before replacing the previous config.
+
+2026-12-24 | qui-a53p | 14 P3 | 44303ab agent/routes.blood:14–31 | open
+Submit an SMTP message with the Subject split across a header and a
+whitespace-prefixed continuation. Both parts reached the raw mailbox.
+The HTTP summary displayed only the first part. Unfold header values
+when preparing summaries and retain the original signed MIME bytes.
+
+2026-12-24 | qui-a53p | 15 P3 | 44303ab release/package.sh:14–21,58–78 | open
+From a clean checkout of 44303ab, package the prior 3aee6a6 executable.
+The new manifest declares clean 44303ab sources with exactly the old
+binary digest. The script checks architecture but reads source and compiler
+details from the packaging environment. A stale local build can be
+mislabeled. Bind a build-time manifest to the executable digest or build
+from the selected revision during packaging. The CI jobs built fresh
+executables. This was reproduced with a separate local test archive.
+
+2026-12-24 | qui-a53p | 16 P1 | libudx c45c02d stream.blood:268,288–300,345–347,367 | open
+After 18 single-byte writes with a 40 ms round trip, send 22 one-byte
+frames together. Deliver odd offsets first and even offsets 15 ms later.
+No data is lost. Eleven staggered selective acknowledgments trigger a
+DESTROY at 2050 ms even though all 22 bytes reached the reader by 2045 ms.
+The sender rejects the cumulative ACK at 2065 ms. Reproduced on VM and
+native with unchanged stream implementations. Repairs for different gaps
+consume one shared retry budget. Count failed rounds per outstanding gap
+and test reordering before a repair has had time to return.
+
+2026-12-24 | qui-a53p | 17 P2 | blind-relay 06bf399 live.blood:96–108 | open
+Delay the second final data acknowledgment by 25 ms on its relay-to-client
+hop in the native mixed fixture. The relay reported success but one client
+reported disconnection on seven of seven trials. The undelayed control
+passed. forward.blood:54–60 treats forwarding as completion. The immediate
+control reset can overtake data and fail the peer in hyperdht ffe1426
+relay.blood:63–65. Allow a bounded drain before tearing down the control.
+
+2026-12-24 | qui-a53p | 18 P2 | libudx c45c02d mux.blood:125–140,171–185 | open
+Migrate a stream from remote ID 2 to ID 3 while all 64 slots are active.
+A challenge and 63 other frames fill one send batch. An ACK generated
+from data on the old path stays queued. The next receive batch confirms
+migration before the ACK drains. Router.poll sent it to the new endpoint
+with ID 2, which can refer to an unrelated stream. Reproduced on VM and
+native with the in-memory router. Rebuild queued ACKs on migration or
+keep each encoded datagram bound to its original endpoint.
+
+2026-12-24 | qui-a53p | 19 P3 | 44303ab release/smoke.sh:89,128 | open
+A failed queue read can pass both empty-queue assertions. With one empty
+.msg file in a temporary queue, the queue command returned 1 and no stdout.
+The shell's -z test still succeeded with errexit enabled. Capture output
+in a standalone assignment and require success before checking emptiness.
+
+2026-12-24 | qui-a53p | 08 additional evidence | blind-relay 06bf399 live.blood:35–49 | open
+After both controls opened, the first client requested pairing and ended
+its write half. The second submitted a matching request 80 ms later.
+Both received pairing confirmation for the abandoned session immediately
+before the native relay reported disconnection.
+
+2026-12-24 | qui-a53p | 20 P3 | 44303ab interop/app/verify.mjs:43–49 | open
+Set TMPDIR to a symlink to a temporary directory. Four of five app cases
+failed during identity initialization. All five passed with the canonical
+path to that same directory. The store intentionally refuses symlink
+components. Resolve the test directory in fixture setup as the hosted
+workflow does, retaining the production path checks.
