@@ -557,3 +557,21 @@ before linkat could strand the private partial. Cancellation after linkat
 could mark an already visible file cancelled and leave two links. Recover
 the publication intent before cancellation. Retry occupied names without
 overwriting them. interop/store/transfers.mjs covers five crash states.
+
+2026-12-24 | qui-yrgp | cba896e agent/events.blood, agent/http.blood | reproduced
+Start agent, enqueue from a separate CLI and observe no SSE notification.
+After one HTTP submission in each of two successive server runs, both emit
+event ID 1. Reconnecting with Last-Event-ID 1 then gives no refresh hint.
+A client can silently miss updates after a restart or an external enqueue.
+
+2026-12-24 | qui-yrgp | agent/events.blood, storage/mail_events.blood, interop/agent/workflows.py | fixed
+Observe durable queue metadata, sent and cancelled IDs, and inbox delivery
+generations. Start each process with an independent numeric event cursor.
+Old or expired cursors receive a reconnect hint and fresh cursor. The
+workflow test verifies external enqueue and deletion, ring overflow, replay,
+restart and status lookup for terminal IDs.
+
+2026-12-24 | qui-yrgp | Blood 0.0.22, agent/queue_tests.blood | fixed during integration
+A test in agent/queue.blood referenced test_session from a tests-only file.
+Both engines and check passed but release build rejected the missing test
+helper. Moving the test into agent/queue_tests.blood restored the build.

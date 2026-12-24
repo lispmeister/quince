@@ -27,6 +27,10 @@ Headers are limited to 16 KiB and JSON bodies to 10 MiB. Chunked requests are re
 | DELETE /api/inbox/ID | Delete one durable message |
 | POST /api/send | Sign and queue mail to an allowed contact, returning 202 with the ID |
 | GET /api/queue | Pending recipients, IDs, attempt counts and retry times |
+| GET /api/queue/ID | Status of a queued, sent or cancelled message |
+| POST /api/queue/ID/retry | Request another attempt with the same signed bytes |
+| POST /api/queue/ID/cancel | Cancel queued mail and release its staging data |
+| POST /api/queue/clear | Confirm bulk cancellation with `{"confirm":true}` |
 | POST /api/stage | Snapshot `files` for `to` and return a one-use SMTP grant ID |
 | GET /api/transfers | Current transfer summaries. Add `?all=true` to include complete and cancelled transfers |
 | GET /api/transfers/ID | Status of one file |
@@ -49,12 +53,45 @@ The HTTP response confirms durable queuing. Delivery uses the configured
 outgoing worker or the CLI flush command. Retrieve signed MIME including
 attachments with `GET /api/inbox/ID/raw` and parse with a MIME library.
 
-Each SSE frame has a numeric ID, a type and JSON data. The service publishes `message.queued` for HTTP and SMTP sends, `message.received`
-for new inbox IDs, and `message.deleted` for removals. A comma-separated
-`types` query parameter filters events. Use the Last-Event-ID header to
-resume within the last 128 events of this process. Refresh the inbox and
-queue after a restart or reconnect hint. The server samples durable inbox
-IDs every 100 ms. Changes that cancel out between scans can be missed.
+## Delivery status and cancellation
+
+Run `quince ROOT queue` for current message IDs. Add `--all` for JSON lines
+with the destination key, `attempts`, next attempt `next_ms` in Unix
+milliseconds, `inFlight` and `reason`. HTTP returns these entries in a
+`messages` array. Use `quince ROOT queue status ID` or `GET /api/queue/ID`
+to check an individual ID even after it leaves the queue. Its `state` is
+`queued`, `sent` or `cancelled`. A sent message has a peer acknowledgement.
+Associated file transfers can still be in progress.
+
+Use `quince ROOT queue retry ID` to make a permitted job eligible immediately.
+Automatic retries wait one second, then double up to a five-minute cap.
+A blocked job needs the peer permission restored. A recipient lacking
+QFILE/1 requires a deliberate retry after an upgrade or a new inline send.
+
+Use `quince ROOT queue cancel ID` to stop future delivery attempts. This
+cannot recall a message already stored by another account. The retry
+and cancel HTTP actions accept an empty request body. They return 409
+if the operation cannot proceed, including while a worker is sending.
+`quince ROOT queue clear --confirm` targets the IDs queued when the command
+starts. CLI and HTTP bulk responses contain `cancelled` and `skipped`
+ID arrays. Check the latter for in-flight jobs or concurrent changes.
+
+## Event replay
+
+Each SSE frame has a numeric ID, a type and JSON data. Filter events with
+a comma-separated `types` query parameter. New jobs emit `message.queued`.
+Retry schedules and permission changes emit `queue.updated` with the job
+summary. Delivery and cancellation emit `message.sent` and
+`message.cancelled`. Inbox additions and removals emit `message.received`
+and `message.deleted`. Message events carry a bare `id`.
+
+Keep the event cursor separate from the message ID. Reconnect with the
+`Last-Event-ID` header to resume within the last 128 events of this
+process. A restart or expired cursor produces `reconnect-hint` with
+`refresh: true` and a fresh cursor. Refresh the inbox, queue and transfer
+lists and query individual outstanding IDs to reconcile their outcomes.
+The agent polls durable changes every 100 ms. Multiple changes between
+polls can appear as just the latest state.
 
 ## Native file transfers
 
@@ -73,7 +110,7 @@ sessions. A body containing a link by itself stays ordinary text.
 
 With the CLI use `quince ROOT enqueue bob "For review" "" --file report.pdf --file tables.csv`.
 `quince ROOT queue --all` prints JSON lines with message IDs and delivery
-details. If the recipient lacks QFILE/1, explicitly send a new message
+details. If the recipient lacks QFILE/1, cancel the original job and send a new message
 with `--inline report.pdf` or HTTP `"inline":["report.pdf"]` to include a
 small file in MIME. This reads the current local file. Check its contents
 first. Inline files count toward the 10 MiB message limit.
@@ -155,4 +192,5 @@ blood test quince_agent --engine vm
 blood test quince_agent --engine native
 blood build quince.main -o /tmp/quince
 node interop/agent/verify.mjs /tmp/quince
+python3 -B interop/agent/workflows.py /tmp/quince
 ```

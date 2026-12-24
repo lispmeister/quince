@@ -1,0 +1,28 @@
+namespace quince_agent
+
+test "Queue bulk cancellation requires an unambiguous affirmative confirmation" {
+    assert clear_confirmed("{ \"confirm\": true }")
+    for bad in ["", "{}", "true", "{\"confirm\":1}", "{\"confirm\":false}", "{\"confirm\":\"true\"}",
+        "{\"confirm\":true,\"confirm\":false}", "{\"confirm\":true,\"to\":\"bob\"}"] {
+        assert !clear_confirmed(bad)
+    }
+}
+
+test "SSE restart and replay gaps advance to a fresh cursor even when filtered" {
+    let events = events_new()
+    events.origin = 100
+    events.sequence = 100
+    publish(mut events, "message.sent", "accepted")
+    let cursors: Vec<u64> = [1, 200]
+    for stale in cursors {
+        let state = test_session()
+        state.event_cursor = stale
+        state.event_types.push("message.queued")
+        write_events(mut state, events, 0)
+        assert state.event_cursor == events.sequence
+        assert state.output.to_str()? == "id: 101\nevent: reconnect-hint\ndata: {\"refresh\":true}\n\n"
+    }
+    let request = "GET /api/events HTTP/1.1\r\nLast-Event-ID: 1"
+    assert parse_request("$request\r\nLast-Event-ID: 2", "t").is_none()
+    assert parse_request("${request}x", "t").is_none()
+}

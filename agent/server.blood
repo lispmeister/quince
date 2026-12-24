@@ -133,6 +133,7 @@ priv fn run_local(
     let hp = std.sys.Net.local_port(http)?
     let pp = std.sys.Net.local_port(pop)?
     let events = events_new()
+    if !start_events(mut events) { return 1 }
     refresh_events(mut events, root)
     let smtp: Option<std.os.Fd> = if smtp_port is .Some(port) {
         .Some(std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?)
@@ -160,6 +161,7 @@ priv fn run_local(
         }
         if now >= next_expiry {
             quince_store.expire_staged(root)
+            quince_store.recover_cancellations(root)
             next_expiry = now + 60000
         }
         if now >= next_scan {

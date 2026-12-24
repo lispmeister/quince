@@ -185,7 +185,10 @@ priv fn route(
         transfer_list(mut state, root, req.query)
     } else if req.path.starts_with("/api/transfers/") {
         transfer_action(mut state, root, req)
+    } else if req.path.starts_with("/api/queue/") {
+        queue_request(mut state, root, req, body)
     } else if req.method == "GET" && req.path == "/api/queue" {
+        if !req.query.is_empty() { problem(mut state, 400, "unknown queue parameter"); return }
         let .Ok(entries) = try quince_store.scheduled(root, std.u64.MAX) else {
             problem(mut state, 500, "queue unavailable")
             return

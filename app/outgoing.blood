@@ -25,12 +25,13 @@ priv fn attachment(path: str) -> Option<quince_mail.Attachment> needs { std.os.L
     })
 }
 
-priv fn transmit(seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, mime: str, mut unsupported: bool) -> bool
-    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random }
+priv fn transmit(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, mime: str, mut unsupported: bool) -> bool
+    needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let client = dial(seed, remote, peer, true)?
     defer hyperdht.direct_close(move client)
+    if !quince_store.allowed(root, std.enc.hex_str(remote)) { return false }
     quince_delivery.send_status(mut client, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
@@ -40,7 +41,7 @@ priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
 {
     if !quince_store.allowed(root, std.enc.hex_str(remote)) { return 1 }
     let unsupported = false
-    let delivered = transmit(seed, remote, peer, mime, mut unsupported) ?? false
+    let delivered = transmit(root, seed, remote, peer, mime, mut unsupported) ?? false
     if delivered {
         if !quince_store.sent(root, id) { return 1 }
         std.sys.Stdio.write_out("sent $id\n")?
@@ -66,6 +67,8 @@ priv fn compose(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
         std.sys.Stdio.write_out("queued $id\n")?
         return 0
     }
+    let .Ok(guard) = try quince_store.begin_delivery(root, id) else { return 1 }
+    defer std.os.close_quiet(move guard)
     attempt(root, seed, remote, peer, id, mime)?
 }
 
@@ -102,7 +105,15 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
         let status: u8 = 0
         for entry in jobs {
             if entry.to != recipient { continue }
-            let .Some(job) = quince_store.queued(root, entry) else { return 1 }
+            let guard = quince_store.begin_delivery(root, entry.id) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.ENOENT || code == std.os.EAGAIN { continue }
+                    return 1
+                }
+            }
+            defer std.os.close_quiet(move guard)
+            let .Ok(selected) = try quince_store.claim_contents(root, entry) else { return 1 }
+            let .Some(job) = move selected else { continue }
             let result = attempt(root, seed, remote, peer, job.id, job.mime)?
             if result == 1 { return 1 }
             if result != 0 { status = result }

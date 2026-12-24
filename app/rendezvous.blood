@@ -184,7 +184,15 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
         for entry in jobs {
             if !parent_running() { return 0 }
             if !quince_store.allowed(root, entry.to) { continue }
-            let .Some(job) = quince_store.queued(root, entry) else { return 1 }
+            let guard = quince_store.begin_delivery(root, entry.id) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.ENOENT || code == std.os.EAGAIN { continue }
+                    return 1
+                }
+            }
+            defer std.os.close_quiet(move guard)
+            let .Ok(selected) = try quince_store.claim_contents(root, entry) else { return 1 }
+            let .Some(job) = move selected else { continue }
             let .Some(remote) = key(job.to) else { return 1 }
             let unsupported = false
             let ok = send_by_key(root, cfg, seed, remote, job.mime, mut unsupported) ?? false

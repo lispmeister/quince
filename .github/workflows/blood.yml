@@ -92,6 +92,7 @@ jobs:
           node interop/app/service.mjs "$RUNNER_TEMP/quince"
           python3 -I -B interop/app/directory.py "$RUNNER_TEMP/quince"
           node interop/agent/verify.mjs "$RUNNER_TEMP/quince"
+          python3 -I -B interop/agent/workflows.py "$RUNNER_TEMP/quince"
           node interop/delivery/peer.mjs "$RUNNER_TEMP/quince"
           node interop/delivery/files.mjs "$RUNNER_TEMP/quince"
           python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince"

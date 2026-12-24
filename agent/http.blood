@@ -57,7 +57,11 @@ priv fn parse_request(headers: str, token: str) -> Option<Request> {
                 req.range = move value
             },
             "transfer-encoding" => return .None,
-            "last-event-id" => req.replay = decimal(value),
+            "last-event-id" => {
+                if req.replay.is_some() { return .None }
+                let .Some(cursor) = decimal(value) else { return .None }
+                req.replay = .Some(cursor)
+            },
             _ => {}
         }
     }
@@ -79,6 +83,7 @@ priv fn respond(mut state: Session, code: u16, content_type: str, body: str) {
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
+        409 => "Conflict",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
         _ => "Internal Server Error"
@@ -102,10 +107,6 @@ priv fn subscribe(mut state: Session, req: Request, events: Events) {
     state.protocol = .Events
     state.output.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n")
     state.event_cursor = req.replay.unwrap_or(events.sequence)
-    if state.event_cursor > events.sequence {
-        state.event_cursor = 0
-        state.output.push_str("event: reconnect-hint\ndata: {\"refresh\":true}\n\n")
-    }
     let kinds = parameter(req.query, "types")
     if !kinds.is_empty() { state.event_types = kinds.split(",") }
     write_events(mut state, events, 0)

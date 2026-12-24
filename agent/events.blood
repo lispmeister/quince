@@ -7,18 +7,39 @@ priv struct Event {
 }
 
 priv struct Events {
-    known: Set<str>
+    known: Map<str, str>
     transfers: Map<str, str>
+    queue: Map<str, str>
+    outcomes: Map<str, str>
+    versions: quince_store.MailVersions = quince_store.MailVersions {}
+    polls: u64 = 0
     started: bool = false
+    origin: u64 = 0
     sequence: u64 = 0
     history: Vec<Event> = []
 }
 
 priv fn events_new() -> Events {
-    Events { known: Set.new<str>(), transfers: Map.new<str, str>() }
+    Events {
+        known: Map.new<str, str>(), transfers: Map.new<str, str>(),
+        queue: Map.new<str, str>(), outcomes: Map.new<str, str>()
+    }
+}
+
+// A per-process starting point keeps old event cursors distinguishable
+// across restarts. Leave room below the JavaScript safe integer limit.
+priv fn start_events(mut events: Events) -> bool needs { std.sys.Random } {
+    let .Ok(raw) = try std.sys.Random.bytes(8) else { return false }
+    if raw.len() != 8 { return false }
+    events.origin = 1 + (std.bytes.load_u64_le(raw, 0) & 0x000fffffffffffff)
+    events.sequence = events.origin
+    true
 }
 
 priv fn publish(mut events: Events, kind: str, id: str) {
+    // HTTP and SMTP have already queued this message. The next directory
+    // scan must not repeat the same event when it learns the retry time.
+    if kind == "message.queued" { events.queue.insert(id.clone(), "") }
     publish_json(mut events, kind, "{\"id\":${std.json.encode(id)}}")
 }
 
@@ -30,10 +51,8 @@ priv fn publish_json(mut events: Events, kind: str, payload: str) {
     events.history.push(Event { sequence, kind: kind.clone(), frame: move frame })
 }
 
-// Only publish durable snapshots. A gap in the bounded history is
-// recoverable through GET /api/transfers?all=true.
-priv fn refresh_transfers(mut events: Events, root: str) needs { std.os.Libc } {
-    let .Some(entries) = transfer_views(root, true) else { return }
+priv fn refresh_transfers(mut events: Events, root: str) -> bool needs { std.os.Libc } {
+    let .Some(entries) = transfer_views(root, true) else { return false }
     let next = Map.new<str, str>()
     for entry in entries {
         let data = std.json.encode(entry)
@@ -43,28 +62,83 @@ priv fn refresh_transfers(mut events: Events, root: str) needs { std.os.Libc } {
         next.insert(entry.id.clone(), move data)
     }
     events.transfers = move next
+    true
 }
 
-// Inbox writers may be separate processes. Diff durable IDs before notifying
-// readers. A transient storage failure must not look like deletion of all mail.
-priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc } {
-    refresh_transfers(mut events, root)
-    let .Some(ids) = quince_store.inbox(root) else { return }
-    let next = Set.new<str>()
-    for id in ids {
-        let _ = next.insert(id.clone())
-        if events.started && !events.known.contains(id) { publish(mut events, "message.received", id) }
+priv fn refresh_queue(mut events: Events, root: str) -> bool needs { std.os.Libc } {
+    let .Ok(jobs) = try quince_store.scheduled(root, std.u64.MAX) else { return false }
+    let next = Map.new<str, str>()
+    for job in jobs {
+        let id = job.id
+        let status = "${job.attempts}:${job.next_ms}:${job.reason}"
+        let previous = events.queue.lookup(id)
+        if events.started {
+            if previous.is_none() { publish(mut events, "message.queued", id) }
+            let prior = previous.unwrap_or("")
+            if prior != status && (!prior.is_empty() || job.attempts != 0 || !job.reason.is_empty() || job.next_ms == 0) {
+                publish_json(mut events, "queue.updated", std.json.encode(job))
+            }
+        }
+        next.insert(id.clone(), move status)
     }
+    events.queue = move next
+    true
+}
+
+priv fn refresh_outcomes(mut events: Events, root: str) -> bool needs { std.os.Libc } {
+    let .Some(next) = quince_store.queue_outcomes(root) else { return false }
+    if events.started {
+        for (id, kind) in next.entries() {
+            if !events.outcomes.contains(id) { publish(mut events, "message.$kind", id) }
+        }
+    }
+    events.outcomes = move next
+    true
+}
+
+// Inbox writers may be separate processes. Diff durable generations before
+// notifying readers. A transient failure must never look like mass deletion.
+priv fn refresh_inbox(mut events: Events, root: str) -> bool needs { std.os.Libc } {
+    let .Some(next) = quince_store.inbox_versions(root) else { return false }
     let old = std.mem.replace(mut events.known, move next)
-    for id in old.items_view() {
-        if !events.known.contains(id) { publish(mut events, "message.deleted", id) }
+    if events.started {
+        for (id, version) in old.entries() {
+            if events.known.get_view(id) != .Some(version) { publish(mut events, "message.deleted", id) }
+        }
+        let added: Vec<str> = []
+        for (id, version) in events.known.entries() {
+            if old.get_view(id) != .Some(version) { added.push(id.clone()) }
+        }
+        for id in added { publish(mut events, "message.received", id) }
+    }
+    true
+}
+
+priv fn refresh_events(mut events: Events, root: str) needs { std.os.Libc } {
+    let current = quince_store.mail_versions(root)
+    let full = events.polls == 0
+    events.polls = (events.polls + 1) % 100
+    if (full || current.queue != events.versions.queue) && refresh_queue(mut events, root) {
+        events.versions.queue = move current.queue
+    }
+    if (full || current.outcomes != events.versions.outcomes) && refresh_outcomes(mut events, root) {
+        events.versions.outcomes = move current.outcomes
+    }
+    if (full || current.inbox != events.versions.inbox) && refresh_inbox(mut events, root) {
+        events.versions.inbox = move current.inbox
+    }
+    if (full || current.transfers != events.versions.transfers) && refresh_transfers(mut events, root) {
+        events.versions.transfers = move current.transfers
     }
     events.started = true
 }
 
 priv fn write_events(mut state: Session, events: Events, idle_ms: u64) {
-    if !events.history.is_empty() && state.event_cursor < events.history[0].sequence - 1 {
-        state.output.push_str("event: reconnect-hint\ndata: {\"refresh\":true}\n\n")
+    if state.event_cursor < events.origin || state.event_cursor > events.sequence ||
+       (!events.history.is_empty() && state.event_cursor < events.history[0].sequence - 1) {
+        state.event_cursor = events.sequence
+        state.output.push_str("id: ${events.sequence}\nevent: reconnect-hint\ndata: {\"refresh\":true}\n\n")
+        return
     }
     for event in events.history {
         if event.sequence <= state.event_cursor { continue }

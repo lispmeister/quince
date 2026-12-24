@@ -1,0 +1,62 @@
+namespace quince_store
+
+// Local writers publish with atomic directory updates. Use directory times
+// as a cache hint for event polling. The agent additionally does periodic
+// full scans for filesystems with coarse timestamps.
+pub struct MailVersions {
+    pub inbox: str = ""
+    pub queue: str = ""
+    pub outcomes: str = ""
+    pub transfers: str = ""
+}
+
+priv fn version_of(base: std.os.DirFd, name: str) -> str needs { std.os.Libc } {
+    let .Ok(st) = try base.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) else { return "" }
+    if !private_mode(st, true) { return "" }
+    let mt = std.sys.stat_mtime(st)
+    "${std.sys.stat_ino(st)}.${mt.sec}.${mt.nsec}"
+}
+
+pub fn mail_versions(root: str) -> MailVersions needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return MailVersions {} }
+    defer std.os.DirFd.close_quiet(move base)
+    let contacts = version_of(base, "contacts")
+    MailVersions {
+        inbox: version_of(base, "inbox"),
+        queue: "${version_of(base, "queue")}/$contacts",
+        transfers: "${version_of(base, "transfers")}/$contacts",
+        outcomes: "${version_of(base, "sent")}/${version_of(base, "cancelled")}"
+    }
+}
+
+// Read only generation headers, never the mailbox bodies. A rapid deletion
+// and redelivery can leave the same ID in both snapshots.
+pub fn inbox_versions(root: str) -> Option<Map<str, str>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "inbox") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { return .None }
+    let versions = Map.new<str, str>()
+    for id in names {
+        let .Ok(head) = try read_record(dir, "$id.msg", INBOX_LIMIT, .Some(64)) else { return .None }
+        let .Some(generation) = inbox_generation(head) else { return .None }
+        versions.insert(id.clone(), move generation)
+    }
+    .Some(move versions)
+}
+
+// Include terminal records even when the entire send took less than one
+// poll interval. Avoid reading any MIME data from the sent archive.
+pub fn queue_outcomes(root: str) -> Option<Map<str, str>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let outcomes = Map.new<str, str>()
+    for kind in ["sent", "cancelled"] {
+        let .Ok(dir) = try folder(base, kind) else { return .None }
+        defer std.os.DirFd.close_quiet(move dir)
+        let .Some(names) = ids(dir) else { return .None }
+        for id in names { outcomes.insert(id.clone(), kind.clone()) }
+    }
+    .Some(move outcomes)
+}

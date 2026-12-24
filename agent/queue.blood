@@ -1,0 +1,53 @@
+namespace quince_agent
+
+pub fn queue_item(root: str, id: str) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(status) = quince_store.mail_status(root, id)? else { return .None }
+    .Some(match status {
+        .Queued(entry) => std.json.encode(entry),
+        .Sent => "{\"id\":${std.json.encode(id)},\"state\":\"sent\"}",
+        .Cancelled => "{\"id\":${std.json.encode(id)},\"state\":\"cancelled\"}"
+    })
+}
+
+priv fn clear_confirmed(body: str) -> bool {
+    let .Ok(doc) = try std.json.Doc.parse(body) else { return false }
+    let node = doc.root()
+    if !node.is_object() || node.len() != 1 { return false }
+    let .Some(confirm) = node.get("confirm") else { return false }
+    confirm.as_bool() == .Some(true)
+}
+
+priv fn queue_request(mut state: Session, root: str, req: Request, body: str)
+    needs { std.os.Libc, std.sys.Random }
+{
+    if !req.query.is_empty() { problem(mut state, 400, "unknown queue parameter"); return }
+    let parts = req.path["/api/queue/".len()..].clone().split("/")
+    if req.method == "POST" && parts.len() == 1 && parts[0] == "clear" {
+        if !clear_confirmed(body) { problem(mut state, 400, "set confirm to true to cancel queued mail"); return }
+        let .Some(result) = quince_store.clear_queue(root) else { problem(mut state, 500, "queue unavailable"); return }
+        json(mut state, 200, std.json.encode(result))
+        return
+    }
+    if req.method == "GET" && parts.len() == 1 {
+        let .Ok(result) = try queue_item(root, parts[0]) else {
+            problem(mut state, 500, "queue unavailable")
+            return
+        }
+        let .Some(item) = move result else { problem(mut state, 404, "message not found"); return }
+        json(mut state, 200, item)
+        return
+    }
+    if req.method != "POST" || parts.len() != 2 || (parts[1] != "cancel" && parts[1] != "retry") {
+        problem(mut state, 404, "not found")
+        return
+    }
+    if !body.is_empty() { problem(mut state, 400, "expected an empty request body"); return }
+    let id = parts[0]
+    if parts[1] == "cancel" {
+        if !quince_store.cancel_mail(root, id) { problem(mut state, 409, "message unavailable or in flight"); return }
+        json(mut state, 200, "{\"cancelled\":true,\"id\":${std.json.encode(id)}}")
+    } else {
+        if !quince_store.retry_now(root, id) { problem(mut state, 409, "message unavailable, blocked or in flight"); return }
+        json(mut state, 202, "{\"queued\":true,\"id\":${std.json.encode(id)}}")
+    }
+}

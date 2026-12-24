@@ -1,0 +1,131 @@
+namespace quince_store
+
+// The file persists across a crash, but its kernel lock does not. A sender
+// holds the lock from selection through the peer reply and the local state
+// change. Never hold the account lock while a network session is active.
+priv fn claim_job(dir: std.os.DirFd, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    if !valid_id(id) { fail std.os.Errno { code: std.os.EINVAL } }
+    let name = "$id.msg"
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(name, flags, 0)?
+    errdefer std.os.close_quiet(move fd)
+    if !checked_file(dir, name, fd.fstat()?) { fail std.os.Errno { code: std.os.EPERM } }
+    std.os.flock(fd, .ExclusiveNonBlocking)?
+    move fd
+}
+
+pub fn begin_delivery(root: str, id: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let base = delivery_base(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    let dir = folder(base, "queue")?
+    defer std.os.DirFd.close_quiet(move dir)
+    claim_job(dir, id)?
+}
+
+priv fn in_flight(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = claim_job(dir, id) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN { return true }
+            fail std.os.Errno { code }
+        }
+    }
+    std.os.close_quiet(move fd)
+    false
+}
+
+/// Reschedule the existing signed bytes without resetting the attempt
+/// counter. A changed alias cannot alter a queued message's destination.
+pub fn retry_now(root: str, id: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "queue") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(guard) = try claim_job(dir, id) else { return false }
+    defer std.os.close_quiet(move guard)
+    let .Some(job) = load_job(dir, id) else { return false }
+    if !granted_locked(base, job.to) { return false }
+    save_job(dir, id, job.to, job.mime, job.attempts, 0, true)
+}
+
+// A durable rename stops delivery immediately. Keep the original job until
+// its file snapshots have been released, so cleanup can resume after death.
+priv fn retire(root: str, id: str) -> bool needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "queue") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(guard) = try claim_job(dir, id) else { return false }
+    defer std.os.close_quiet(move guard)
+    let .Ok(cancelled) = try folder(base, "cancelled") else { return false }
+    defer std.os.DirFd.close_quiet(move cancelled)
+    let name = "$id.msg"
+    if exists(cancelled, name) != .Some(false) || load_job(dir, id).is_none() { return false }
+    if (try dir.rename_at_bytes(name, cancelled, name)).is_err() { return false }
+    (try cancelled.sync()).is_ok() && (try dir.sync()).is_ok()
+}
+
+priv fn retired_job(root: str, id: str) -> Option<Queued> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "cancelled") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    load_job(dir, id)
+}
+
+priv fn finish_cancellation(root: str, id: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Some(job) = retired_job(root, id) else { return false }
+    let .Some(files) = quince_mail.offers(job.mime) else { return false }
+    for file in files {
+        let .Some(item) = transfer_summary(root, file.id) else { return false }
+        if !item.outgoing || item.offer.message != id || item.offer.recipient != job.to { return false }
+        if item.state != "complete" && !control_transfer(root, file.id, "cancel") { return false }
+    }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "cancelled") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    // Keep an empty private receipt so a cancelled ID cannot be replayed.
+    (try persist(dir, "$id.msg", [], true)).is_ok()
+}
+
+pub fn cancel_mail(root: str, id: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    if !retire(root, id) { return false }
+    let _ = finish_cancellation(root, id)
+    true
+}
+
+priv fn interrupted_deletions(root: str) -> Vec<str> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return [] }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "cancelled") else { return [] }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { return [] }
+    let pending: Vec<str> = []
+    for id in names {
+        let .Ok(st) = try dir.fstatat("$id.msg", std.os.AT_SYMLINK_NOFOLLOW) else { continue }
+        if std.sys.stat_size(st) > 0 { pending.push(id.clone()) }
+    }
+    move pending
+}
+
+pub fn recover_cancellations(root: str) needs { std.os.Libc, std.sys.Random } {
+    for id in interrupted_deletions(root) { let _ = finish_cancellation(root, id) }
+}
+
+@derive(std.Json)
+pub struct QueueReport {
+    pub cancelled: Vec<str> = []
+    pub skipped: Vec<str> = []
+}
+
+/// Snapshot the selected IDs first. Leave newly queued jobs alone and
+/// report any in-flight jobs or other concurrent changes to the caller.
+pub fn clear_queue(root: str) -> Option<QueueReport> needs { std.os.Libc, std.sys.Random } {
+    let .Ok(names) = try queue_names(root) else { return .None }
+    let report = QueueReport {}
+    for id in names {
+        if cancel_mail(root, id) { report.cancelled.push(id.clone()) }
+        else { report.skipped.push(id.clone()) }
+    }
+    .Some(move report)
+}

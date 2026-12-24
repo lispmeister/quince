@@ -16,6 +16,8 @@ pub struct Pending {
     pub attempts: u64
     pub next_ms: u64
     pub reason: str = ""
+    pub inFlight: bool = false
+    pub state: str = "queued"
 }
 
 // The outgoing record is a 64-hex recipient, two little-endian u64 fields,
@@ -56,6 +58,9 @@ pub fn enqueue(root: str, to: str, mime: str, now_ms: u64) -> bool needs { std.o
     let .Ok(archive) = try folder(base, "sent") else { return false }
     defer std.os.DirFd.close_quiet(move archive)
     if exists(archive, "$id.msg") != .Some(false) { return false }
+    let .Ok(cancelled) = try folder(base, "cancelled") else { return false }
+    defer std.os.DirFd.close_quiet(move cancelled)
+    if exists(cancelled, "$id.msg") != .Some(false) { return false }
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
     save_job(dir, id, key, mime, 0, now_ms, false)
@@ -68,6 +73,47 @@ priv fn queue_names(root: str) -> Vec<str> needs { std.os.Libc } fails { std.os.
     defer std.os.DirFd.close_quiet(move dir)
     let .Some(names) = ids(dir) else { fail std.os.Errno { code: std.os.EIO } }
     move names
+}
+
+priv fn pending_header(
+    base: std.os.DirFd, dir: std.os.DirFd, id: str, head: std.bytes.Bytes, inspect: bool
+) -> Pending needs { std.os.Libc } fails { std.os.Errno } {
+    let .Ok(to) = try head.to_str_range(0, 64) else { fail std.os.Errno { code: std.os.EIO } }
+    if canonical_key(to) != .Some(to.clone()) { fail std.os.Errno { code: std.os.EIO } }
+    let next_ms = std.bytes.load_u64_le(head, 72)
+    let reason = if !granted_locked(base, to) { "blocked" }
+        else if next_ms == std.u64.MAX { "unsupported QFILE/1" }
+        else { "" }
+    let busy = inspect && in_flight(dir, id)?
+    Pending {
+        id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64),
+        next_ms, reason, inFlight: busy
+    }
+}
+
+pub enum MailStatus { Queued { entry: Pending }, Sent, Cancelled }
+
+/// Reconcile a previously accepted message ID even if the SSE connection
+/// missed its final transition. Read all locations under one account lock.
+pub fn mail_status(root: str, id: str) -> Option<MailStatus> needs { std.os.Libc } fails { std.os.Errno } {
+    if !valid_id(id) { return .None }
+    let base = locked(root)?
+    defer std.os.DirFd.close_quiet(move base)
+    let dir = folder(base, "queue")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = "$id.msg"
+    let .Some(queued) = exists(dir, name) else { fail std.os.Errno { code: std.os.EIO } }
+    if queued {
+        let head = read_record(dir, name, 80 + quince_mail.MAX_MAIL_BYTES, .Some(80))?
+        return .Some(.Queued(pending_header(base, dir, id, head, true)?))
+    }
+    for kind in ["sent", "cancelled"] {
+        let archive = folder(base, kind)?
+        defer std.os.DirFd.close_quiet(move archive)
+        let .Some(found) = exists(archive, name) else { fail std.os.Errno { code: std.os.EIO } }
+        if found { return if kind == "sent" { .Some(.Sent) } else { .Some(.Cancelled) } }
+    }
+    .None
 }
 
 /// Read only fixed-size queue metadata. Limit each account lock to one
@@ -91,14 +137,8 @@ pub fn scheduled(root: str, now_ms: u64) -> Vec<Pending> needs { std.os.Libc } f
                     fail std.os.Errno { code }
                 }
             }
-            let .Ok(to) = try head.to_str_range(0, 64) else { fail std.os.Errno { code: std.os.EIO } }
-            if canonical_key(to) != .Some(to.clone()) { fail std.os.Errno { code: std.os.EIO } }
-            let next_ms = std.bytes.load_u64_le(head, 72)
-            if next_ms <= now_ms {
-                let reason = if !granted_locked(base, to) { "blocked" }
-                    else if next_ms == std.u64.MAX { "unsupported QFILE/1" }
-                    else { "" }
-                jobs.push(Pending { id: id.clone(), to: move to, attempts: std.bytes.load_u64_le(head, 64), next_ms, reason })
+            if std.bytes.load_u64_le(head, 72) <= now_ms {
+                jobs.push(pending_header(base, dir, id, head, now_ms == std.u64.MAX)?)
             }
         }
         at = end
@@ -115,12 +155,18 @@ priv fn delivery_base(root: str) -> std.os.DirFd needs { std.os.Libc } fails { s
 /// Fetch and validate one body immediately before sending. Never deliver
 /// to a destination other than the one the caller authorized.
 pub fn queued(root: str, expected: Pending) -> Option<Queued> needs { std.os.Libc } {
-    if !valid_id(expected.id) { return .None }
-    let .Ok(base) = try delivery_base(root) else { return .None }
+    claim_contents(root, expected) ?? .None
+}
+
+// A retry request can change next_ms between a directory scan and claim.
+// A stale selection is harmless. Malformed storage still fails the worker.
+pub fn claim_contents(root: str, expected: Pending) -> Option<Queued> needs { std.os.Libc } fails { std.os.Errno } {
+    if !valid_id(expected.id) { fail std.os.Errno { code: std.os.EINVAL } }
+    let base = delivery_base(root)?
     defer std.os.DirFd.close_quiet(move base)
-    let .Ok(dir) = try folder(base, "queue") else { return .None }
+    let dir = folder(base, "queue")?
     defer std.os.DirFd.close_quiet(move dir)
-    let .Some(job) = load_job(dir, expected.id) else { return .None }
+    let .Some(job) = load_job(dir, expected.id) else { fail std.os.Errno { code: std.os.EIO } }
     if job.to != expected.to || job.attempts != expected.attempts || job.next_ms != expected.next_ms { return .None }
     .Some(move job)
 }
