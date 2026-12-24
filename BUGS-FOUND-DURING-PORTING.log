@@ -596,3 +596,9 @@ within 30 seconds. The SMTP and file workers could dial the same peer's
 single listener in competition and mail would enter exponential backoff.
 Coordinate initiators with the destination lock. Keep mail due while a
 file session owns it, then yield to due mail before the next file pull.
+
+2026-12-24 | qui-zdy8 | interop/app/verify.mjs | resolved
+Linux and macOS jobs 159534093261 and 159534092851 treated the new
+documented --help as an invalid command. Check exit zero, usage text
+and no account creation. Keep exit 2 checks for malformed invocations.
+All five application checks passed locally.

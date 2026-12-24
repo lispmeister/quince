@@ -134,11 +134,13 @@ test('a silent direct route falls back to an authorized encrypted relay', async 
   assert.equal(execute(relay, ['inbox']), '')
 })
 
-test('invalid commands leave no account or private keys behind', async t => {
+test('help and invalid commands leave no account or private keys behind', async t => {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'quince-invalid-'))
   t.after(() => rm(base, { recursive: true, force: true }))
   const root = join(base, 'absent')
-  for (const args of [['--help'], ['typo'], ['receive'], ['worker'], ['allow', 'bad'], ['agent', '-1', '0']]) {
+  assert.match(execute(root, ['--help']), /^Usage: quince ROOT COMMAND/)
+  await assert.rejects(access(root), { code: 'ENOENT' })
+  for (const args of [['typo'], ['receive'], ['worker'], ['allow', 'bad'], ['agent', '-1', '0']]) {
     execute(root, args, 2)
     await assert.rejects(access(root), { code: 'ENOENT' })
   }
