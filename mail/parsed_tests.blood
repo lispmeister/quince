@@ -74,3 +74,21 @@ test "M12: leading encoded character and boundary-like text remain searchable" {
     raw.push("before\r\n--partial\r\nafter\r\n--part--\r\n")
     assert parse_message(raw).text == "before\r\n--partial\r\nafter"
 }
+
+test "M14: RFC 2231 continuations identify inline files, even when malformed" {
+    let mime = "Content-Type: multipart/mixed; boundary=report\r\n\r\n--report\r\n\r\nbody\r\n"
+    mime.push("--report\r\nContent-Type: text/plain\r\nContent-Disposition: inline;\r\n")
+    mime.push(" filename*2=\"; final.txt\"; FILENAME*0*=utf-8'fr'caf%C3;\r\n filename*1*=%A9\r\n\r\nsecret\r\n")
+    mime.push("--report\r\nContent-Type: text/plain; name*1=\".txt\"; name*0=second\r\n\r\nsecret\r\n")
+    mime.push("--report\r\nContent-Type: text/plain; name*0*=utf-8''wrong; name*2*=gap\r\n\r\nsecret\r\n")
+    mime.push("--report\r\nContent-Disposition: inline; filename*=utf-8''%ZZ\r\n\r\nsecret\r\n")
+    mime.push("--report\r\nContent-Disposition: inline; filename=\"\"\r\n\r\nsecret\r\n--report--\r\n")
+    let entry = parse_message(mime)
+    assert entry.text == "body" && entry.attachments.len() == 5
+    assert entry.attachments[0].name == "café; final.txt"
+    assert entry.attachments[1].name == "second.txt"
+    for i in 2..5 { assert entry.attachments[i].name.is_empty() }
+    let params = parameters("inline; filename=\"my\\\";name.txt\"; size=20")
+    assert file_label(params, "filename") == .Some("my\";name.txt")
+    assert field(params, "size") == "20"
+}

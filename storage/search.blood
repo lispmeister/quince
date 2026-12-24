@@ -64,7 +64,7 @@ priv fn cached_bytes(root: str, id: str) -> Option<std.bytes.Bytes> needs { std.
 
 priv fn cached_view(root: str, entry: InboxRow) -> Option<quince_mail.Parsed> needs { std.os.Libc } {
     let .Some(data) = cached_bytes(root, entry.id) else { return .None }
-    if data.len() <= 66 || !std.bytes.starts_with(data, "I1") { return .None }
+    if data.len() <= 66 || !std.bytes.starts_with(data, "I2") { return .None }
     let bytes = data.view_of()[66..]
     let .Ok(hash) = try data.to_str_range(2, 66) else { return .None }
     if hash != fingerprint(bytes) { return .None }
@@ -82,7 +82,7 @@ priv fn cache_view(root: str, entry: InboxRow, view: quince_mail.Parsed) -> bool
         revision: entry.revision.clone(), view: view.clone()
     })
     if json.len() + 66 > SEARCH_LIMIT { return false }
-    let encoded = "I1${fingerprint(json)}"
+    let encoded = "I2${fingerprint(json)}"
     encoded.push(json)
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)

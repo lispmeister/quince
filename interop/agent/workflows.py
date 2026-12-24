@@ -406,6 +406,9 @@ def mail_clients(base, cli, stack):
     inline["From"], inline["To"], inline["Subject"] = sender, recipient, "Résumé ✉"
     inline.set_content(text, cte="8bit")
     inline.add_attachment(binary, maintype="application", subtype="octet-stream", filename="inline.bin")
+    continued = "Béatrice-2026-Project-Résumé-(draft).longer-montréal-filename-2026.txt"
+    inline.add_attachment("hidden-file-bytes", subtype="plain", disposition="inline", filename=continued)
+    assert b"filename*1*=" in inline.as_bytes()
     with closing(Events(a, "message.queued,message.sent")) as sent:
         with smtplib.SMTP(HOST, a.ports["smtp_port"], timeout=10) as smtp:
             smtp.ehlo()
@@ -444,8 +447,13 @@ def mail_clients(base, cli, stack):
         msg = retrieve(pop, b, numbers[first], first)
         assert str(msg["Subject"]) == "Résumé ✉"
         assert msg.get_body().get_content().replace("\r\n", "\n") == text
-        attachment, = msg.iter_attachments()
+        attachment, named = msg.iter_attachments()
         assert attachment.get_payload(decode=True) == binary
+        assert named.get_filename() == continued and named.get_content().strip() == "hidden-file-bytes"
+        parsed = b.api("inbox/" + first)
+        assert [p["name"] for p in parsed["attachments"]] == ["inline.bin", continued]
+        assert "hidden-file-bytes" not in parsed["text"]
+        assert b.api("inbox?q=hidden-file-bytes")["total"] == 0
         outside = retrieve(pop, b, numbers[second], second)
         assert "X-Quince-Stage" not in outside
         assert any(p.get_content_type() == "application/vnd.quince.files+json" for p in outside.walk())

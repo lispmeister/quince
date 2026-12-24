@@ -133,39 +133,98 @@ priv fn media_kind(value: str) -> str {
     std.text.ascii_lower_str(value[..end].trim())
 }
 
-priv fn attribute(header: str, name: str) -> str {
-    let .Ok(first) = try header.find(";") else { return "" }
+// Scan once through quoted parameter values. A semicolon or escaped
+// double quote inside a filename is part of that value.
+priv fn parameters(header: str) -> Vec<Header> {
+    let result: Vec<Header> = []
+    let .Ok(first) = try header.find(";") else { return [] }
     let at = first + 1
     while at < header.len() {
-        let .Ok(eq) = try header.find_from("=", at) else { break }
-        let key = header[at..eq].trim()
-        let start = eq + 1
-        while start < header.len() && (header.byte(start) == ' ' || header.byte(start) == 9) { start += 1 }
-        let quoted = start < header.len() && header.byte(start) == '"'
-        if quoted { start += 1 }
-        let end = header.find_from(if quoted { "\"" } else { ";" }, start) ?? header.len()
-        if std.text.eq_ignore_ascii_case(key, name) { return header[start..end].trim() }
-        if !quoted { at = end + 1; continue }
-        let .Ok(next) = try header.find_from(";", end) else { break }
-        at = next + 1
-    }
-    ""
-}
-
-priv fn file_label(disposition: str, kind: str) -> str {
-    let encoded = attribute(disposition, "filename*")
-    if encoded.is_empty() { encoded = attribute(kind, "name*") }
-    if !encoded.is_empty() {
-        if (try encoded.find("''")) is .Ok(at) {
-            if (try std.enc.percent_decode_bytes(encoded[at + 2..])) is .Ok(bytes) {
-                if decoded_bytes(bytes, encoded[..at]) is .Some(name) { return move name }
+        let start = at
+        while at < header.len() && header.byte(at) != '=' && header.byte(at) != ';' { at += 1 }
+        let name = std.text.ascii_lower_str(header[start..at].trim())
+        let value = ""
+        if at < header.len() && header.byte(at) == '=' {
+            at += 1
+            while at < header.len() && (header.byte(at) == ' ' || header.byte(at) == 9) { at += 1 }
+            if at < header.len() && header.byte(at) == '"' {
+                at += 1
+                let bytes = std.bytes.Bytes.new()
+                while at < header.len() && header.byte(at) != '"' {
+                    if header.byte(at) == '\\' && at + 1 < header.len() { at += 1 }
+                    bytes.push_byte(header.byte(at))
+                    at += 1
+                }
+                value = bytes.to_str() ?? ""
+                at = header.find_from(";", at) ?? header.len()
+            } else {
+                let end = header.find_from(";", at) ?? header.len()
+                value = header[at..end].trim()
+                at = end
             }
         }
-        return move encoded
+        result.push(Header { name: move name, value: move value })
+        at += 1
     }
-    let name = attribute(disposition, "filename")
-    if !name.is_empty() { return display_header(name) }
-    display_header(attribute(kind, "name"))
+    move result
+}
+
+priv struct Fragment {
+    index: u64
+    encoded: bool
+    value: str
+}
+
+// RFC 2231 continuations may be out of order or split a multibyte
+// character. Decode percent escapes per section and convert the joined
+// bytes once, using the charset and optional language on section zero.
+priv fn join_fragments(mut parts: Vec<Fragment>) -> Option<str> {
+    parts.sort_by { a, b => std.Ord.cmp(a.index, b.index) }
+    let joined = std.bytes.Bytes.new()
+    let charset = "utf-8"
+    for i in 0..parts.len() {
+        if parts[i].index != i { return .None }
+        let value = parts[i].value
+        if !parts[i].encoded {
+            joined.push_str(value)
+            continue
+        }
+        let start: u64 = 0
+        if i == 0 {
+            let .Ok(first) = try value.find("'") else { return .None }
+            let .Ok(second) = try value.find_from("'", first + 1) else { return .None }
+            charset = value[..first].clone()
+            start = second + 1
+        }
+        let .Ok(bytes) = try std.enc.percent_decode_bytes(value[start..]) else { return .None }
+        joined.push_bytes(bytes)
+    }
+    decoded_bytes(joined, charset)
+}
+
+// Some("") means a filename was declared but could not be decoded.
+// Such a part is still an attachment, never searchable body text.
+priv fn file_label(params: [Header], name: str) -> Option<str> {
+    let prefix = "$name*"
+    let plain: Option<str> = .None
+    let parts: Vec<Fragment> = []
+    for param in params {
+        if param.name == name { plain = .Some(display_header(param.value)); continue }
+        if !param.name.starts_with(prefix) { continue }
+        let suffix = param.name[prefix.len()..]
+        let index: u64 = 0
+        let encoded = suffix.is_empty() || suffix.ends_with("*")
+        if !suffix.is_empty() {
+            let digits = if encoded { suffix[..suffix.len() - 1] } else { suffix }
+            let parsed: Option<u64> = try std.num.parse_u64(digits)
+            let .Some(n) = parsed else { return .Some("") }
+            if "$n" != digits { return .Some("") }
+            index = n
+        }
+        parts.push(Fragment { index, encoded, value: param.value.clone() })
+    }
+    if parts.is_empty() { return move plain }
+    .Some(join_fragments(mut parts).unwrap_or(""))
 }
 
 priv fn text_body(body: str, encoding: str, charset: str) -> Option<str> {
@@ -269,20 +328,22 @@ priv fn scan_part(mut parsed: Parsed, fields: [Header], mime: str, span: Span, d
     let content = field(fields, "content-type")
     if content.is_empty() { content = "text/plain" }
     let disposition = field(fields, "content-disposition")
-    let name = file_label(disposition, content)
+    let params = parameters(content)
+    let name = file_label(parameters(disposition), "filename")
+    if name.is_none() { name = file_label(params, "name") }
     let kind = media_kind(content)
-    if media_kind(disposition) == "attachment" || !name.is_empty() {
-        parsed.attachments.push(AttachmentInfo { name: move name, contentType: move content })
+    if media_kind(disposition) == "attachment" || name.is_some() {
+        parsed.attachments.push(AttachmentInfo { name: name.unwrap_or(""), contentType: move content })
         return
     }
     if kind.starts_with("multipart/") {
-        multipart_text(mut parsed, mime, span, attribute(content, "boundary"), depth, mut budget)
+        multipart_text(mut parsed, mime, span, field(params, "boundary"), depth, mut budget)
         return
     }
     if !kind.starts_with("text/") && kind != "application/json" && kind != "application/xml" &&
        !kind.ends_with("+json") && !kind.ends_with("+xml") { return }
     if parsed.contentType.is_empty() { parsed.contentType = content.clone() }
-    let .Some(text) = text_body(mime[span.start..span.end], field(fields, "content-transfer-encoding"), attribute(content, "charset")) else { return }
+    let .Some(text) = text_body(mime[span.start..span.end], field(fields, "content-transfer-encoding"), field(params, "charset")) else { return }
     if !parsed.text.is_empty() { parsed.text.push("\r\n") }
     parsed.text.push(text)
 }

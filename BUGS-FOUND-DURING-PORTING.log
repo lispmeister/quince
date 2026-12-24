@@ -722,3 +722,16 @@ withdrawing on acknowledgement, revocation or expiry. Manual delivery
 and successful file sessions now record contact independently of user
 status. interop/app/peering.py covers quiet defaults, lock contention,
 restart, expiry, short-lived introductions and both contact timestamps.
+
+2026-12-24 | qui-14wr | 0548373 mail/parsed.blood | reproduced
+Python EmailMessage with a long Unicode filename split its Content-Disposition
+across filename*0* and filename*1*. After submission over SMTP and delivery
+to a second native account, an inline text file appeared as body text and
+matched q=hidden-file-bytes. With attachment disposition its name was empty.
+
+2026-12-24 | qui-14wr | mail/parsed.blood and storage/search.blood | resolved
+Join numbered MIME parameters as bytes before decoding the filename.
+A declared name still excludes the attachment body when a section is
+missing or malformed. Existing I1 caches rebuild as I2 from signed mail.
+Verified the I1 to I2 transition with a real message from 0548373.
+interop/agent/workflows.py checks SMTP, raw POP3 retrieval and search.
