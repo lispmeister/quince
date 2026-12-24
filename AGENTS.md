@@ -6,6 +6,7 @@
 This project uses the Ticket CLI (`tk`) for task management.
 
 - Always use `tk` commands. Track only work created for this branch. Never use markdown TODO lists.
+- Commit new and updated files in `.tickets/` alongside the work they describe, including closed tickets.
 - Run `tk ready` to list open/in-progress tickets whose dependencies are resolved.
 - Run `tk show <id>` to read a ticket's full description and acceptance criteria before starting work.
 
