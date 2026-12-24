@@ -335,7 +335,7 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
   </g>
 </svg>
 
-   <div class="meta"><span>Architectural proposal</span><time datetime="2026-12-23">23 December 2026</time><span>Quince 0.1.2 and Blood 0.0.19</span></div>
+   <div class="meta"><span>Architectural proposal</span><time datetime="2026-12-23">23 December 2026</time><span>Quince 0.1.2 and the latest stable Blood release</span></div>
   </div>
   <div class="intro"><p>The central technical objective is <strong>a native Blood implementation of the Holepunch networking protocols</strong>. Quince will use that implementation to send SMTP mail over encrypted peer-to-peer connections, authorize peers by public key, sign message hashes and manage its own local storage.</p>
 <p>The existing Holepunch repositories serve as reference implementations and interoperability test targets. The released application will run without a JavaScript runtime, Node.js dependencies, C library bindings for the protocols or distributed storage infrastructure.</p>
@@ -478,7 +478,8 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
 
 </section>
 <section id="foundations" aria-labelledby="heading-2"><h2 id="heading-2"><span>03</span> Foundations already available in Blood</h2>
-<p>The assessment uses the locally installed Blood 0.0.19 toolchain and the corresponding <a href="https://github.com/anomalyco/blood/tree/v0.0.19/std">standard library source</a>.</p>
+<p><strong>Daily toolchain updates.</strong> Use the latest stable Blood release for Quince and every dependency port. Run <code>blood update</code> daily and before building if the daily check was missed. CI should resolve the latest stable release on each run. Record <code>blood --version</code> with test results and use the matching standard library and Blood skill. After an upgrade, rerun package and interoperability tests, checking, linting and binary builds. Report regressions in <code>tk</code> and keep dependency revisions pinned until verified.</p>
+<p>The original assessment used Blood 0.0.19 and the corresponding <a href="https://github.com/anomalyco/blood/tree/v0.0.19/std">standard library source</a>.</p>
 <div class="sheet foundations"><table><caption class="sr">Foundations already available in Blood</caption>
 <thead>
 <tr>
@@ -992,7 +993,7 @@ git add .gitmodules deps/compact-encoding</pre>
 <h3>Reproducing and updating a checkout</h3>
 <p>After cloning or pulling Quince, run <code>git submodule update --init --recursive</code> locally and in CI. Leave out <code>--remote</code> so tests use the recorded revisions. A fresh clone can also use <code>git clone --recurse-submodules -b blood-rewrite https://github.com/lispmeister/quince.git</code>.</p>
 <p>Submodule updates normally leave a detached HEAD. Before editing, switch to <code>blood-port</code> inside the fork and check its history against the pinned commit. Run the library tests, commit and push the fork first. Then stage the new dependency revision in Quince, run the interoperability tests and commit the tested revision. Verify that a clean recursive checkout reproduces the result.</p>
-<p>Keep library tests in their forks and shared fixtures and cross-library tests in Quince’s <code>interop/</code> directory. During M1, verify how Blood 0.0.19 resolves local packages from <code>deps/</code>. Check that any package lockfiles resolve to the same revisions as the submodules.</p>
+<p>Keep library tests in their forks and shared fixtures and cross-library tests in Quince’s <code>interop/</code> directory. During M1, verify how the current compiler resolves local packages from <code>deps/</code>. Check that any package lockfiles resolve to the same revisions as the submodules.</p>
 
 </section>
 <section id="interoperability" aria-labelledby="heading-7"><h2 id="heading-7"><span>08</span> Interoperability as the acceptance criterion</h2>

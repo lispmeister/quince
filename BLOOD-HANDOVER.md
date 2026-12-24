@@ -34,6 +34,7 @@ Follow [AGENTS.md](AGENTS.md). Use `tk` for task status and dependencies across 
 ```sh
 git status --short --branch
 tk ready
+blood update
 blood --version
 gh auth status --hostname github.com
 ```
@@ -77,9 +78,9 @@ Check size calculation, exact bytes, decoding, final cursor position and failure
 
 Add dependency forks as flat Git submodules under `deps/<repository>` as each milestone needs them. Keep shared interoperability tests and fixtures in Quince’s `interop/` directory. Switch to `blood-port` inside a submodule before editing. Push tested fork commits before recording their revisions in Quince. Verify the pins in a clean recursive checkout and in CI.
 
-Pin Blood 0.0.19 initially and verify local package resolution against the submodules during M1. Keep package lockfiles aligned with the pinned revisions. Target macOS ARM64 and Linux x86-64 first.
+Follow the daily update policy in Plan 001 §3. Use the latest stable Blood release and verify local package resolution against the submodules during M1. Keep package lockfiles aligned with the pinned revisions. Target macOS ARM64 and Linux x86-64 first.
 
-Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the pinned compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
+Use the Blood skill and the installed `blood guide packages` and `blood guide testing` for the installed compiler. Run `blood test` during development. Finish each package with `blood check`, `blood lint` and, for binaries, `blood build`. Keep reference tests separate from the shipped runtime. A more detailed Plan 002 was proposed for engineering conventions and M1. It has not been written and is optional for starting the first test.
 
 For each milestone, record the upstream and fork commits, test commands, results, unresolved compatibility questions and next reproducible step in the corresponding ticket. Follow the repository's closeout instructions, push work in each affected repository and verify the remote branches. Keep durable decisions and interoperability evidence in Git so a fresh clone can resume even without the local tracker.
 

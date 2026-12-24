@@ -2,7 +2,7 @@
 
 **Status** — Architectural proposal, 23 December 2026
 
-**Baseline** — Quince 0.1.2 and Blood 0.0.19
+**Baseline** — Quince 0.1.2 and the latest stable Blood release
 
 The central technical objective is **a native Blood implementation of the Holepunch networking protocols**. Quince will use that implementation to send SMTP mail over encrypted peer-to-peer connections, authorize peers by public key, sign message hashes and manage its own local storage.
 
@@ -81,7 +81,9 @@ The Blood release also eliminates the TypeScript development toolchain. The orig
 
 ## 3. Foundations already available in Blood
 
-The assessment uses the locally installed Blood 0.0.19 toolchain and the corresponding [standard library source](https://github.com/anomalyco/blood/tree/v0.0.19/std).
+**Daily toolchain updates.** Use the latest stable Blood release for Quince and every dependency port. Run `blood update` daily and before building if the daily check was missed. CI should resolve the latest stable release on each run. Record `blood --version` with test results and use the matching standard library and Blood skill. After an upgrade, rerun package and interoperability tests, checking, linting and binary builds. Report regressions in `tk` and keep dependency revisions pinned until verified.
+
+The original assessment used Blood 0.0.19 and the corresponding [standard library source](https://github.com/anomalyco/blood/tree/v0.0.19/std).
 
 | Required capability | Existing Blood implementation | Assessment |
 |---|---|---|
@@ -269,7 +271,7 @@ After cloning or pulling Quince, run `git submodule update --init --recursive` l
 
 Submodule updates normally leave a detached HEAD. Before editing, switch to `blood-port` inside the fork and check its history against the pinned commit. Run the library tests, commit and push the fork first. Then stage the new dependency revision in Quince, run the interoperability tests and commit the tested revision. Verify that a clean recursive checkout reproduces the result.
 
-Keep library tests in their forks and shared fixtures and cross-library tests in Quince’s `interop/` directory. During M1, verify how Blood 0.0.19 resolves local packages from `deps/`. Check that any package lockfiles resolve to the same revisions as the submodules.
+Keep library tests in their forks and shared fixtures and cross-library tests in Quince’s `interop/` directory. During M1, verify how the current compiler resolves local packages from `deps/`. Check that any package lockfiles resolve to the same revisions as the submodules.
 
 ## 8. Interoperability as the acceptance criterion
 
