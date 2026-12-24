@@ -1,0 +1,225 @@
+namespace quince_store
+
+@derive(std.Json)
+pub struct Introduction {
+    pub id: str
+    pub introducer: str
+    pub target: str
+    pub peer: str
+    pub issued: u64
+    pub expires: u64
+    pub signature: str
+}
+
+@derive(std.Json)
+pub struct IntroductionEntry {
+    pub request: Introduction
+    pub state: str
+}
+
+pub const INTRO_DEFAULT_TTL: u64 = 86400
+pub const INTRO_MAX_TTL: u64 = 604800
+priv const INTRO_LIMIT: u64 = 512
+
+priv fn intro_now() -> u64 needs { std.sys.Clock } {
+    let n = std.time.wall_ns() / 1000000000
+    if n < 0 { 0 } else { n.to_u64() }
+}
+
+priv fn intro_id(id: str) -> bool {
+    let nonce: [u8; 16] = [0; 16]
+    get_hex(id, mut nonce) && std.enc.hex_str(nonce) == id
+}
+
+// Sign an unambiguous representation independent of JSON field order.
+// The fixed domain also separates introductions from signed mail.
+priv fn statement(req: Introduction) -> str {
+    "QINTRO/1\n${req.id}\n${req.introducer}\n${req.target}\n${req.peer}\n${req.issued}\n${req.expires}\n"
+}
+
+priv fn fresh(req: Introduction, now: u64) -> bool {
+    req.issued > 0 && req.issued <= now + 60 && req.expires > now && req.expires > req.issued &&
+        req.expires - req.issued <= INTRO_MAX_TTL
+}
+
+priv fn intro_fields(req: Introduction) -> bool {
+    intro_id(req.id) && req.introducer != req.peer && req.target != req.peer && req.introducer != req.target &&
+        canonical_key(req.introducer) == .Some(req.introducer.clone()) &&
+        canonical_key(req.target) == .Some(req.target.clone()) && canonical_key(req.peer) == .Some(req.peer.clone())
+}
+
+priv fn signed_intro(req: Introduction) -> bool {
+    if !intro_fields(req) { return false }
+    let author: [u8; 32] = [0; 32]
+    let signature: [u8; 64] = [0; 64]
+    if !get_hex(req.introducer, mut author) || std.enc.hex_str(author) != req.introducer ||
+       !get_hex(req.signature, mut signature) || std.enc.hex_str(signature) != req.signature { return false }
+    std.crypto.ed25519_verify_bytes(author, statement(req), signature) == .Valid
+}
+
+priv fn save_intro(dir: std.os.DirFd, req: Introduction, state: str, replace: bool)
+    -> bool needs { std.os.Libc, std.sys.Random }
+{
+    let data = std.json.encode(IntroductionEntry { request: req.clone(), state: state.clone() })
+    (try persist(dir, "${req.id}.msg", data, replace)).is_ok()
+}
+
+priv fn intro_entry(dir: std.os.DirFd, id: str) -> Option<IntroductionEntry> needs { std.os.Libc } {
+    if !intro_id(id) { return .None }
+    let .Ok(data) = try load(dir, "$id.msg", 2048) else { return .None }
+    let .Ok(item) = try std.json.decode_bytes<IntroductionEntry>(data) else { return .None }
+    if item.request.id != id || !intro_fields(item.request) { return .None }
+    .Some(move item)
+}
+
+// Keep decisions through the entire signed lifetime. Expired records no
+// longer protect against replay because freshness is checked independently.
+priv fn intro_capacity(dir: std.os.DirFd, now: u64) -> bool needs { std.os.Libc } {
+    let .Some(names) = ids(dir) else { return false }
+    if names.len() < INTRO_LIMIT { return true }
+    let removed: u64 = 0
+    for id in names {
+        let .Some(item) = intro_entry(dir, id) else { return false }
+        if item.request.expires <= now {
+            if (try dir.unlink_at("$id.msg", 0)).is_err() { return false }
+            removed += 1
+        }
+    }
+    names.len() - removed < INTRO_LIMIT && (try dir.sync()).is_ok()
+}
+
+pub fn introduce(root: str, target: str, peer: str, ttl: u64) -> Option<Introduction>
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    if ttl == 0 || ttl > INTRO_MAX_TTL { return .None }
+    let .Some(to) = canonical_key(target) else { return .None }
+    let .Some(proposed) = canonical_key(peer) else { return .None }
+    let seed: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut seed)
+    if !identity(root, mut seed) { return .None }
+    let .Some(id) = random_id() else { return .None }
+    let now = intro_now()
+    let req = Introduction {
+        id: move id, introducer: std.enc.hex_str(std.crypto.ed25519_public(seed)),
+        target: move to, peer: move proposed, issued: now, expires: now + ttl, signature: ""
+    }
+    req.signature = std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, statement(req)))
+    if !signed_intro(req) { return .None }
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    if !mine(base, req.introducer) || !granted_locked(base, req.target) || !granted_locked(base, req.peer) ||
+       !fresh(req, intro_now()) { return .None }
+    let .Ok(dir) = try folder(base, "intro-out") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    if !intro_capacity(dir, now) || !save_intro(dir, req, "queued", false) { return .None }
+    .Some(move req)
+}
+
+pub fn outgoing_introductions(root: str) -> Option<Vec<Introduction>> needs { std.os.Libc, std.sys.Clock } {
+    let queued: Vec<Introduction> = []
+    {
+        let .Ok(base) = try locked(root) else { return .None }
+        defer std.os.DirFd.close_quiet(move base)
+        let .Ok(dir) = try folder(base, "intro-out") else { return .None }
+        defer std.os.DirFd.close_quiet(move dir)
+        let .Some(names) = ids(dir) else { return .None }
+        for id in names {
+            let .Some(entry) = intro_entry(dir, id) else { return .None }
+            let req = move entry.request
+            if entry.state == "queued" && fresh(req, intro_now()) && mine(base, req.introducer) &&
+               granted_locked(base, req.target) && granted_locked(base, req.peer) { queued.push(move req) }
+        }
+    }
+    queued.retain { req => signed_intro(req) }
+    .Some(move queued)
+}
+
+pub fn delivered_introduction(root: str, id: str) -> bool needs { std.os.Libc } {
+    if !intro_id(id) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "intro-out") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(found) = exists(dir, "$id.msg") else { return false }
+    if found && (try dir.unlink_at("$id.msg", 0)).is_err() { return false }
+    (try dir.sync()).is_ok()
+}
+
+priv fn permitted_intro(base: std.os.DirFd, req: Introduction) -> bool needs { std.os.Libc } {
+    mine(base, req.target) && granted_locked(base, req.introducer) && introducible(base, req.peer)
+}
+
+// Commit the decision before the empty grant marker. A crash or failed
+// write must never make a pending request capable of granting access.
+// If the decision survived but the grant did not, require local approval
+// again. A replay has no authority to finish this transaction.
+priv fn pending_decision(base: std.os.DirFd, item: IntroductionEntry) -> bool needs { std.os.Libc } {
+    if item.state == "pending" { return true }
+    if item.state != "accepted" && item.state != "delegated" { return false }
+    let peer = item.request.peer
+    !granted_locked(base, peer) && introducible(base, peer)
+}
+
+priv fn accept_locked(base: std.os.DirFd, dir: std.os.DirFd, req: Introduction, state: str)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    save_intro(dir, req, state, true) && fresh(req, intro_now()) && add_marker(base, "contacts", req.peer)
+}
+
+/// The transport supplies the authenticated counterparty. A match with a
+/// stored active request is an ACK replay only. In particular, changed
+/// delegation settings cannot retroactively approve a pending request.
+pub fn receive_introduction(root: str, sender: str, request: Introduction)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    if sender != request.introducer || !fresh(request, intro_now()) || !signed_intro(request) { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    if !permitted_intro(base, request) || !fresh(request, intro_now()) { return false }
+    let .Ok(dir) = try folder(base, "intro-in") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(found) = exists(dir, "${request.id}.msg") else { return false }
+    if found {
+        let .Some(prior) = intro_entry(dir, request.id) else { return false }
+        if std.json.encode(prior.request) != std.json.encode(request) { return false }
+        return (prior.state == "pending" || prior.state == "accepted" || prior.state == "delegated") &&
+            (try dir.sync()).is_ok()
+    }
+    if !intro_capacity(dir, intro_now()) || !save_intro(dir, request, "pending", false) { return false }
+    if !delegated_locked(base, sender) { return true }
+    accept_locked(base, dir, request, "delegated")
+}
+
+pub fn decide_introduction(root: str, id: str, accept: bool)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "intro-in") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(item) = intro_entry(dir, id) else { return false }
+    if !pending_decision(base, item) || !signed_intro(item.request) { return false }
+    if !accept { return save_intro(dir, item.request, "rejected", true) }
+    if !fresh(item.request, intro_now()) || !permitted_intro(base, item.request) { return false }
+    accept_locked(base, dir, item.request, "accepted")
+}
+
+pub fn introductions(root: str) -> Option<Vec<IntroductionEntry>> needs { std.os.Libc, std.sys.Clock } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "intro-in") else { return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(names) = ids(dir) else { return .None }
+    let result: Vec<IntroductionEntry> = []
+    let now = intro_now()
+    for id in names {
+        let .Some(item) = intro_entry(dir, id) else { return .None }
+        if pending_decision(base, item) {
+            item.state = "pending"
+            if !fresh(item.request, now) { item.state = "expired" }
+            else if !permitted_intro(base, item.request) { item.state = "blocked" }
+        }
+        result.push(move item)
+    }
+    .Some(move result)
+}

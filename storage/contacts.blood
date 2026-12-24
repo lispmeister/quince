@@ -13,7 +13,11 @@ pub fn contacts(root: str) -> Option<Vec<str>> needs { std.os.Libc } {
 pub fn load_contacts(root: str) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno } {
     let base = locked(root)?
     defer std.os.DirFd.close_quiet(move base)
-    let dir = folder(base, "contacts")?
+    marker_keys(base, "contacts")?
+}
+
+priv fn marker_keys(base: std.os.DirFd, folder_name: str) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = folder(base, folder_name)?
     defer std.os.DirFd.close_quiet(move dir)
     let .Ok(entries) = try dir.list_dir() else { fail std.os.Errno { code: std.os.EIO } }
     let keys: Vec<str> = []
@@ -40,23 +44,104 @@ priv fn granted_locked(base: std.os.DirFd, name: str) -> bool needs { std.os.Lib
     marker(dir, name)
 }
 
-pub fn allow(root: str, key: str) -> bool needs { std.os.Libc, std.sys.Random } {
-    let .Some(name) = canonical_key(key) else { return false }
-    let .Ok(base) = try locked(root) else { return false }
-    defer std.os.DirFd.close_quiet(move base)
-    let .Ok(dir) = try folder(base, "contacts") else { return false }
+priv fn add_marker(base: std.os.DirFd, group: str, name: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(dir) = try folder(base, group) else { return false }
     defer std.os.DirFd.close_quiet(move dir)
     let .Some(found) = exists(dir, name) else { return false }
     if found { return marker(dir, name) }
     (try persist(dir, name, [], false)).is_ok()
 }
 
+pub fn allow(root: str, key: str) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Some(name) = canonical_key(key) else { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    add_marker(base, "contacts", name)
+}
+
+priv fn stop_delegating(base: std.os.DirFd, key: str) -> bool needs { std.os.Libc } {
+    let .Ok(dir) = try folder(base, "delegates") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(found) = exists(dir, key) else { return false }
+    if !found { return true }
+    marker(dir, key) && (try dir.unlink_at(key, 0)).is_ok() && (try dir.sync()).is_ok()
+}
+
+/// Remove the delegation first, then move the grant to a permanent
+/// revocation record. No window exists with neither marker present.
 pub fn disallow(root: str, key: str) -> bool needs { std.os.Libc } {
     let .Some(name) = canonical_key(key) else { return false }
     let .Ok(base) = try locked(root) else { return false }
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "contacts") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
-    if !marker(dir, name) || (try dir.unlink_at(name, 0)).is_err() { return false }
-    (try dir.sync()).is_ok()
+    let .Ok(revoked) = try folder(base, "revoked") else { return false }
+    defer std.os.DirFd.close_quiet(move revoked)
+    if !marker(dir, name) || exists(revoked, name).is_none() || !stop_delegating(base, name) { return false }
+    if (try dir.rename_at_bytes(name, revoked, name)).is_err() { return false }
+    (try revoked.sync()).is_ok() && (try dir.sync()).is_ok()
+}
+
+pub fn set_delegation(root: str, key: str, enabled: bool) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Some(name) = canonical_key(key) else { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    if !enabled { return stop_delegating(base, name) }
+    granted_locked(base, name) && add_marker(base, "delegates", name)
+}
+
+priv fn delegated_locked(base: std.os.DirFd, key: str) -> bool needs { std.os.Libc } {
+    let .Ok(dir) = try folder(base, "delegates") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    marker(dir, key)
+}
+
+// A fault reading revocations can never authorize a new contact.
+priv fn introducible(base: std.os.DirFd, key: str) -> bool needs { std.os.Libc } {
+    if granted_locked(base, key) { return true }
+    let .Ok(dir) = try folder(base, "revoked") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    exists(dir, key) == .Some(false)
+}
+
+pub struct Peer {
+    pub key: str
+    pub aliases: Vec<str>
+    pub allowed: bool
+    pub delegated: bool
+}
+
+pub fn peers(root: str) -> Option<Vec<Peer>> needs { std.os.Libc } {
+    let .Ok(base) = try locked(root) else { return .None }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Some(config) = alias_config(base) else { return .None }
+    let .Ok(grants) = try marker_keys(base, "contacts") else { return .None }
+    let .Ok(revoked) = try marker_keys(base, "revoked") else { return .None }
+    let .Ok(delegates) = try marker_keys(base, "delegates") else { return .None }
+    let keys = Set.new<str>()
+    let allowed_keys = Set.new<str>()
+    for key in grants {
+        let _ = keys.insert(key.clone())
+        let _ = allowed_keys.insert(key.clone())
+    }
+    for key in revoked { let _ = keys.insert(key.clone()) }
+    let names = Map.new<str, Vec<str>>()
+    for (name, key) in config.peers.entries() {
+        let _ = keys.insert(key.clone())
+        let list = names.remove(key).unwrap_or([])
+        list.push(name.clone())
+        names.insert(key.clone(), move list)
+    }
+    let ordered = keys.items()
+    ordered.sort()
+    let results: Vec<Peer> = []
+    for key in ordered {
+        let list = names.remove(key).unwrap_or([])
+        list.sort()
+        let permit = allowed_keys.contains(key)
+        results.push(Peer {
+            key: key.clone(), aliases: move list, allowed: permit, delegated: permit && delegates.contains(key)
+        })
+    }
+    .Some(move results)
 }

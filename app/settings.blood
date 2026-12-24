@@ -135,6 +135,7 @@ priv fn configure(root: str, filename: str) -> bool needs { std.os.Libc, std.sys
     let .Some(cfg) = settings(text) else { return false }
     let .Ok(lock) = try quince_store.service_lock(root) else { return false }
     defer std.os.close_quiet(move lock)
+    if !check_config_peers(root, cfg)? { return false }
     quince_store.save_config(root, std.json.encode(cfg))
 }
 

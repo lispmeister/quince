@@ -575,3 +575,16 @@ restart and status lookup for terminal IDs.
 A test in agent/queue.blood referenced test_session from a tests-only file.
 Both engines and check passed but release build rejected the missing test
 helper. Moving the test into agent/queue_tests.blood restored the build.
+
+2026-12-24 | qui-h1c7 | storage/introductions.blood accept_locked (M13 draft) | confirmed
+Approve a pending signed introduction with a zero file-size limit on the
+approving process. The empty grant marker succeeded before the nonempty
+decision record failed. Approval returned an error while the request
+remained pending and the proposed peer already had access.
+
+2026-12-24 | qui-h1c7 | storage/introductions.blood accept_locked | resolved
+Persist the decision before creating a grant and recheck freshness at the
+grant boundary. If the process dies after saving the decision, the missing
+grant requires explicit approval again. The zero-limit reproducer now
+leaves a pending request and no grant. interop/store/peers.mjs also tests
+replay after simulated process death between those writes.

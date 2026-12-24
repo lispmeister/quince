@@ -1,0 +1,57 @@
+namespace quince_store
+
+priv fn example_intro() -> Introduction {
+    let owner: [u8; 32] = [1; 32]
+    let req = Introduction {
+        id: "0123456789abcdef0123456789abcdef",
+        introducer: std.enc.hex_str(std.crypto.ed25519_public(owner)),
+        target: std.enc.hex_str(std.crypto.ed25519_public([2u8; 32])),
+        peer: std.enc.hex_str(std.crypto.ed25519_public([3u8; 32])),
+        issued: 1000, expires: 2000, signature: ""
+    }
+    req.signature = std.enc.hex_str(std.crypto.ed25519_sign_bytes(owner, statement(req)))
+    move req
+}
+
+test "QINTRO binds the issuer, proposed key, recipient, time and nonce" {
+    let req = example_intro()
+    assert signed_intro(req)
+    let changed = req.clone()
+    changed.issued += 1
+    assert !signed_intro(changed)
+    changed = req.clone()
+    changed.peer = req.introducer.clone()
+    assert !signed_intro(changed)
+    changed = req.clone()
+    changed.target = req.peer.clone()
+    assert !signed_intro(changed)
+    changed = req.clone()
+    changed.id = "0123456789ABCDEF0123456789ABCDEF"
+    assert !signed_intro(changed)
+    changed = req.clone()
+    changed.introducer = req.target.clone()
+    assert !signed_intro(changed)
+}
+
+test "QINTRO expiry is exclusive and future clock skew bounded" {
+    let req = example_intro()
+    assert !fresh(req, 939)
+    assert fresh(req, 940)
+    assert fresh(req, 1999)
+    assert !fresh(req, 2000)
+    req.expires = req.issued
+    assert !fresh(req, 999)
+    req.expires = req.issued + INTRO_MAX_TTL + 1
+    assert !fresh(req, 1000)
+    req.expires -= 1
+    assert fresh(req, 1000)
+}
+
+test "aliases reject ambiguous or unsafe configuration names" {
+    let key = std.enc.hex_str([10u8; 32])
+    assert configured_peers("{\"peers\":{\"bob\":\"$key\",\"bob\":\"$key\"}}").is_none()
+    assert configured_peers("{\"peers\":{\"../bob\":\"$key\"}}").is_none()
+    assert configured_peers("{\"peers\":{\"review\":\"not a key\"}}").is_none()
+    let names = configured_peers("{\"peers\":{\"review\":\"$key\"}}").get()?
+    assert names.get_cloned("review") == .Some(key.clone())
+}

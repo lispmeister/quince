@@ -163,6 +163,7 @@ priv fn send(
 priv fn route(
     mut state: Session, root: str, req: Request, body: str, mut events: Events
 ) needs { std.os.Libc, std.sys.Random, std.sys.Clock } {
+    if peer_routes(mut state, root, req, body) { return }
     if req.method == "GET" && req.path == "/api/identity" {
         let seed: [u8; 32] = [0; 32]
         defer std.mem.volatile_zero(mut seed)

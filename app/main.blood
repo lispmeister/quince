@@ -20,6 +20,7 @@ priv fn valid_args(args: [str]) -> bool {
         "queue" => n == 1 || (n == 2 && args[1] == "--all") ||
             (n == 3 && (args[1] == "status" || args[1] == "cancel" || args[1] == "retry" ||
                 (args[1] == "clear" && args[2] == "--confirm"))),
+        "peers" | "introduce" | "introductions" => peer_args(args),
         "stage" => n >= 3 && n <= 34 && (key(args[1]).is_some() || label(args[1])),
         "transfers" => n == 1 || (n == 2 && args[1] == "--all") ||
             (n == 3 && (args[1] == "cancel" || args[1] == "resume")),
@@ -103,6 +104,7 @@ priv fn command(root: str, seed: [u8; 32], args: [str]) -> u8
         std.sys.Stdio.write_out("${std.enc.hex_str(token)}\n")?
         return 0
     }
+    if action == "peers" || action == "introduce" || action == "introductions" { return peer_command(root, args)? }
     if action == "contacts" { return print_rows(quince_store.contacts(root))? }
     if action == "inbox" { return print_rows(quince_store.inbox(root))? }
     if action == "allow" { return if quince_store.allow(root, args[1]) { 0 } else { 1 } }

@@ -1,0 +1,198 @@
+namespace quince_agent
+
+@derive(std.Json)
+pub struct PeerView {
+    pub key: str
+    pub aliases: Vec<str>
+    pub allowed: bool
+    pub delegated: bool
+    pub blockedMail: u64
+    pub blockedTransfers: u64
+    pub presence: quince_store.Presence
+}
+
+priv fn count_blocked(mut counts: Map<str, u64>, key: str) {
+    let count = counts.get_cloned(key).unwrap_or(0)
+    counts.insert(key.clone(), count + 1)
+}
+
+pub fn peer_views(root: str) -> Option<Vec<PeerView>> needs { std.os.Libc, std.sys.Clock } {
+    let .Some(peers) = quince_store.peers(root) else { return .None }
+    let .Ok(queue) = try quince_store.scheduled(root, std.u64.MAX) else { return .None }
+    let .Some(files) = quince_store.transfers(root) else { return .None }
+    let mail = Map.new<str, u64>()
+    let blocked = Map.new<str, u64>()
+    for job in queue { if job.reason == "blocked" { count_blocked(mut mail, job.to) } }
+    for file in files {
+        if file.state == "blocked" {
+            count_blocked(mut blocked, if file.outgoing { file.offer.recipient } else { file.offer.sender })
+        }
+    }
+    let result: Vec<PeerView> = []
+    for peer in peers {
+        result.push(PeerView {
+            key: peer.key.clone(), aliases: peer.aliases.clone(), allowed: peer.allowed, delegated: peer.delegated,
+            blockedMail: mail.get_cloned(peer.key).unwrap_or(0),
+            blockedTransfers: blocked.get_cloned(peer.key).unwrap_or(0),
+            presence: quince_store.presence(root, peer.key)
+        })
+    }
+    .Some(move result)
+}
+
+pub fn inspect_peer(root: str, selected: str) -> Option<PeerView> needs { std.os.Libc, std.sys.Clock } {
+    let .Some(key) = quince_store.resolve(root, selected) else { return .None }
+    let .Some(entries) = peer_views(root) else { return .None }
+    for entry in entries {
+        if entry.key == key { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn peer_result(mut state: Session, root: str, input: str) needs { std.os.Libc, std.sys.Clock } {
+    let .Some(peer) = inspect_peer(root, input) else { problem(mut state, 404, "peer unavailable"); return }
+    json(mut state, 200, std.json.encode(peer))
+}
+
+// Reject unknown and repeated fields before performing any mutation.
+priv fn peer_fields(body: str, allowed: [str]) -> bool {
+    if body.len() > 4096 { return false }
+    let .Ok(doc) = try std.json.Doc.parse(body) else { return false }
+    let node = doc.root()
+    if !node.is_object() || node.len() > allowed.len() { return false }
+    let seen = Set.new<str>()
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        if std.slice.find_index(allowed, { item => item == name }).is_none() || !seen.insert(move name) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct AddPeer {
+    key: str
+}
+
+@derive(Copy, std.Json)
+priv struct DelegatePeer {
+    enabled: bool
+}
+
+@derive(std.Json)
+priv struct NamePeer {
+    alias: str
+    replace: str = ""
+}
+
+@derive(std.Json)
+priv struct ProposePeer {
+    target: str
+    peer: str
+    ttl: u64 = quince_store.INTRO_DEFAULT_TTL
+}
+
+priv fn peer_collection(mut state: Session, root: str, req: Request, body: str)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    if req.method == "GET" && body.is_empty() {
+        let .Some(entries) = peer_views(root) else { problem(mut state, 500, "peer list unavailable"); return }
+        json(mut state, 200, "{\"peers\":${std.json.encode(entries)}}")
+    } else if req.method == "POST" && peer_fields(body, ["key"]) {
+        let .Ok(add) = try std.json.decode<AddPeer>(body) else { problem(mut state, 400, "expected key"); return }
+        if !quince_store.allow(root, add.key) { problem(mut state, 422, "cannot grant this key"); return }
+        peer_result(mut state, root, add.key)
+    } else { problem(mut state, 400, "expected GET or POST with a key") }
+}
+
+priv fn peer_action(mut state: Session, root: str, req: Request, body: str)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let path = req.path["/api/peers/".len()..].clone().split("/")
+    if path.is_empty() || path[0].is_empty() { problem(mut state, 404, "missing peer"); return }
+    if req.method == "GET" && path.len() == 1 && body.is_empty() {
+        peer_result(mut state, root, path[0])
+        return
+    }
+    let .Some(raw) = compact_encoding.parse_key(path[0]) else {
+        problem(mut state, 422, "select a public key to change a peer")
+        return
+    }
+    let key = std.enc.hex_str(raw)
+    if req.method == "DELETE" && path.len() == 1 && body.is_empty() {
+        if !quince_store.disallow(root, key) { problem(mut state, 422, "cannot revoke this key"); return }
+    } else if req.method == "DELETE" && path.len() == 3 && path[1] == "alias" && body.is_empty() {
+        let change = quince_store.AliasChange { name: path[2].clone(), key: key.clone(), remove: true }
+        if !quince_store.change_alias(root, change) { problem(mut state, 422, "alias mismatch"); return }
+        json(mut state, 200, "{\"removed\":true}")
+        return
+    } else if req.method == "POST" && path.len() == 2 && path[1] == "delegate" && peer_fields(body, ["enabled"]) {
+        let .Ok(rule) = try std.json.decode<DelegatePeer>(body) else {
+            problem(mut state, 400, "expected enabled boolean")
+            return
+        }
+        if !quince_store.set_delegation(root, key, rule.enabled) {
+            problem(mut state, 422, "only an allowed introducer can receive delegation")
+            return
+        }
+        json(mut state, 200, "{\"key\":\"$key\",\"delegated\":${rule.enabled}}")
+        return
+    } else if req.method == "POST" && path.len() == 2 && path[1] == "alias" && peer_fields(body, ["alias", "replace"]) {
+        let .Ok(name) = try std.json.decode<NamePeer>(body) else { problem(mut state, 400, "expected alias"); return }
+        let change = quince_store.AliasChange { name: name.alias.clone(), key: key.clone(), replace: move name.replace }
+        if !quince_store.change_alias(root, change) {
+            let old = quince_store.resolve(root, change.name).unwrap_or("")
+            json(mut state, 422, "{\"error\":\"invalid alias or replacement key\",\"currentKey\":\"$old\",\"requestedKey\":\"$key\"}")
+            return
+        }
+    } else { problem(mut state, 400, "invalid peer action"); return }
+    peer_result(mut state, root, key)
+}
+
+priv fn introduction_route(mut state: Session, root: str, req: Request, body: str)
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    if req.path == "/api/introductions" {
+        if req.method == "GET" && body.is_empty() {
+            let .Some(entries) = quince_store.introductions(root) else {
+                problem(mut state, 500, "introductions unavailable")
+                return
+            }
+            json(mut state, 200, "{\"introductions\":${std.json.encode(entries)}}")
+        } else if req.method == "POST" && peer_fields(body, ["target", "peer", "ttl"]) {
+            let .Ok(args) = try std.json.decode<ProposePeer>(body) else {
+                problem(mut state, 400, "expected target and peer keys")
+                return
+            }
+            let .Some(request) = quince_store.introduce(root, args.target, args.peer, args.ttl) else {
+                problem(mut state, 422, "check both grants, distinct keys and expiry")
+                return
+            }
+            json(mut state, 202, std.json.encode(request))
+        } else { problem(mut state, 400, "invalid introduction request") }
+        return
+    }
+    let path = req.path["/api/introductions/".len()..].clone().split("/")
+    if path.len() != 2 || req.method != "POST" || (path[1] != "accept" && path[1] != "reject") ||
+       (!body.is_empty() && !peer_fields(body, [])) {
+        problem(mut state, 400, "invalid introduction action")
+        return
+    }
+    if !quince_store.decide_introduction(root, path[0], path[1] == "accept") {
+        problem(mut state, 422, "no eligible pending introduction")
+        return
+    }
+    json(mut state, 200, "{\"id\":${std.json.encode(path[0])},\"accepted\":${path[1] == "accept"}}")
+}
+
+priv fn peer_routes(mut state: Session, root: str, req: Request, body: str)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    let intros = req.path == "/api/introductions" || req.path.starts_with("/api/introductions/")
+    if !intros && req.path != "/api/peers" && !req.path.starts_with("/api/peers/") { return false }
+    if !req.query.is_empty() { problem(mut state, 400, "unexpected query") }
+    else if intros { introduction_route(mut state, root, req, body) }
+    else if req.path == "/api/peers" { peer_collection(mut state, root, req, body) }
+    else { peer_action(mut state, root, req, body) }
+    true
+}

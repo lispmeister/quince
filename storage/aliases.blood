@@ -1,0 +1,84 @@
+namespace quince_store
+
+priv struct AliasConfig {
+    file: str
+    text: str
+    peers: Map<str, str>
+}
+
+priv fn configured_peers(text: str) -> Option<Map<str, str>> {
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return .None }
+    if !doc.root().is_object() { return .None }
+    let names = Map.new<str, str>()
+    let .Some(node) = doc.root().get("peers") else { return .Some(move names) }
+    if node.is_null() { return .Some(move names) }
+    if !node.is_object() { return .None }
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        let .Some(raw) = field.value.as_str() else { return .None }
+        let .Some(key) = canonical_key(raw) else { return .None }
+        if name.len() > 32 || !valid_id(name) || names.contains(name) { return .None }
+        names.insert(move name, move key)
+    }
+    .Some(move names)
+}
+
+// Alias management works before the first configure without enabling
+// services. Configuration absorbs the temporary profile under the lock.
+priv fn alias_config(base: std.os.DirFd) -> Option<AliasConfig> needs { std.os.Libc } {
+    let .Some(configured) = exists(base, "config.json") else { return .None }
+    let name = if configured { "config.json" } else { "aliases.json" }
+    let .Some(found) = exists(base, name) else { return .None }
+    let text = if found {
+        let .Ok(bytes) = try load(base, name, 65536) else { return .None }
+        let .Ok(raw) = try bytes.to_str() else { return .None }
+        move raw
+    } else { "{}" }
+    let .Some(peers) = configured_peers(text) else { return .None }
+    .Some(AliasConfig { file: move name, text: move text, peers: move peers })
+}
+
+priv fn write_peers(base: std.os.DirFd, file: str, text: str, peers: Map<str, str>)
+    -> bool needs { std.os.Libc, std.sys.Random }
+{
+    let .Ok(doc) = try std.json.Doc.parse(text) else { return false }
+    let node = doc.root()
+    let fields = node.fields()
+    let updated = "{\"peers\":${std.json.encode(peers)}"
+    while fields.next(node) is .Some(field) {
+        if field.key_eq("peers") { continue }
+        updated.push(",${std.json.encode(field.key_str())}:${field.value.encode()}")
+    }
+    updated.push("}")
+    updated.len() <= 65536 && (try persist(base, file, updated, true)).is_ok()
+}
+
+pub struct AliasChange {
+    pub name: str
+    pub key: str
+    pub replace: str = ""
+    pub remove: bool = false
+}
+
+/// Compare and replace while holding the account lock. A selected public
+/// key is required even for deletion. This never changes the whitelist.
+pub fn change_alias(root: str, change: AliasChange) -> bool needs { std.os.Libc, std.sys.Random } {
+    if change.name.len() > 32 || !valid_id(change.name) { return false }
+    let .Some(key) = canonical_key(change.key) else { return false }
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Some(config) = alias_config(base) else { return false }
+    if config.peers.get_cloned(change.name) is .Some(old) {
+        if change.remove {
+            if key != old || !change.replace.is_empty() { return false }
+            let _ = config.peers.remove(change.name)
+        } else if change.replace.is_empty() {
+            return key == old
+        } else if canonical_key(change.replace) != .Some(old) {
+            return false
+        }
+    } else if change.remove || !change.replace.is_empty() { return false }
+    if !change.remove { config.peers.insert(change.name.clone(), move key) }
+    write_peers(base, config.file, config.text, config.peers)
+}

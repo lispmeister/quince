@@ -1,0 +1,87 @@
+namespace quince
+
+priv fn peer_args(args: [str]) -> bool {
+    let n = args.len()
+    if args[0] == "introduce" {
+        return (n == 3 || n == 4) && key(args[1]).is_some() && key(args[2]).is_some()
+    }
+    if args[0] == "introductions" {
+        return n == 1 || (n == 3 && (args[1] == "accept" || args[1] == "reject") && args[2].len() == 32)
+    }
+    if n == 1 { return true }
+    match args[1] {
+        "show" => n == 3 && (label(args[2]) || key(args[2]).is_some()),
+        "add" | "revoke" => n == 3 && key(args[2]).is_some(),
+        "alias" => (n == 4 || (n == 6 && args[4] == "--replace" && key(args[5]).is_some())) &&
+            label(args[2]) && key(args[3]).is_some(),
+        "unalias" => n == 4 && label(args[2]) && key(args[3]).is_some(),
+        "delegate" => n == 4 && key(args[2]).is_some() && (args[3] == "on" || args[3] == "off"),
+        _ => false
+    }
+}
+
+priv fn check_config_peers(root: str, cfg: Settings) -> bool
+    needs { std.os.Libc, std.sys.Stdio } fails { std.sys.IoError }
+{
+    if cfg.peers is .Some(peers) {
+        for (name, value) in peers.entries() {
+            if quince_store.resolve(root, name) is .Some(current) {
+                let .Some(raw) = key(value) else { return false }
+                let requested = std.enc.hex_str(raw)
+                if current != requested {
+                    std.sys.Stdio.write_err_bytes("Alias $name selects $current. Confirm with peers alias $name $requested --replace $current before configuring.\n")?
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn peer_command(root: str, args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    if args[0] == "introduce" {
+        let ttl = if args.len() == 4 { std.num.parse_u64(args[3]) ?? 0 } else { quince_store.INTRO_DEFAULT_TTL }
+        let .Some(request) = quince_store.introduce(root, args[1], args[2], ttl) else { return 1 }
+        std.sys.Stdio.write_out("${std.json.encode(request)}\n")?
+        return 0
+    }
+    if args[0] == "introductions" {
+        if args.len() == 3 {
+            return if quince_store.decide_introduction(root, args[2], args[1] == "accept") { 0 } else { 1 }
+        }
+        let .Some(incoming) = quince_store.introductions(root) else { return 1 }
+        for item in incoming { std.sys.Stdio.write_out("${std.json.encode(item)}\n")? }
+        return 0
+    }
+    if args.len() == 1 {
+        let .Some(entries) = quince_agent.peer_views(root) else { return 1 }
+        for entry in entries { std.sys.Stdio.write_out("${std.json.encode(entry)}\n")? }
+        return 0
+    }
+    let input = args[2]
+    match args[1] {
+        "show" => {},
+        "add" => if !quince_store.allow(root, input) { return 1 },
+        "revoke" => if !quince_store.disallow(root, input) { return 1 },
+        "delegate" => if !quince_store.set_delegation(root, input, args[3] == "on") { return 1 },
+        "alias" | "unalias" => {
+            let change = quince_store.AliasChange {
+                name: input.clone(), key: args[3].clone(), remove: args[1] == "unalias",
+                replace: if args.len() == 6 { args[5].clone() } else { "" }
+            }
+            if !quince_store.change_alias(root, change) {
+                if quince_store.resolve(root, input) is .Some(old) {
+                    std.sys.Stdio.write_err_bytes("Alias $input selects $old. Requested key ${args[3]}. Check the binding before using --replace $old.\n")?
+                }
+                return 1
+            }
+            if change.remove { return 0 }
+        },
+        _ => return 2
+    }
+    let .Some(view) = quince_agent.inspect_peer(root, input) else { return 1 }
+    std.sys.Stdio.write_out("${std.json.encode(view)}\n")?
+    0
+}
