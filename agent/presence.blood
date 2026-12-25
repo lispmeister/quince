@@ -22,12 +22,16 @@ priv fn refresh_presence(mut events: Events, root: str) needs { std.os.Libc, std
     let now = std.sys.Clock.now()
     if now < events.presence_due { return }
     events.presence_due = now + 1000000000
-    let .Some(keys) = quince_store.contacts(root) else { return }
+    let .Some(peers) = quince_store.peers(root) else { return }
     let next = Map.new<str, str>()
-    for key in keys {
-        let value = std.json.encode(quince_store.presence(root, key))
+    for peer in peers {
+        if !peer.allowed { continue }
+        let key = peer.key
+        let presence = std.json.encode(quince_store.presence(root, key))
+        let aliases = std.json.encode(peer.aliases)
+        let value = "{\"key\":\"$key\",\"presence\":$presence,\"aliases\":$aliases,\"delegated\":${peer.delegated}}"
         if events.started && events.peers.get_view(key) != .Some(value) {
-            publish_json(mut events, "peer.updated", "{\"key\":\"$key\",\"presence\":$value}")
+            publish_json(mut events, "peer.updated", value)
         }
         next.insert(key.clone(), move value)
     }

@@ -1,0 +1,115 @@
+namespace quince_e2e
+
+priv fn introductions(lab: Lab, alice: str, bob: str, carol: str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let _ = lab.cli("carol", ["allow", alice.clone()])?
+    let _ = lab.cli("alice", ["allow", carol.clone()])?
+    let service = lab.start("carol", ["run"])?
+    defer stop(move service)
+    let _ = ready(mut service, "registered ")?
+    let first = field(lab.cli("alice", ["introduce", bob.clone(), carol.clone()])?, "id")?
+    let _ = lab.wait_for("bob", ["introductions"], first)?
+    let _ = lab.expect("bob", ["enqueue", carol.clone(), "Pending", "Wait"], 1)?
+    let _ = lab.cli("bob", ["introductions", "reject", first])?
+    require(!lab.cli("bob", ["contacts"])?.contains(carol), "rejected introduction")?
+    let next = field(lab.cli("alice", ["introduce", bob.clone(), carol.clone()])?, "id")?
+    let _ = lab.wait_for("bob", ["introductions"], next)?
+    let _ = lab.cli("bob", ["introductions", "accept", next])?
+    let queued = lab.cli("bob", ["enqueue", carol.clone(), "One grant", "Wait for both grants"])?
+    let id = queued[7..].clone()
+    let _ = lab.wait_for("bob", ["queue", "status", id.clone()], "connection rejected")?
+    require(lab.cli("carol", ["inbox"])?.is_empty(), "unapproved sender")?
+    let _ = lab.cli("carol", ["peers", "delegate", alice.clone(), "on"])?
+    let _ = lab.cli("alice", ["introduce", carol.clone(), bob.clone()])?
+    let _ = lab.wait_for("carol", ["introductions"], "delegated")?
+    let _ = lab.wait_for("carol", ["inbox"], id)?
+    std.sys.Stdio.write_out("PASS signed introductions, refusal, mutual grants and delegated approval\n")?
+}
+
+priv fn hold(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Ok(fd) = try std.os.open(path, std.os.O_RDONLY | std.os.O_CLOEXEC, 0) else {
+        fail std.sys.io(.Invalid, "open account for lock test")
+    }
+    errdefer std.os.close_quiet(move fd)
+    require((try std.os.flock(fd, .Exclusive)).is_ok(), "lock account")?
+    move fd
+}
+
+priv fn contention(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let key = lab.cli("directory", ["init"])?
+    let sender = lab.cli("sender", ["init"])?
+    let reader = lab.cli("reader", ["init"])?
+    let _ = lab.cli("sender", ["allow", reader.clone()])?
+    let _ = lab.cli("reader", ["allow", sender.clone()])?
+    let receiver = lab.start("reader", ["receive", HOST, "0"])?
+    defer stop(move receiver)
+    let route = ready(mut receiver, "")?
+    let worker = lab.start("sender", ["worker", reader.clone(), HOST, route])?
+    defer stop(move worker)
+    let directory = lab.start("directory", ["directory-serve", HOST, "0"])?
+    defer stop(move directory)
+    let port = ready(mut directory, "directory ")?
+    let config = ",\"directory\":{\"publicKey\":\"$key\",\"host\":\"$HOST\",\"port\":$port}"
+    lab.configure("reader", config)?
+    let _ = lab.cli("directory", ["allow", reader.clone()])?
+    require(lab.cli("reader", ["directory", "publish", "john"])?.contains(reader), "first publish after grant")?
+    for _ in 0..100 {
+        if std.sys.Fs.exists("${lab.home}/sender/delivery.lock")? { break }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    require(std.sys.Fs.exists("${lab.home}/sender/delivery.lock")?, "manual worker readiness")?
+    {
+        let w = hold("${lab.home}/sender")?
+        defer std.os.close_quiet(move w)
+        let d = hold("${lab.home}/directory")?
+        defer std.os.close_quiet(move d)
+        std.sys.Clock.sleep(std.time.millis(4200))
+    }
+    require(worker.try_wait()?.is_none() && directory.try_wait()?.is_none(), "services survived lock contention")?
+    require(lab.cli("reader", ["directory", "lookup", "john"])?.contains(reader), "lookup after lock release")?
+    let _ = lab.cli("reader", ["directory", "withdraw", "john"])?
+    require(lab.cli("reader", ["directory", "list"])?.is_empty(), "withdrawal")?
+    let queued = lab.cli("sender", ["enqueue", reader.clone(), "After lock", "Message"])?
+    let _ = lab.wait_for("reader", ["inbox"], queued[7..])?
+    let _ = lab.wait_for("sender", ["queue", "status", queued[7..].clone()], "\"sent\"")?
+    let _ = lab.cli("sender", ["disallow", reader])?
+    require(worker.wait_within(5 * SECOND)? == .Some(.Code { code: 1 }), "worker must stop on revocation")?
+    std.sys.Stdio.write_out("PASS directory grant on first attempt and live services after contention\n")?
+}
+
+priv fn cancel_offline(lab: Lab, alice: str, bob: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    std.sys.Fs.write("${lab.home}/alice/media/cancel.txt", std.bytes.of_str("cancelled"))?
+    let _ = lab.cli("alice", ["enqueue", bob.clone(), "Cancel", "Offline", "--file", "cancel.txt"])?
+    flush(lab, "alice", "bob", bob)?
+    let item = lab.cli("bob", ["transfers"])?
+    let id = field(item, "id")?
+    let _ = lab.cli("bob", ["transfers", "cancel", id.clone()])?
+    let _ = lab.cli("bob", ["transfers", "cancel", id.clone()])?
+    let _ = lab.expect("bob", ["transfers", "resume", id.clone()], 1)?
+    let base = lab.home.clone()
+    let receiver = "$base/bob/transfers/$id"
+    let source = "$base/alice/transfers/$id"
+    require(!std.sys.Fs.exists("$receiver.part")? && std.sys.Fs.exists("$receiver.hashes")?, "durable cancel marker")?
+    require(std.sys.Fs.exists("$source.part")?, "snapshot retained while recipient offline")?
+    let _ = lab.cli("bob", ["disallow", alice.clone()])?
+    let b = lab.start("bob", ["run"])?
+    defer stop(move b)
+    let _ = ready(mut b, "registered ")?
+    let a = lab.start("alice", ["run"])?
+    defer stop(move a)
+    let _ = ready(mut a, "registered ")?
+    require(lab.cli("bob", ["transfers", "--all"])?.contains("\"cancellationPending\":true"), "pending after restart")?
+    let _ = lab.cli("bob", ["allow", alice.clone()])?
+    let _ = lab.wait_for("bob", ["transfers", "--all"], "\"cancellationPending\":false")?
+    let final = lab.cli("alice", ["transfers", "--all"])?
+    require(final.contains("\"state\":\"cancelled\"") && final.contains("\"receipt\":false"), "sender cancelled")?
+    require(!std.sys.Fs.exists("$source.part")? && !std.sys.Fs.exists("$source.hashes")? &&
+        !std.sys.Fs.exists("$receiver.hashes")? && !std.sys.Fs.exists("$base/bob/media/$alice/cancel.txt")?, "cancel cleanup")?
+    std.sys.Stdio.write_out("PASS recipient cancellation survives restart and releases the sender reservation\n")?
+}

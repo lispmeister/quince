@@ -80,7 +80,7 @@ priv fn event_types(query: str) -> Option<Vec<str>> {
     for kind in kinds {
         match kind {
             "message.queued" | "message.sent" | "message.cancelled" | "message.received" | "message.deleted" |
-            "queue.updated" | "transfer.updated" | "peer.updated" | "introduction.updated" | "reconnect-hint" => {},
+            "queue.updated" | "transfer.updated" | "peer.updated" | "peer.revoked" | "introduction.updated" | "reconnect-hint" => {},
             _ => return .None
         }
         if !seen.insert(kind.clone()) { return .None }

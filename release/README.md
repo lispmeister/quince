@@ -1,6 +1,8 @@
 # Native release checks
 
-The two supported targets are Linux x86-64 (`linux-x86_64`) and macOS ARM64 (`macos-arm64`). Build on the target architecture. The [Blood workflow](../.github/workflows/blood.yml) checks a recursive checkout, verifies the latest stable Blood archive and runs the native and interoperability tests. The retained [JavaScript workflow](../.github/workflows/ci.yml) tests the original application on its existing branches. Neither workflow publishes a GitHub Release.
+The two supported targets are Linux x86-64 (`linux-x86_64`) and macOS ARM64 (`macos-arm64`). Build on the target architecture. The [Blood workflow](../.github/workflows/blood.yml) checks a recursive checkout, verifies the latest stable Blood archive and runs the Blood workspace and [compiled end-to-end tests](../e2e/README.md). It retains artifacts without publishing a GitHub Release.
+
+Linux binaries require the x86-64 glibc loader and a compatible libc. The reviewed CI build requires `GLIBC_2.34` and `GLIBC_ABI_DT_RELR`. Older systems and musl-only hosts may need a local build. The installer runs the verified staged executable with `--help` before replacing an existing installation.
 
 ## Build and verify locally
 
@@ -16,6 +18,8 @@ blood check
 blood lint
 work=$(mktemp -d)
 release/build.sh "$work/quince"
+blood build quince_e2e.main -o "$work/quince-e2e"
+"$work/quince-e2e" "$work/quince" 1024
 release/package.sh "$work/quince" "$work/artifacts"
 release/smoke.sh "$work"/artifacts/quince-*.tar.gz
 ```
@@ -24,7 +28,7 @@ release/smoke.sh "$work"/artifacts/quince-*.tar.gz
 
 `release/package.sh` verifies the staged executable and current inputs against that receipt. If either changed, rebuild and retest. The optional third argument asserts the expected target, as used in CI. The archive includes the verified receipt as `MANIFEST.txt`, CLI documentation, Quince license, Blood notices and all submodule licenses and notices, including companion `LICENSE-*` files. The receipt guards against accidental mismatches. It is unsigned. Development builds may be labeled `modified`. Packaging requires a clean checkout with every dependency at its recorded revision, even if the build receipt matches.
 
-The output consists of `quince-PLATFORM.tar.gz` and its adjacent `.tar.gz.sha256` sidecar. Each archive contains per-file `SHA256SUMS`. The smoke test checks the installed binary and license files, rejects a corrupt update and verifies that a stored identity survives restart. Two loopback accounts exchange signed mail directly and by key through a [private bootstrap node](../app/README.md#host-a-private-bootstrap-node). All three processes run the installed binary with a temporary home and a PATH with no JavaScript runtime. No external peers or account data are needed.
+The output consists of `quince-PLATFORM.tar.gz` and its adjacent `.tar.gz.sha256` sidecar. Each archive contains per-file `SHA256SUMS`. The smoke test checks the installed binary and license files and rejects both corrupt updates and executables that fail to start. The compiled test driver exercises the same binary before packaging. No external peers or account data are needed.
 
 ## Install from a local artifact
 
@@ -32,7 +36,7 @@ Keep the archive and checksum together. On Linux x86-64, for example, run
 
 ```sh
 ./install.sh /path/to/quince-linux-x86_64.tar.gz
-~/.local/bin/quince ./my-account init
+~/.local/bin/quince ./.quince/my-account init
 ```
 
 For macOS ARM64 use `quince-macos-arm64.tar.gz`. Set `QUINCE_INSTALL_DIR` to change the destination. The installer replaces the executable only after verifying the archive digest, expected platform and binary digest. It leaves existing accounts untouched. The optional `QUINCE_SHA256` variable pins the lowercase archive digest from an independent trusted source. A checksum downloaded alongside an archive detects corruption but cannot authenticate its origin.

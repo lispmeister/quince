@@ -1,6 +1,7 @@
 Workspace {
     members: [
         "app",
+        "e2e",
         "mail",
         "storage",
         "agent",

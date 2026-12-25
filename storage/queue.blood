@@ -26,14 +26,15 @@ pub struct Pending {
 priv const ATTEMPT_MASK: u64 = 0x00ffffffffffffff
 
 @derive(Copy)
-pub enum DeliveryFailure { Unconfirmed, Timeout, Rejected, Transport }
+pub enum DeliveryFailure { Unconfirmed, Timeout, Rejected, Transport, NoRoute }
 
 priv fn failed_attempt(attempts: u64, failure: DeliveryFailure) -> u64 {
     let code: u64 = match failure {
         .Unconfirmed => 1,
         .Timeout => 2,
         .Rejected => 3,
-        .Transport => 4
+        .Transport => 4,
+        .NoRoute => 5
     }
     (code << 56) | std.num.min(ATTEMPT_MASK, attempts.saturating_add(1))
 }
@@ -44,6 +45,7 @@ priv fn failure_reason(word: u64) -> str {
         2 => "connection timed out",
         3 => "connection rejected",
         4 => "transport error",
+        5 => "no route to recipient",
         _ => ""
     }
 }
@@ -230,8 +232,16 @@ pub fn retry(root: str, id: str, now_ms: u64) -> bool needs { std.os.Libc, std.s
 pub fn retry_after(root: str, id: str, now_ms: u64, failure: DeliveryFailure) -> bool
     needs { std.os.Libc, std.sys.Random }
 {
+    schedule_retry(root, id, now_ms, failure) ?? false
+}
+
+/// Only lock acquisition can raise EAGAIN. A failed write is never retried
+/// blindly since it may have already changed the durable job.
+pub fn schedule_retry(root: str, id: str, now_ms: u64, failure: DeliveryFailure) -> bool
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno }
+{
     if !valid_id(id) { return false }
-    let .Ok(base) = try delivery_base(root) else { return false }
+    let base = delivery_base(root)?
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)
@@ -243,8 +253,12 @@ pub fn retry_after(root: str, id: str, now_ms: u64, failure: DeliveryFailure) ->
 }
 
 pub fn sent(root: str, id: str) -> bool needs { std.os.Libc } {
+    archive_sent(root, id) ?? false
+}
+
+pub fn archive_sent(root: str, id: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     if !valid_id(id) { return false }
-    let .Ok(base) = try delivery_base(root) else { return false }
+    let base = delivery_base(root)?
     defer std.os.DirFd.close_quiet(move base)
     let .Ok(dir) = try folder(base, "queue") else { return false }
     defer std.os.DirFd.close_quiet(move dir)

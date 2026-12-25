@@ -133,6 +133,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Ran
     run(std.os.args()) catch {
         hyperdht.DirectError.TimedOut => 10,
         hyperdht.DirectError.Rejected => 11,
+        hyperdht.DirectError.NoRoute => 17,
         hyperdht.DirectError.InvalidEndpoint => 12,
         hyperdht.DirectError.Disconnected => 13,
         hyperdht.DirectError.BadRecord => 14,

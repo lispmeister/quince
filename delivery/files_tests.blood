@@ -12,7 +12,7 @@ test "QFILE: require an exact capability in a single positive greeting" {
 }
 
 test "QFILE: strict fixed-size commands and little-endian control codes" {
-    for index in [0u64, 256, 16383, FILE_PREPARE, FILE_RECEIPT] {
+    for index in [0u64, 256, 16383, FILE_CANCEL, FILE_PREPARE, FILE_RECEIPT] {
         let wire = file_command(FILE_TEST_ID, index)
         assert wire.len() == 44
         let (id, value) = file_operation(wire).get()?

@@ -21,6 +21,7 @@ pub struct Parsed {
     pub messageId: str = ""
     pub messageType: str = ""
     pub inReplyTo: str = ""
+    pub parents: Vec<str> = []
     pub references: Vec<str> = []
     pub contentType: str = ""
     pub headers: Vec<Header> = []
@@ -243,13 +244,29 @@ priv fn text_body(body: str, encoding: str, charset: str) -> Option<str> {
 
 priv fn message_refs(value: str) -> Vec<str> {
     let ids: Vec<str> = []
-    let pos: u64 = 0
-    while pos < value.len() {
-        let .Ok(start) = try value.find_from("<", pos) else { break }
-        let .Ok(end) = try value.find_from(">", start) else { break }
-        let id = value[start..end + 1]
-        if reference_id(id) { ids.push(id.clone()) }
-        pos = end + 1
+    // Ignore angle brackets inside comments and quoted display text.
+    let depth: u64 = 0
+    let quoted = false
+    let escaped = false
+    let start: Option<u64> = .None
+    for pos in 0..value.len() {
+        let c = value.byte(pos)
+        if escaped { escaped = false; continue }
+        if c == '\\' && (depth > 0 || quoted) { escaped = true; continue }
+        if !quoted && c == '(' { depth += 1; start = .None; continue }
+        if depth > 0 {
+            if c == ')' { depth -= 1 }
+            continue
+        }
+        if c == '"' { quoted = !quoted; start = .None; continue }
+        if quoted { continue }
+        if c == '<' { start = .Some(pos) }
+        if c == '>' {
+            if start.take() is .Some(at) {
+                let id = value[at..pos + 1]
+                if reference_id(id) { ids.push(id.clone()) }
+            }
+        }
     }
     move ids
 }
@@ -340,9 +357,9 @@ priv fn scan_part(mut parsed: Parsed, fields: [Header], mime: str, span: Span, d
         multipart_text(mut parsed, mime, span, field(params, "boundary"), depth, mut budget)
         return
     }
+    if parsed.contentType.is_empty() { parsed.contentType = content.clone() }
     if !kind.starts_with("text/") && kind != "application/json" && kind != "application/xml" &&
        !kind.ends_with("+json") && !kind.ends_with("+xml") { return }
-    if parsed.contentType.is_empty() { parsed.contentType = content.clone() }
     let .Some(text) = text_body(mime[span.start..span.end], field(fields, "content-transfer-encoding"), field(params, "charset")) else { return }
     if !parsed.text.is_empty() { parsed.text.push("\r\n") }
     parsed.text.push(text)
@@ -359,6 +376,7 @@ pub fn parse_message(mime: str) -> Parsed {
     result.messageId = field(fields, "message-id")
     result.messageType = field(fields, "x-quince-message-type")
     result.inReplyTo = field(fields, "in-reply-to")
+    result.parents = message_refs(result.inReplyTo)
     result.references = message_refs(field(fields, "references"))
     let body = mime[end + 4..]
     let budget: u64 = 256

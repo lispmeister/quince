@@ -10,12 +10,12 @@ From the extracted `quince` directory, verify the files, create a fresh account 
 shasum -a 256 -c SHA256SUMS
 export PATH="$PWD/bin:$PATH"
 quince --help
-quince ./alice init
-quince ./alice configure config.example.json
-quince ./alice run
+quince ./.quince/alice init
+quince ./.quince/alice configure config.example.json
+quince ./.quince/alice run
 ```
 
-The example starts local SMTP, POP3 and HTTP on IPv4 loopback with username `alice`. Read `quince ./alice token` in a private terminal for the password or HTTP bearer credential. Never expose these plaintext ports. The default configuration leaves network delivery off.
+The example starts local SMTP, POP3 and HTTP on IPv4 loopback with username `alice`. Read `quince ./.quince/alice token` in a private terminal for the password or HTTP bearer credential. Never expose these plaintext ports. The default configuration leaves network delivery off.
 
 ## Exchange mail and files
 

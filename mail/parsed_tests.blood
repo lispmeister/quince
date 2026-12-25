@@ -113,3 +113,22 @@ test "M14: RFC 2231 continuations identify inline files, even when malformed" {
     assert file_label(params, "filename") == .Some("my\";name.txt")
     assert field(params, "size") == "20"
 }
+
+test "primary body media type survives inline and QFILE wrappers without indexing binary content" {
+    let seed: [u8; 32] = [1; 32]
+    let bob = std.crypto.ed25519_public([2u8; 32])
+    let tags = Metadata { content_type: "application/octet-stream" }
+    let attachment = Attachment { name: "a.pdf", data: [1, 2, 3] }
+    let draft = compose_typed("alice", seed, bob, "test", "PR", "data", [move attachment], tags).get()?
+    let file = Offer {
+        id: "0123456789abcdef0123456789abcdef", message: "test",
+        sender: std.enc.hex_str(std.crypto.ed25519_public(seed)), recipient: std.enc.hex_str(bob),
+        name: "out.bin", size: 0, chunk: FILE_CHUNK, hashes: "",
+        digest: "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+    }
+    let plain = compose_typed("alice", seed, bob, "test", "PR", "data", [], tags).get()?
+    for mime in [move draft, attach_offers(plain, seed, [move file]).get()?] {
+        let parsed = parse_message(mime)
+        assert parsed.contentType == tags.content_type && parsed.text.is_empty()
+    }
+}

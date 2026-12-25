@@ -58,6 +58,7 @@ digest=$(awk -F= '$1=="quince.sha256" {print $2}' "$tmp/manifest")
 tar -xOzf "$tmp/$asset" quince/bin/quince > "$tmp/quince"
 [[ -s $tmp/quince && $digest =~ ^[0-9a-f]{64}$ && $(sha256_file "$tmp/quince") == "$digest" ]] || installer_error "binary checksum mismatch"
 chmod 755 "$tmp/quince"
+"$tmp/quince" --help >/dev/null || installer_error "staged Quince cannot start on this host. Check the CPU, system loader and libc."
 mv -f "$tmp/quince" "$target/quince"
 echo "Installed $target/quince"
-echo "Initialize a new test account with $target/quince ./my-account init"
+echo "Initialize a new test account with $target/quince ./.quince/my-account init"

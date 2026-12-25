@@ -35,17 +35,14 @@ li::marker { color: var(--green) }
 .skip:focus { position: fixed; top: 10px; left: 10px; z-index: 8; padding: 10px; background: white }
 .wrap { width: min(1190px, 91%); margin-inline: auto }
 .mast { background: var(--paper); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 5 }
-.bar, .brand, .actions, .source, button, .meta { display: flex; align-items: center }
+.bar, .brand, .actions, .source, .meta { display: flex; align-items: center }
 .bar { height: 73px }
 .brand { font: bold 27px var(--serif); color: var(--ink); text-decoration: none; gap: 8px; letter-spacing: -.05em }
 .series { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 22px; padding-left: 22px; border-left: 1px solid #c5d0ca }
 .actions { margin-left: auto; gap: 24px }
 .actions svg { height: 16px; width: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
-.actions a, button { gap: 7px; text-decoration: none; font: 600 13px var(--sans) }
-button { padding: 10px 15px; background: var(--ink); border: none; color: white; border-radius: 6px; cursor: pointer }
-button:hover { background: var(--green) }
-button[hidden], .compact { display: none }
-#progress { position: absolute; bottom: -1px; width: 100%; height: 3px; background: var(--gold); transform-origin: left; transform: scaleX(0) }
+.actions a { gap: 7px; text-decoration: none; font: 600 13px var(--sans) }
+.compact { display: none }
 .layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: clamp(36px,5vw,80px); align-items: start; padding-top: 47px }
 .index { position: sticky; top: 121px; max-height: calc(100vh - 140px); overflow: auto; padding: 4px 2px 6px }
 .index a, .compact a { display: flex; text-decoration: none; font-size: 14px; align-items: baseline; color: var(--muted); gap: 13px; padding-block: 8px }
@@ -152,8 +149,7 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
   .brand { font-size: 23px; gap: 4px }
   .brand svg { width: 28px }
   .actions { gap: 12px }
-  .actions a, button { font-size: 12px; gap: 4px }
-  button { padding: 9px 10px }
+  .actions a { font-size: 12px; gap: 4px }
   .compact nav { display: block }
   .hero { display: flex; flex-direction: column; margin-bottom: 20px }
   h1 { width: 100%; font-size: clamp(36px,9vw,48px); padding: 0 }
@@ -265,10 +261,8 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
   <span class="series">Engineering plans</span>
   <div class="actions">
    <a class="source" href="QUINCE-BLOOD-PLAN-001.md">Markdown <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></a>
-   <button id="print" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5z"/></svg>Print / PDF</button>
   </div>
  </div>
- <div id="progress"></div>
 </header>
 <div class="wrap layout">
  <nav class="index" aria-label="Plan contents">
@@ -814,17 +808,17 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
 </tr>
 <tr>
 <td>Identity management</td>
-<td><a href="src/identity.ts">identity.ts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/identity.ts">identity.ts</a></td>
 <td align="right">4–7</td>
 </tr>
 <tr>
 <td>Whitelist and authorization</td>
-<td><a href="src/transport/transport.ts">transport.ts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transport/transport.ts">transport.ts</a></td>
 <td align="right">3–6</td>
 </tr>
 <tr>
 <td>SMTP server</td>
-<td><a href="src/smtp">src/smtp</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/smtp">src/smtp</a></td>
 <td align="right">7–12</td>
 </tr>
 <tr>
@@ -839,37 +833,37 @@ footer { display: flex; align-items: center; justify-content: space-between; mar
 </tr>
 <tr>
 <td>Message signing and verification</td>
-<td><a href="src/crypto.ts">crypto.ts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/crypto.ts">crypto.ts</a></td>
 <td align="right">4–8</td>
 </tr>
 <tr>
 <td>Local message storage</td>
-<td><a href="src/inbox.ts">inbox.ts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts">inbox.ts</a></td>
 <td align="right">5–10</td>
 </tr>
 <tr>
 <td>Delivery queue and retries</td>
-<td><a href="src/queue">src/queue</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/queue">src/queue</a></td>
 <td align="right">5–10</td>
 </tr>
 <tr>
 <td>POP3 server</td>
-<td><a href="src/pop3">src/pop3</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/pop3">src/pop3</a></td>
 <td align="right">5–9</td>
 </tr>
 <tr>
 <td>HTTP API</td>
-<td><a href="src/http">src/http</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http">src/http</a></td>
 <td align="right">5–10</td>
 </tr>
 <tr>
 <td>SSE</td>
-<td><a href="src/http/sse.ts">sse.ts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/sse.ts">sse.ts</a></td>
 <td align="right">2–4</td>
 </tr>
 <tr>
 <td>End-to-end testing</td>
-<td><a href="test">test</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test">test</a></td>
 <td align="right">10–20</td>
 </tr>
 
@@ -1089,42 +1083,5 @@ git add .gitmodules deps/compact-encoding</pre>
   <footer><span>Quince Blood Plan 001</span><a href="#top">Back to top ↑</a></footer>
  </main>
 </div>
-<script>
-const printButton = document.getElementById('print')
-printButton.hidden = false
-printButton.addEventListener('click', () => window.print())
-
-const contents = document.querySelector('.compact')
-contents.addEventListener('click', event => {
-  if (event.target.closest('a')) contents.open = false
-})
-
-const links = [...document.querySelectorAll('.index a[href^="#"]')]
-const destinations = links.map(link => document.querySelector(link.hash))
-const progress = document.getElementById('progress')
-let current, pending = false
-function update() {
-  pending = false
-  const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
-  progress.style.transform = 'scaleX(' + Math.min(1, Math.max(0, window.scrollY / max)) + ')'
-  const active = window.scrollY >= max - 2 ? links.length - 1 :
-    destinations.reduce((prev, item, i) => item.getBoundingClientRect().top <= 130 ? i : prev, 0)
-  if (current !== active) {
-    if (current !== undefined) links[current].removeAttribute('aria-current')
-    links[active].setAttribute('aria-current', 'location')
-    current = active
-  }
-}
-function scheduleUpdate() {
-  if (!pending) {
-    pending = true
-    requestAnimationFrame(update)
-  }
-}
-window.addEventListener('scroll', scheduleUpdate, {passive: true})
-window.addEventListener('resize', scheduleUpdate)
-update()
-
-</script>
 </body>
 </html>

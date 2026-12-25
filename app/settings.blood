@@ -116,8 +116,11 @@ priv fn settings(text: str) -> Option<Settings> {
         if key(dir.publicKey).is_none() || endpoint(dir.host, "${dir.port}", false).is_none() { return .None }
     }
     if cfg.relay is .Some(relay) {
+        // A colocated native relay is explicitly pinned by the operator.
+        // This exception never applies to bootstrap nodes or referrals.
+        let local = relay.host == "127.0.0.1" && relay.ownerPort != 0 && relay.ownerPort != relay.port
         if key(relay.publicKey).is_none() || endpoint(relay.host, "${relay.port}", false).is_none() ||
-           (cfg.publicDht && dht_rpc.bogon(relay.host)) { return .None }
+           (cfg.publicDht && !local && dht_rpc.bogon(relay.host)) { return .None }
     }
     .Some(move cfg)
 }
@@ -150,4 +153,15 @@ test "configuration: offline by default and no public to private redirects" {
     assert settings(r#"{"smtpPort":65536}"#).is_none()
     assert settings(r#"{"udpPort":1,"udpPort":2}"#).is_none()
     assert settings(r#"{"bad":1}"#).is_none()
+}
+
+test "public referrals must remain public even with a locally pinned native relay" {
+    let key = std.enc.hex_str([7u8; 32])
+    let prefix = "{\"publicDht\":true,\"relay\":{\"publicKey\":\"$key\",\"port\":41010,"
+    let config = settings("${prefix}\"host\":\"127.0.0.1\",\"ownerPort\":41011}}").get()?
+    assert !allowed_route(config, dht_rpc.Peer { host: "127.0.0.1", port: 41010 })
+    assert settings("${prefix}\"host\":\"127.0.0.1\"}}").is_none()
+    assert settings("${prefix}\"host\":\"127.0.0.1\",\"ownerPort\":41010}}").is_none()
+    assert settings("${prefix}\"host\":\"10.0.0.1\",\"ownerPort\":41011}}").is_none()
+    assert settings(r#"{"publicDht":true,"bootstrap":[{"host":"127.0.0.1","port":49737}]}"#).is_none()
 }

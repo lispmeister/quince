@@ -81,9 +81,7 @@ priv fn metadata(root: str, mail: Send, recipient: str) -> quince_mail.Metadata 
     let .Some(entry) = quince_store.read_entry(root, id, .None) else { return move tags }
     if entry.receipt.sender != recipient { return move tags }
     let prior = quince_mail.parse_message(entry.mime)
-    if prior.references.is_empty() && quince_mail.reference_id(prior.inReplyTo) {
-        prior.references.push(prior.inReplyTo.clone())
-    }
+    if prior.references.is_empty() { prior.references = move prior.parents }
     for parent in prior.references {
         if tags.references.len() == 31 { break }
         tags.references.push(parent.clone())

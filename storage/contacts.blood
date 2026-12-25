@@ -32,8 +32,13 @@ priv fn marker_keys(base: std.os.DirFd, folder_name: str) -> Vec<str> needs { st
 }
 
 pub fn allowed(root: str, key: str) -> bool needs { std.os.Libc } {
+    check_grant(root, key) ?? false
+}
+
+/// A worker may retry account contention, but must stop on a revoked grant.
+pub fn check_grant(root: str, key: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let .Some(name) = canonical_key(key) else { return false }
-    let .Ok(base) = try locked(root) else { return false }
+    let base = locked(root)?
     defer std.os.DirFd.close_quiet(move base)
     granted_locked(base, name)
 }

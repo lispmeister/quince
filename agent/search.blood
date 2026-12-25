@@ -123,8 +123,8 @@ priv fn contains_text(haystack: str, lower: str) -> bool {
 
 priv fn matches_mail(filter: Filter, item: quince_mail.Parsed, sender: str) -> bool {
     if !filter.kind.is_empty() && item.messageType != filter.kind { return false }
-    if !filter.parent.is_empty() && item.inReplyTo != filter.parent { return false }
-    if !filter.thread.is_empty() && item.messageId != filter.thread && item.inReplyTo != filter.thread &&
+    if !filter.parent.is_empty() && !item.parents.contains(filter.parent) { return false }
+    if !filter.thread.is_empty() && item.messageId != filter.thread && !item.parents.contains(filter.thread) &&
        !item.references.contains(filter.thread) { return false }
     if !contains_text(item.from, filter.sender) && !contains_text(sender, filter.sender) { return false }
     if !contains_text(item.subject, filter.subject) { return false }

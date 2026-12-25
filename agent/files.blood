@@ -14,6 +14,7 @@ pub struct TransferView {
     pub outgoing: bool
     pub receipt: bool
     pub senderCancelled: bool
+    pub cancellationPending: bool
 }
 
 // Neither the digest table nor the snapshot location belongs in a client
@@ -27,7 +28,8 @@ priv fn transfer_view(entry: quince_store.Transfer) -> TransferView {
         id: file.id.clone(), message: file.message.clone(), sender: file.sender.clone(),
         recipient: file.recipient.clone(), name: file.name.clone(), total: file.size,
         verified: entry.verified, state: entry.state.clone(), path: move path,
-        outgoing: entry.outgoing, receipt: entry.receipt, senderCancelled: entry.senderCancelled
+        outgoing: entry.outgoing, receipt: entry.receipt, senderCancelled: entry.senderCancelled,
+        cancellationPending: entry.cancellationPending
     }
 }
 

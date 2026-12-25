@@ -1,6 +1,3 @@
-# dependencies (bun install)
-node_modules
-
 # output
 out
 dist
@@ -23,9 +20,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env.local
 
 # caches
-.eslintcache
 .cache
-*.tsbuildinfo
 
 # IntelliJ based IDEs
 .idea
@@ -37,7 +32,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .claude/
 .cursor/
 my-claude-rules.md
-# pear-mail local config (contains room keys)
+# Local private Quince accounts
 .quince/
 *.tar.gz
 
@@ -52,3 +47,4 @@ my-claude-rules.md
 # Local native Quince executable
 /quince
 /quince.build
+/quince-e2e

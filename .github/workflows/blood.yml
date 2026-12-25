@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  interoperability:
+  native:
     strategy:
       fail-fast: false
       matrix:
@@ -46,11 +46,6 @@ jobs:
           done
           git -C deps/compact-encoding merge-base --is-ancestor 3e126b262d07aee3c887668e175291d8ca1b50cb HEAD
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
-
       - name: Verify and install the latest stable Blood release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,63 +67,29 @@ jobs:
         run: |
           blood --version
           clang --version
-          node --version
           blood test --engine vm
           blood test --engine native
           blood check
           blood lint
 
-      - name: Verify Compact Encoding with JavaScript
-        run: interop/compact-encoding/runner/run.sh
-
-      - name: Verify Blood cryptographic operations against locked JS and sodium
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          interop/crypto/run.sh
-          interop/utilities/run.sh
-
-      - name: Build native Quince and verify signed mail, queue and agent access
+      - name: Exercise the release binary with the compiled Blood end-to-end suite
         run: |
           release/build.sh "$RUNNER_TEMP/quince"
-          node interop/app/verify.mjs "$RUNNER_TEMP/quince"
-          node interop/app/discover.mjs "$RUNNER_TEMP/quince"
-          node interop/app/service.mjs "$RUNNER_TEMP/quince"
-          python3 -I -B interop/app/directory.py "$RUNNER_TEMP/quince"
-          python3 -I -B interop/app/peering.py "$RUNNER_TEMP/quince"
-          blood build store_adapter.main -o "$RUNNER_TEMP/adapter"
-          node interop/store/peers.mjs "$RUNNER_TEMP/quince" "$RUNNER_TEMP/adapter"
-          node interop/agent/verify.mjs "$RUNNER_TEMP/quince"
-          python3 -I -B interop/agent/workflows.py "$RUNNER_TEMP/quince"
-          node interop/delivery/peer.mjs "$RUNNER_TEMP/quince"
-          node interop/delivery/files.mjs "$RUNNER_TEMP/quince"
-          python3 -I -B interop/app/recovery.py "$RUNNER_TEMP/quince"
-          # Both directions must deliver mail before the file completes.
-          python3 -I -B interop/app/transfers.py "$RUNNER_TEMP/quince" --mib ${{ matrix.transfer_mib }} --require-concurrent
-          interop/mail/run.sh
+          blood build quince_e2e.main -o "$RUNNER_TEMP/quince-e2e"
+          "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" ${{ matrix.transfer_mib }}
 
-      - name: Verify Noise IK and encrypted stream interoperability
-        run: interop/noise/run.sh
-
-      - name: Exercise UDX loss and reordering over loopback UDP
-        run: interop/udx/run.sh
-
-      - name: Verify an isolated mixed HyperDHT network
-        run: interop/dht/run.sh
-
-      - name: Exercise cross-network NAT traversal where namespaces are available
+      - name: Exercise direct and relayed routes in isolated Linux namespaces
         if: runner.os == 'Linux'
         run: |
-          blood build nat_peer.main -o "$RUNNER_TEMP/nat-peer"
-          interop/nat/run.sh "$RUNNER_TEMP/nat-peer" "$RUNNER_TEMP/quince" || {
-            status=$?
-            if [[ $status != 77 ]]; then exit "$status"; fi
-            echo "::warning::NAT lab skipped because the runner lacks tools or unprivileged namespaces"
-          }
+          isolate=(unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child)
+          if command -v ip >/dev/null && command -v nft >/dev/null &&
+             command -v nsenter >/dev/null && command -v sysctl >/dev/null && "${isolate[@]}" true; then
+            timeout --kill-after=5s 375s "${isolate[@]}" "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" --nat
+          else
+            echo "::warning::NAT lab unavailable on this runner"
+          fi
 
-      - name: Verify Protomux pairing and encrypted UDX through a blind relay
-        run: interop/relay/run.sh
-
-      - name: Package native Quince and verify installation without JavaScript
+      - name: Package native Quince and verify installation
         run: |
           release/verify-pins.sh "$RUNNER_TEMP/quince"
           cp "$RUNNER_TEMP/quince" "$RUNNER_TEMP/stale"

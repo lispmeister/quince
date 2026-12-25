@@ -124,6 +124,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Cl
     run(args[0], seeds) catch {
         hyperdht.DirectError.TimedOut => 3,
         hyperdht.DirectError.Rejected => 4,
+        hyperdht.DirectError.NoRoute => 17,
         hyperdht.DirectError.InvalidEndpoint => 2,
         hyperdht.DirectError.Disconnected => 5,
         hyperdht.DirectError.BadRecord => 6,

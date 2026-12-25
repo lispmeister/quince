@@ -1,0 +1,185 @@
+namespace quince_e2e
+
+// The driver has no dependency on the Quince packages. Every operation
+// crosses the CLI or a real socket. No shell, inherited accounts or routes.
+pub struct Lab {
+    bin: str
+    home: str
+    left: u32 = 0
+    right: u32 = 0
+}
+
+priv const HOST: str = "127.0.0.1"
+priv const SECOND: u64 = 1000000000
+
+priv fn require(ok: bool, what: str) fails { std.sys.IoError } {
+    if !ok { fail std.sys.io(.Invalid, what) }
+}
+
+priv fn command(lab: Lab, account: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(lab.bin)
+    let pid = if account == "seller" { lab.left } else if account == "buyer" { lab.right } else { 0 }
+    if pid != 0 {
+        cmd.program = "/usr/bin/nsenter"
+        cmd.args = ["--net", "--target", "$pid", "--", lab.bin.clone()]
+    }
+    cmd.args.push("${lab.home}/$account")
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.env = .Some(["HOME=${lab.home}", "PATH=", "TMPDIR=${lab.home}"])
+    cmd.timeout_ns = 60 * SECOND
+    move cmd
+}
+
+pub fn Lab.expect(lab: Lab, account: str, args: [str], expected: u8) -> str
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let result = std.sys.Process.run_status(command(lab, account, args))?
+    require(result.status == .Code { code: expected }, "$account ${args[0]} expected exit $expected ${result.stderr}")?
+    result.stdout.trim()
+}
+
+pub fn Lab.cli(lab: Lab, account: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    lab.expect(account, args, 0)?
+}
+
+pub fn Lab.start(lab: Lab, account: str, args: [str]) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let cmd = command(lab, account, args)
+    cmd.timeout_ns = 0
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: if args[0] == "worker" { .Capture } else { .Inherit }, own_group: true, reset_sigpipe: true
+    })?
+}
+
+priv fn stop(move child: std.sys.IoChild) needs { std.sys.Process } {
+    if (try child.try_wait()) is .Ok(.None) {
+        if (try std.sys.Process.kill(child.pid().to_u64(), 15)).is_err() { child.abort(); return }
+    }
+    if (try child.wait_within(55 * SECOND)) is .Ok(.Some(_)) {
+        if (try child.close_exit()).is_err() { return }
+    } else { child.abort() }
+}
+
+priv fn ready(mut child: std.sys.IoChild, prefix: str) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 20 * SECOND
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65536 && std.sys.Clock.now() < until {
+        if child.read_stdout_within(mut bytes, 20 * SECOND)? == 0 { break }
+        let .Ok(log) = try bytes.to_str() else { break }
+        let lines = log.split("\n")
+        for i in 0..(lines.len() - 1) {
+            let line = lines[i]
+            if line.starts_with(prefix) { return line[prefix.len()..].clone() }
+        }
+    }
+    fail std.sys.io(.Invalid, "expected readiness $prefix")
+}
+
+pub fn Lab.wait_for(lab: Lab, account: str, args: [str], text: str) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let until = std.sys.Clock.now() + 40 * SECOND
+    while std.sys.Clock.now() < until {
+        let output = lab.cli(account, args)?
+        if output.contains(text) { return move output }
+        std.sys.Clock.sleep(std.time.millis(75))
+    }
+    fail std.sys.io(.TimedOut, "$account ${args[0]} awaiting $text")
+}
+
+pub fn Lab.configure(lab: Lab, name: str, options: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "${lab.home}/$name.json"
+    let settings = "{\"username\":\"$name\",\"httpPort\":0,\"smtpPort\":0,\"pop3Port\":0,\"bind\":\"$HOST\"$options}"
+    std.sys.Fs.write(path, std.bytes.of_str(settings))?
+    let _ = lab.cli(name, ["configure", path])?
+}
+
+pub fn Lab.route(lab: Lab, account: str, port: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    lab.configure(account, ",\"bootstrap\":[{\"host\":\"$HOST\",\"port\":$port}]")?
+}
+
+priv fn private_mail(lab: Lab, alice: str, bob: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let carol = lab.cli("carol", ["init"])?
+    for key in [alice.clone(), bob.clone(), carol.clone()] { let _ = lab.cli("seed", ["allow", key.clone()])? }
+    let seed = lab.start("seed", ["bootstrap", HOST, "0"])?
+    defer stop(move seed)
+    let port = ready(mut seed, "bootstrap ")?
+    for name in ["alice", "bob", "carol"] { lab.route(name, port)? }
+    cancel_offline(lab, alice, bob)?
+    let a = lab.start("alice", ["run"])?
+    defer stop(move a)
+    let _ = ready(mut a, "registered ")?
+    let queued = lab.cli("alice", ["enqueue", bob.clone(), "Offline", "Hello Bob"])?
+    require(queued.starts_with("queued ") && queued.len() == 39, "queue ID")?
+    let id = queued[7..].clone()
+    let _ = lab.wait_for("alice", ["queue", "status", id.clone()], "no route to recipient")?
+    let b = lab.start("bob", ["run"])?
+    defer stop(move b)
+    let _ = ready(mut b, "registered ")?
+    let _ = lab.wait_for("bob", ["inbox"], id)?
+    let _ = lab.wait_for("alice", ["queue", "status", id.clone()], "\"sent\"")?
+    let mime = lab.cli("bob", ["read", id.clone()])?
+    require(mime.contains("X-Quince-Signature: ") && mime.ends_with("Hello Bob"), "signed MIME after retry")?
+    let _ = lab.cli("bob", ["reindex"])?
+    require(lab.cli("bob", ["search", "subject=Offline&q=hello"])?.contains(id), "search after reindex")?
+    introductions(lab, alice, bob, carol)?
+}
+
+priv fn run(lab: Lab) needs { std.sys.Net, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let alice = lab.cli("alice", ["init"])?
+    let bob = lab.cli("bob", ["init"])?
+    require(alice.len() == 64 && bob.len() == 64 && alice != bob, "fresh identities")?
+    require(lab.cli("alice", ["init"])? == alice, "persistent identity")?
+    let _ = lab.cli("alice", ["peers", "alias", "review", bob.clone()])?
+    let _ = lab.expect("alice", ["enqueue", "review", "Denied", "Body"], 1)?
+    let _ = lab.cli("alice", ["allow", bob.clone()])?
+    let _ = lab.cli("bob", ["allow", alice.clone()])?
+    restore(lab)?
+    clients(lab)?
+    contention(lab)?
+    private_mail(lab, alice, bob)?
+    std.sys.Stdio.write_out("PASS private seed, whitelisting, offline reason, retry, signed mail and search\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Net, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    let args = std.os.args()
+    if args.len() < 1 || args.len() > 2 {
+        std.sys.Stdio.write_err_bytes("usage: quince-e2e PATH_TO_QUINCE [MiB|--nat|--public|--public-delivery|--pair]\n")?
+        return 2
+    }
+    let dir = std.r#test.TempDir.with_prefix("quince-e2e-")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let lab = Lab { bin: args[0].clone(), home: dir.path().clone() }
+    try {
+        if args.len() == 2 && args[1] == "--public" { public_network(lab)? }
+        else if args.len() == 2 && args[1] == "--public-delivery" { public_delivery(lab)? }
+        else if args.len() == 2 && args[1] == "--pair" { public_pair(lab)? }
+        else if args.len() == 2 && args[1] == "--nat" { nat(lab)? }
+        else {
+            let mib = if args.len() == 1 { 256 } else { std.num.parse_u64(args[1]) ?? 0 }
+            require(mib >= 64 && mib <= 4096, "choose a transfer size of 64 to 4096 MiB")?
+            run(lab)?
+            transfers(lab, mib)?
+        }
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.write_err_bytes("FAIL $path\n")?
+            return 1
+        }
+    }
+    0
+}
+
+priv fn flush(lab: Lab, from: str, to: str, key: str) needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let receiver = lab.start(to, ["receive", HOST, "0"])?
+    defer stop(move receiver)
+    let port = ready(mut receiver, "")?
+    let result = lab.cli(from, ["flush", key.clone(), HOST, port])?
+    require(result.starts_with("sent "), "manual flush")?
+    require(receiver.wait_within(35 * SECOND)?.is_some(), "manual receiver")?
+    let status = receiver.try_wait()?.unwrap_or(.Unknown)
+    require(status == .Code { code: 0 }, "receive exit status")?
+}

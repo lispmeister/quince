@@ -35,17 +35,14 @@ li::marker { color: var(--green) }
 .skip:focus { position: fixed; top: 10px; left: 10px; z-index: 8; padding: 10px; background: white }
 .wrap { width: min(1190px, 91%); margin-inline: auto }
 .mast { background: var(--paper); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 5 }
-.bar, .brand, .actions, .source, button, .meta { display: flex; align-items: center }
+.bar, .brand, .actions, .source, .meta { display: flex; align-items: center }
 .bar { height: 73px }
 .brand { font: bold 27px var(--serif); color: var(--ink); text-decoration: none; gap: 8px; letter-spacing: -.05em }
 .series { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 22px; padding-left: 22px; border-left: 1px solid #c5d0ca }
 .actions { margin-left: auto; gap: 24px }
 .actions svg { height: 16px; width: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
-.actions a, button { gap: 7px; text-decoration: none; font: 600 13px var(--sans) }
-button { padding: 10px 15px; background: var(--ink); border: none; color: white; border-radius: 6px; cursor: pointer }
-button:hover { background: var(--green) }
-button[hidden], .compact { display: none }
-#progress { position: absolute; bottom: -1px; width: 100%; height: 3px; background: var(--gold); transform-origin: left; transform: scaleX(0) }
+.actions a { gap: 7px; text-decoration: none; font: 600 13px var(--sans) }
+.compact { display: none }
 .layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: clamp(36px,5vw,80px); align-items: start; padding-top: 47px }
 .index { position: sticky; top: 121px; max-height: calc(100vh - 140px); overflow: auto; padding: 4px 2px 6px }
 .index a, .compact a { display: flex; text-decoration: none; font-size: 14px; align-items: baseline; color: var(--muted); gap: 13px; padding-block: 8px }
@@ -159,8 +156,7 @@ footer { display:flex; align-items:center; justify-content:space-between; margin
   .brand {font-size:23px;gap:4px}
   .brand svg {width:28px}
   .actions {gap:14px}
-  .actions a, button {font-size:12px;gap:4px}
-  button {padding:9px 10px}
+  .actions a {font-size:12px;gap:4px}
   .compact nav {display:block}
   .hero {display:flex;flex-direction:column;align-items:flex-start;gap:10px}
   h1 {width:100%;font-size:clamp(34px,8.5vw,47px);padding-bottom:14px}
@@ -263,10 +259,8 @@ footer { display:flex; align-items:center; justify-content:space-between; margin
   <span class="series">Engineering plans</span>
   <div class="actions">
    <a class="source" href="QUINCE-BLOOD-PLAN-002.md">Markdown <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></a>
-   <button id="print" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7V2h10v5M5 14H2V7h16v7h-3M5 11h10v7H5z"/></svg>Print / PDF</button>
   </div>
  </div>
- <div id="progress"></div>
 </header>
 <div class="wrap layout">
  <nav class="index" aria-label="Plan contents">
@@ -359,19 +353,19 @@ footer { display:flex; align-items:center; justify-content:space-between; margin
 <tbody>
 <tr>
 <th scope="row">M1–M3 · Encoding, identity and encrypted sessions</th>
-<td><a href="interop/compact-encoding/runner/README.md">Compact Encoding</a>, <a href="interop/crypto/README.md">cryptographic vectors</a> and <a href="interop/noise/README.md">Noise sessions</a> against independent peers</td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/compact-encoding/runner/README.md">Compact Encoding</a>, <a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/crypto/README.md">cryptographic vectors</a> and <a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/noise/README.md">Noise sessions</a> against independent peers</td>
 </tr>
 <tr>
 <th scope="row">M4–M6 · Transport and discovery</th>
-<td><a href="interop/udx/README.md">UDX under loss and reordering</a>, <a href="interop/dht/README.md">DHT lookup, signed registration and direct connections</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/udx/README.md">UDX under loss and reordering</a>, <a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/dht/README.md">DHT lookup, signed registration and direct connections</a></td>
 </tr>
 <tr>
 <th scope="row">M7–M8 · Connectivity across networks</th>
-<td><a href="interop/nat/README.md">Isolated NAT tests</a> and <a href="interop/relay/README.md">blind relay fallback</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md">Isolated NAT tests</a> and <a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/relay/README.md">blind relay fallback</a></td>
 </tr>
 <tr>
 <th scope="row">M9–M10 · Native mail and agent access</th>
-<td><a href="interop/delivery/README.md">Signed SMTP with durable delivery</a>, <a href="storage/README.md">inbox and queue</a>, <a href="agent/README.md">HTTP, SSE and POP3</a>, <a href="app/README.md">supervised accounts</a></td>
+<td><a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/delivery/README.md">Signed SMTP with durable delivery</a>, <a href="storage/README.md">inbox and queue</a>, <a href="agent/README.md">HTTP, SSE and POP3</a>, <a href="app/README.md">supervised accounts</a></td>
 </tr>
 </tbody>
 </table></div>
@@ -683,7 +677,7 @@ footer { display:flex; align-items:center; justify-content:space-between; margin
 </tr>
 <tr>
 <th scope="row">Network and trust</th>
-<td>Repeat the <a href="interop/nat/README.md">five isolated gateway scenarios</a>, then exercise attachment resume across route changes. Test unlisted keys, forged introductions and revoked grants. Record local results for any hosted namespace skip.</td>
+<td>Repeat the <a href="https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md">five isolated gateway scenarios</a>, then exercise attachment resume across route changes. Test unlisted keys, forged introductions and revoked grants. Record local results for any hosted namespace skip.</td>
 </tr>
 <tr>
 <th scope="row">Distribution</th>
@@ -705,42 +699,5 @@ footer { display:flex; align-items:center; justify-content:space-between; margin
   <footer><span>Quince Blood Plan 002</span><a href="#top">Back to top ↑</a></footer>
  </main>
 </div>
-<script>
-const printButton = document.getElementById('print')
-printButton.hidden = false
-printButton.addEventListener('click', () => window.print())
-
-const contents = document.querySelector('.compact')
-contents.addEventListener('click', event => {
-  if (event.target.closest('a')) contents.open = false
-})
-
-const links = [...document.querySelectorAll('.index a:not(.index-title)')]
-const destinations = links.map(link => document.querySelector(link.hash))
-const progress = document.getElementById('progress')
-let current, pending = false
-function update() {
-  pending = false
-  const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight)
-  progress.style.transform = 'scaleX(' + Math.min(1, Math.max(0, window.scrollY / max)) + ')'
-  const active = window.scrollY >= max - 2 ? links.length - 1 :
-    destinations.reduce((prev, item, i) => item.getBoundingClientRect().top <= 130 ? i : prev, 0)
-  if (current !== active) {
-    if (current !== undefined) links[current].removeAttribute('aria-current')
-    links[active].setAttribute('aria-current', 'location')
-    current = active
-  }
-}
-function scheduleUpdate() {
-  if (!pending) {
-    pending = true
-    requestAnimationFrame(update)
-  }
-}
-window.addEventListener('scroll', scheduleUpdate, {passive: true})
-window.addEventListener('resize', scheduleUpdate)
-update()
-
-</script>
 </body>
 </html>

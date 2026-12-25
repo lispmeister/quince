@@ -1,0 +1,10 @@
+Package {
+    name: "quince_e2e"
+    version: "0.1.0"
+    entry: "quince_e2e.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "dht_rpc", source: .Path { path: "../deps/dht-rpc" } },
+        Dep { name: "hyperdht", source: .Path { path: "../deps/hyperdht" } }
+    ]
+}

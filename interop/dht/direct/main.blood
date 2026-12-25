@@ -70,6 +70,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Ran
     exchange(peer, remote, input, deadline_ns, discover) catch {
         hyperdht.DirectError.TimedOut => 3,
         hyperdht.DirectError.Rejected => 4,
+        hyperdht.DirectError.NoRoute => 17,
         hyperdht.DirectError.InvalidEndpoint => 2,
         hyperdht.DirectError.Disconnected => 5,
         hyperdht.DirectError.BadRecord => 6,

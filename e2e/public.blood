@@ -1,0 +1,180 @@
+namespace quince_e2e
+
+// Use the application defaults, not a separate list of test servers.
+// No registration, account public key or publication. The lookup target
+// is random. Only contact the configured public bootstrap endpoints.
+priv fn public_network(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let file = "${lab.home}/public.json"
+    std.sys.Fs.write(file, std.bytes.of_str("{\"publicDht\":true}"))?
+    let _ = lab.cli("test", ["configure", file])?
+    let .Ok(config) = try std.json.Doc.parse(lab.cli("test", ["config"])?) else {
+        fail std.sys.io(.Invalid, "public configuration")
+    }
+    let .Some(seeds) = config.root().get("bootstrap") else { fail std.sys.io(.Invalid, "missing bootstrap") }
+    let .Ok(target) = try std.sys.Random.bytes(32) else { fail std.sys.io(.Invalid, "random lookup target") }
+    let socket = dht_rpc.Socket.bind(dht_rpc.Peer { host: "0.0.0.0", port: 0 })?
+    defer dht_rpc.Socket.close(move socket)
+    let start = std.sys.Clock.now()
+    let tid = std.bytes.load_u16_le(target, 0)
+    let iter = seeds.elems()
+    let lookups = Set.new<str>()
+    let pings = Set.new<str>()
+    while iter.next(seeds) is .Some(entry) {
+        let .Some(host) = entry.get("host") else { fail std.sys.io(.Invalid, "bootstrap host") }
+        let .Some(port) = entry.get("port") else { fail std.sys.io(.Invalid, "bootstrap port") }
+        let peer = dht_rpc.Peer { host: host.as_str().unwrap_or(""), port: port.as_u64().unwrap_or(0).to_u16() }
+        require(!dht_rpc.bogon(peer.host) && peer.port != 0, "public bootstrap address")?
+        let ping = dht_rpc.Request.new(tid, peer.clone(), true, dht_rpc.PING)
+        require(socket.send_request(ping, start / 1000000)?, "PING")?
+        tid = tid.wrapping_add(1)
+        let query = dht_rpc.Request.new(tid, move peer, false, hyperdht.FIND_PEER)
+        query.target = .Some(target.clone())
+        require(socket.send_request(query, start / 1000000)?, "FIND_PEER")?
+        tid = tid.wrapping_add(1)
+    }
+    while std.sys.Clock.now() - start < 4 * SECOND {
+        let .Some(event) = socket.poll(std.sys.Clock.now() / 1000000)? else {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let .Response(peer, reply) = move event else { continue }
+        if reply.id.is_none() || reply.error != 0 || reply.to.port == 0 { continue }
+        if reply.tid % 2 == tid % 2 {
+            let _ = pings.insert(peer.host.clone())
+        } else if reply.token.is_some() || !reply.closer_nodes.is_empty() {
+            let _ = lookups.insert(peer.host.clone())
+        }
+        if lookups.len() == seeds.len() && pings.len() == seeds.len() { break }
+    }
+    std.sys.Stdio.write_out("Public HyperDHT bootstrap PING ${pings.len()}/${seeds.len()}, FIND_PEER ${lookups.len()}/${seeds.len()}\n")?
+    require(!pings.is_empty() && !lookups.is_empty(), "expected public PING and FIND_PEER replies over UDP")?
+}
+
+// Explicit opt-in only. Announce new disposable keys and exchange synthetic
+// data. Stop each supervisor with SIGTERM so it can withdraw registrations.
+priv fn public_delivery(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let file = "${lab.home}/live.json"
+    let a = lab.cli("first", ["init"])?
+    let b = lab.cli("second", ["init"])?
+    // Two accounts on the same host may lack a UDP hairpin route.
+    // The local blind relay only forwards encrypted data after discovery
+    // and authenticated negotiation through public HyperDHT nodes.
+    let key = lab.cli("relay", ["init"])?
+    let _ = lab.cli("relay", ["allow", a.clone()])?
+    let _ = lab.cli("relay", ["allow", b.clone()])?
+    let relay = lab.start("relay", ["relay-serve", HOST, "0", "0"])?
+    defer stop(move relay)
+    let pair = ready(mut relay, "")?.split(" ")
+    require(pair.len() == 2, "relay ports")?
+    let spec = "{\"publicKey\":\"$key\",\"host\":\"$HOST\",\"port\":${pair[0]},\"ownerPort\":${pair[1]}}"
+    let config = "{\"httpPort\":0,\"smtpPort\":0,\"pop3Port\":0,\"publicDht\":true,\"relay\":$spec}"
+    std.sys.Fs.write(file, std.bytes.of_str(config))?
+    for name in ["first", "second"] {
+        let _ = lab.cli(name, ["configure", file.clone()])?
+    }
+    let _ = lab.cli("first", ["allow", b.clone()])?
+    let _ = lab.cli("second", ["allow", a.clone()])?
+    let first = lab.start("first", ["run"])?
+    defer stop(move first)
+    let second = lab.start("second", ["run"])?
+    defer stop(move second)
+    let _ = ready(mut first, "registered ")?
+    let _ = ready(mut second, "registered ")?
+    std.sys.Stdio.write_out("Both disposable accounts registered on public HyperDHT\n")?
+    public_message(lab, "first", "second", b)?
+    let outbound = ready(mut first, "route ")?
+    public_message(lab, "second", "first", a)?
+    let inbound = ready(mut second, "route ")?
+    std.sys.Stdio.write_out("Forward route $outbound, return route $inbound\n")?
+    std.sys.Stdio.write_out("PASS public HyperDHT discovery, signed delivery and reply\n")?
+}
+
+priv fn public_message(lab: Lab, from: str, to: str, key: str)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let queued = lab.cli(from, ["enqueue", key.clone(), "Quince test", "Synthetic test message"])?
+    let id = queued[7..].clone()
+    let until = std.sys.Clock.now() + 90 * SECOND
+    let previous = ""
+    while std.sys.Clock.now() < until {
+        let status = lab.cli(from, ["queue", "status", id.clone()])?
+        if status.contains("\"state\":\"sent\"") {
+            let mime = lab.cli(to, ["read", id.clone()])?
+            require(mime.contains("X-Quince-Signature: ") && mime.ends_with("Synthetic test message"), "public mail")?
+            return
+        }
+        let reason = field(status, "reason")?
+        if reason != previous {
+            std.sys.Stdio.write_out("Delivery retry $reason\n")?
+            previous = move reason
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail std.sys.io(.TimedOut, "public delivery $from to $to")
+}
+
+// Start one driver on each host. Only share the new public keys through
+// the operator's trusted channel. There is no shared routing infrastructure.
+priv fn public_pair(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let key = lab.cli("pair", ["init"])?
+    std.sys.Stdio.write_out("Disposable public key $key\nEnter the other test key\n")?
+    let input = std.bytes.Bytes.new()
+    while input.len() < 65 {
+        if std.sys.Stdio.read_in(mut input)? == 0 { break }
+        if std.bytes.find(input, 0, input.len(), "\n") < input.len() { break }
+    }
+    let .Ok(raw) = try input.to_str() else { fail std.sys.io(.Invalid, "key") }
+    let peer = raw.trim()
+    require(peer.len() == 64 && peer != key, "expected the other test key")?
+    let _ = lab.cli("pair", ["allow", peer.clone()])?
+    let file = "${lab.home}/paired.json"
+    std.sys.Fs.write(file, std.bytes.of_str(r#"{"smtpPort":0,"pop3Port":0,"httpPort":0,"publicDht":true}"#))?
+    let _ = lab.cli("pair", ["configure", file])?
+    let service = lab.start("pair", ["run"])?
+    defer stop(move service)
+    let _ = ready(mut service, "registered ")?
+    std.sys.Stdio.write_out("Registered on public HyperDHT. Waiting for the other account.\n")?
+    let first = key < peer
+    if !first { paired_inbox(lab)? }
+    let job = lab.cli("pair", ["enqueue", peer.clone(), "Public Quince check", "Disposable cross-host message"])?
+    let id = job[7..].clone()
+    let until = std.sys.Clock.now() + 120 * SECOND
+    let previous = ""
+    loop {
+        let status = lab.cli("pair", ["queue", "status", id.clone()])?
+        if status.contains("\"state\":\"sent\"") { break }
+        let reason = field(status, "reason")?
+        if reason != previous {
+            std.sys.Stdio.write_out("Queue status $reason\n")?
+            previous = move reason
+        }
+        require(std.sys.Clock.now() < until, "cross-host send")?
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    if first { paired_inbox(lab)? }
+    std.sys.Stdio.write_out("PASS public direct mail exchange on separate hosts\n")?
+}
+
+priv fn paired_inbox(lab: Lab) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 150 * SECOND
+    while std.sys.Clock.now() < until {
+        let id = lab.cli("pair", ["inbox"])?
+        if !id.is_empty() {
+            let mime = lab.cli("pair", ["read", id])?
+            require(mime.contains("X-Quince-Signature: ") && mime.ends_with("Disposable cross-host message"), "received signed mail")?
+            std.sys.Stdio.write_out("Received signed message from the other account\n")?
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail std.sys.io(.TimedOut, "cross-host inbox")
+}

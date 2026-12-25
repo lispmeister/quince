@@ -1108,3 +1108,68 @@ Store a gate message with no Subject header and a Subject: body line. The line a
 2026-12-25 | qui-vdh6 G02 P3 | dfe4a5a src/http/handlers.ts:249, src/gate.ts:154 | open, deferred
 Accepting the same gate message repeats side effects.
 Accept one gate entry twice. Both calls returned 200 and created duplicate inbox rows and whitelist rules. The handler applies the side effects without checking the existing decision.
+
+2026-12-25 | qui-g9g6 D01 D02 | dfe4a5a README.md, app/README.md, release/USAGE.md | fixed
+All setup examples now use the ignored .quince/ directory. Repeated the
+two-account setup in a disposable Git repository. The usernames remained
+alice and bob and no account file appeared in Git status.
+
+2026-12-25 | qui-g9g6 | dfe4a5a install.sh, release/README.md | compatibility risk addressed
+The installer now starts the staged executable with --help before replacing
+Quince. The packaging fixture includes a checksummed, unlaunchable executable
+and checks that the previous binary survives. Documented glibc requirements.
+
+2026-12-25 | qui-x13m B01 | dfe4a5a storage/transfers_restore.blood | fixed
+Explicit restore checks the signed offer, file digest and current names
+before recovering a pending publication. Reconstructed private-only, linked,
+split-copy and final-only windows. Missing and corrupt data are reported.
+
+2026-12-25 | qui-81ha B02 | dfe4a5a storage/transfers.blood, delivery/files.blood | fixed
+A cancelled recipient retains a pending notification through restarts and
+revocation. A fresh authenticated QFILE/1 exchange cancels the exact sender
+snapshot and acknowledges retries without recording successful delivery.
+Verified cleanup after restoring permission in the compiled application test.
+
+2026-12-25 | qui-97kc B03 B04 B05 | dfe4a5a app/directory.blood, app/outgoing.blood | fixed
+The directory checks permission at acceptance. The directory and delivery
+workers retry temporary account lock errors and still reject revoked grants.
+Verified a first publication after an idle grant, a 4.2 second lock on both
+accounts, subsequent delivery and lookup, and worker exit on revocation.
+
+2026-12-25 | qui-6lrc B06 B09 | dfe4a5a mail/parsed.blood, agent/search.blood | fixed
+Index every parent Message-ID and inherit the IDs in replies. Refresh old
+index records. Preserve the submitted body type before filtering for text
+in attachment wrappers. Covered folded headers with comments, cold and warm
+lookups, replies, inline attachments and separate files.
+
+2026-12-25 | qui-9p8m B07 B08 | dfe4a5a agent/http.blood, agent/presence.blood | fixed
+peer.revoked is an accepted filter. The peer event snapshot includes aliases
+and delegation for allowed keys. Verified live changes and filtered replay.
+
+2026-12-25 | qui-xhvp B10 | dfe4a5a deps/hyperdht, storage/queue.blood | fixed
+The published HyperDHT pin 3a22171 separates an empty lookup from a refusal.
+Tested no route, a later successful registration, genuine remote rejection
+and successful delivery after a mutually approved introduction.
+
+2026-12-25 | qui-st0v qui-d2sd T01 T02 T03 | dfe4a5a test/, skill/install.sh | retired
+Removed the legacy test harness, package commands and OpenClaw installer.
+The new application driver and protocol tests compile with Blood and use
+temporary accounts. The native installer has its own packaging checks.
+
+2026-12-25 | qui-st0v J01 J02 J03 J04 J05 J06 J07 J08 J09 J10 J11 J12 J13 J14 J15 G01 G02 | dfe4a5a src/ | retired
+Removed the JavaScript client, paid gate implementation and associated entry
+points. Paid mail remains on the backlog. The original findings above describe
+the retired implementation and do not imply a fix in any historical release.
+
+2026-12-25 | qui-d2sd | e2e/transfers.blood | fixed during verification
+At 64 MiB a fast pull completed in one three-second slice and its queued
+reply arrived at 67108864 bytes. Small runs require forward mail before
+completion and eventual return mail. The larger tests still require both
+directions before completion.
+
+2026-12-25 | qui-mlrs | app/settings.blood, e2e/public.blood | network observation
+Public registration and authenticated negotiation succeeded between two hosts
+that shared an observed IPv4 address. Probes to the external UDP mappings
+timed out. A separate two-account test on one machine delivered signed mail
+both ways using public discovery and a configured dual-port loopback relay.
+Direct delivery across distinct public addresses remains unverified.

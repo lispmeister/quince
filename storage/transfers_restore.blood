@@ -35,6 +35,66 @@ priv fn restore_one(root: str, prior: Checkpoint, fd: std.os.Fd) -> bool needs {
     save_checkpoint(dir, cp, true)
 }
 
+// A copied intent may have a private part, the final name or both.
+// Copies can preserve the hard link or split it into two regular files.
+// Hash the descriptor outside the account lock. Never follow a link,
+// replace a conflicting name or remove a name outside the pinned pair.
+priv fn restore_intent(root: str, dir: std.os.DirFd, prior: Checkpoint) -> bool
+    needs { std.os.Libc, std.sys.Random }
+{
+    let .Some(offer) = manifest(dir, prior) else { return false }
+    if prior.item.verified != offer.size || prior.checked.is_empty() || prior.stamp.is_empty() ||
+       !prior.item.path.is_empty() || terminal(prior.item.state) { return false }
+    let part = "${offer.id}.part"
+    let dest = {
+        let .Ok(base) = try locked(root) else { return false }
+        defer std.os.DirFd.close_quiet(move base)
+        let .Ok(folder) = try destination(base, offer.sender) else { return false }
+        move folder
+    }
+    defer std.os.DirFd.close_quiet(move dest)
+    let intent_only = available(dest, prior.target)
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let source = if intent_only {
+        let .Ok(fd) = try open_private(dir, part, std.os.O_RDONLY) else { return false }
+        move fd
+    } else {
+        let .Ok(fd) = try dest.open_at_bytes(prior.target, flags, 0) else { return false }
+        move fd
+    }
+    defer std.os.close_quiet(move source)
+    let .Ok(st) = try source.fstat() else { return false }
+    if std.sys.stat_size(st) != offer.size.to_i64() || std.sys.stat_mode(st).to_u32() != (0x8000 | FILE_MODE) ||
+       std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_nlink(st) > 2 ||
+       !digest_matches(source, offer) { return false }
+
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(current) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move current)
+    let .Some(cp) = checkpoint(current, offer.id) else { return false }
+    if std.json.encode(cp) != std.json.encode(prior) || !mine(base, offer.recipient) { return false }
+    let .Ok(named) = try destination(base, offer.sender) else { return false }
+    defer std.os.DirFd.close_quiet(move named)
+    if intent_only {
+        let .Ok(saved) = try current.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+        if stamp(saved) != stamp(st) || !available(named, cp.target) { return false }
+        // No visible file yet. Reacquire the sender's approval on resume.
+        return finish_target(base, current, mut cp)
+    }
+    let .Ok(saved) = try named.fstatat(cp.target, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+    if stamp(saved) != stamp(st) { return false }
+    if std.sys.stat_nlink(st) == 2 {
+        let .Ok(other) = try current.fstatat(part, std.os.AT_SYMLINK_NOFOLLOW) else { return false }
+        if stamp(other) != stamp(st) { return false }
+    } else if !available(current, part) {
+        // The verified final copy is durable before retiring a split copy.
+        if (try named.sync()).is_err() || !discard_partial(current, offer.id) { return false }
+    }
+    cp.stamp = link_stamp(st)
+    finish_target(base, current, mut cp) && cp.item.state == "complete"
+}
+
 /// Missing names are normal after archival. Leave changed content
 /// unavailable and identify the affected records for the operator.
 pub fn restore_media(root: str) -> Option<RestoreReport> needs { std.os.Libc, std.sys.Random } {
@@ -44,7 +104,17 @@ pub fn restore_media(root: str) -> Option<RestoreReport> needs { std.os.Libc, st
     let report = RestoreReport {}
     for id in ids {
         let .Some(cp) = checkpoint(dir, id) else { return .None }
-        if cp.item.outgoing || cp.item.state != "complete" { continue }
+        if cp.item.outgoing { continue }
+        if !cp.target.is_empty() {
+            if restore_intent(root, dir, cp) {
+                report.verified += 1
+            } else {
+                report.invalid += 1
+                report.rejected.push(id.clone())
+            }
+            continue
+        }
+        if cp.item.state != "complete" { continue }
         let fd = restore_source(root, cp.item) catch {
             std.os.Errno { code } => {
                 if code == std.os.ENOENT {

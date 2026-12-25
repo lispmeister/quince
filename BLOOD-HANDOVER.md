@@ -8,23 +8,23 @@ Build the [native application](app/README.md), [run two accounts with a private 
 
 ### Plan 001 milestones
 
-**M1 accepted.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
+**M1 accepted.** The [Blood library](https://github.com/lispmeister/compact-encoding/blob/566882d158940ef498b8417708ca4b4250e9cefc/BLOOD.md) now covers all 48 upstream groups. The [interoperability runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/compact-encoding/runner/README.md) maps each group to its fixtures and documents limits. See [final M1 acceptance](.tickets/qui-8w1e.md) for clean checkout evidence.
 
-**M2 accepted.** The [crypto runner](interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI.
+**M2 accepted.** The [crypto runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/crypto/README.md) checks Ed25519 identities and DH, BLAKE2b, namespace derivation, HMAC, HKDF, ChaChaPoly, SecretBox and SecretStream. See [M2 acceptance](.tickets/qui-wqyj.md) for revisions and CI.
 
-**M3 accepted.** The [Noise runner](interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). The tests use disposable keys.
+**M3 accepted.** The [Noise runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/noise/README.md) connects Blood to JavaScript in both roles, with native and JS peer pairs as controls. See [M3 acceptance](.tickets/qui-bnlv.md). The tests use disposable keys.
 
-**M4 accepted.** The [UDX runner](interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
+**M4 accepted.** The [UDX runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/udx/README.md) checks real UDP delivery with packet loss, reordering and duplication. See [M4 acceptance](.tickets/qui-884h.md) for revisions and CI.
 
-**M5 accepted.** The [DHT runner](interop/dht/README.md) exercises isolated bootstrap, routing and signed peer records bidirectionally with JavaScript. See [M5 acceptance](.tickets/qui-5pe9.md).
+**M5 accepted.** The [DHT runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/dht/README.md) exercises isolated bootstrap, routing and signed peer records bidirectionally with JavaScript. See [M5 acceptance](.tickets/qui-5pe9.md).
 
-**M6 accepted.** The [direct connection driver](interop/dht/README.md) tests connecting to a HyperDHT peer through one trusted seed. See [discovery evidence](.tickets/qui-ox0d.md).
+**M6 accepted.** The [direct connection driver](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/dht/README.md) tests connecting to a HyperDHT peer through one trusted seed. See [discovery evidence](.tickets/qui-ox0d.md).
 
-**M7 accepted locally.** The [NAT lab](interop/nat/README.md) checks two isolated Linux gateways, stable IPv4 mappings and direct encrypted streams. See [the experiment](.tickets/qui-dxcg.md).
+**M7 accepted locally.** The [NAT lab](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md) checks two isolated Linux gateways, stable IPv4 mappings and direct encrypted streams. See [the experiment](.tickets/qui-dxcg.md).
 
-**M8 accepted.** The [relay runner](interop/relay/README.md) compares JS pairing and forwards encrypted UDX between two native peers through a third process. See [the data plane](.tickets/qui-tglw.md).
+**M8 accepted.** The [relay runner](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/relay/README.md) compares JS pairing and forwards encrypted UDX between two native peers through a third process. See [the data plane](.tickets/qui-tglw.md).
 
-**M9 accepted.** The [native application](app/README.md) sends signed MIME over authenticated SMTP. The [delivery probe](interop/delivery/README.md) covers storage acknowledgement, failures and duplicate handling. See [the CLI ticket](.tickets/qui-34sm.md).
+**M9 accepted.** The [native application](app/README.md) sends signed MIME over authenticated SMTP. The [delivery probe](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/delivery/README.md) covers storage acknowledgement, failures and duplicate handling. See [the CLI ticket](.tickets/qui-34sm.md).
 
 **M10 accepted.** The [private store](storage/README.md) and [agent interface](agent/README.md) share a durable queue and inbox across processes. See [agent verification](.tickets/qui-jtgc.md) and [platform checks](.tickets/qui-0bm6.md).
 
@@ -49,7 +49,7 @@ Build a native Blood mail application and reusable Blood networking libraries th
 
 The [original dependency assessment](spec/BLOOD-DEPENDENCIES.md) is useful for source revisions and test inventory. Its 11,063-person-day estimate assumed a full runtime port. **Plan 001 supersedes that scope** and estimates 455–878 person-days for the selected functionality. These are preliminary estimates of human effort. Independent audits, major compiler work and production optimization are additional.
 
-RocksDB entered through the [file transfer manager](src/transfer/manager.ts), which uses Hyperdrive and Corestore. Hypercore's default storage reaches `rocksdb-native` through `hypercore-storage`. The [inbox](src/inbox.ts) and [outbound queue](src/queue/queue.ts) already use files. Removing replicated file storage leaves SMTP, MIME attachments and the P2P transport as separate concerns.
+RocksDB entered through the [file transfer manager](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts), which uses Hyperdrive and Corestore. Hypercore's default storage reaches `rocksdb-native` through `hypercore-storage`. The [inbox](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts) and [outbound queue](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/queue/queue.ts) already use files. Removing replicated file storage leaves SMTP, MIME attachments and the P2P transport as separate concerns.
 
 ## Reproducing the checkout
 
@@ -109,33 +109,33 @@ The [Linux x86-64 and macOS ARM64 workflow](https://github.com/lispmeister/quinc
 
 | Area | How to verify it |
 |---|---|
-| Keys and encoding | [Utility checks](interop/utilities/verify.mjs) exercise z-base-32, bitfields, network addresses and NAT sampling against the locked references. |
-| UDX | [Shared socket tests](interop/udx/README.md) transfer simultaneous streams under packet loss, delay changes, an MTU ceiling and address migration. |
-| Peer discovery | [Maintained registrations](interop/dht/README.md#maintained-registrations) cover renewal, withdrawal, stale routes and encrypted hole punching. Stock firewalled HyperDHT clients and servers run through both JS and Blood seed nodes. |
-| Delivery by key | [Supervised accounts](interop/app/service.mjs) check offline defaults, alias resolution, SMTP submission, signed attachments, retries, revocation and discovery without JavaScript infrastructure. |
-| NAT and relay | [Five gateway scenarios](interop/nat/README.md) check direct delivery, automatic fallback and successive messages in opposite directions through both native and JS blind relays. |
+| Keys and encoding | [Utility checks](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/utilities/verify.mjs) exercise z-base-32, bitfields, network addresses and NAT sampling against the locked references. |
+| UDX | [Shared socket tests](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/udx/README.md) transfer simultaneous streams under packet loss, delay changes, an MTU ceiling and address migration. |
+| Peer discovery | [Maintained registrations](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/dht/README.md#maintained-registrations) cover renewal, withdrawal, stale routes and encrypted hole punching. Stock firewalled HyperDHT clients and servers run through both JS and Blood seed nodes. |
+| Delivery by key | [Supervised accounts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/app/service.mjs) check offline defaults, alias resolution, SMTP submission, signed attachments, retries, revocation and discovery without JavaScript infrastructure. |
+| NAT and relay | [Five gateway scenarios](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md) check direct delivery, automatic fallback and successive messages in opposite directions through both native and JS blind relays. |
 | Distribution | [Release checks](.tickets/qui-oiv8.md) record Linux x86-64 and macOS ARM64 builds. The [installer test](release/smoke.sh) checks archive integrity, a corrupt update, identity persistence and direct and key-based delivery without JavaScript in PATH. |
 
 The network stack uses IPv4. The supervised receiver handles one incoming stream at a time. The native relay handles one pair at a time and resets its state between pairs. A private seed keeps signed registrations in memory and expires them after 20 minutes without refresh. Network delivery defaults to off. Public DHT participation requires explicit opt-in and has no live-network verification. Keep account data private and use disposable keys pending independent security review.
 
 ### Earlier milestone verification on 24 December 2026
 
-[Linux x86-64 and macOS ARM64 CI](https://github.com/lispmeister/quince/actions/runs/51573582646) passed at `931dbb3` with the latest stable Blood 0.0.22. The hosted Linux runner lacked the capabilities for the optional namespace lab. The [local lab](interop/nat/README.md) verified that path. The [porting log](BUGS-FOUND-DURING-PORTING.log) records the macOS UDP timing failure and its resolution.
+[Linux x86-64 and macOS ARM64 CI](https://github.com/lispmeister/quince/actions/runs/51573582646) passed at `931dbb3` with the latest stable Blood 0.0.22. The hosted Linux runner lacked the capabilities for the optional namespace lab. The [local lab](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md) verified that path. The [porting log](BUGS-FOUND-DURING-PORTING.log) records the macOS UDP timing failure and its resolution.
 
 The clean recursive checkout of `5d4db0c` built Quince in release mode with Blood 0.0.22, passed 209 tests on the VM and 209 on the native engine, and passed checking, linting and each interoperability runner. The Linux namespace lab delivered signed mail after both gateways blocked unsolicited traffic. The original JavaScript suite passed all 429 tests under Node 26.15.1 after building the reference app.
 
 | Application check | Evidence |
 |---|---|
-| MIME and SMTP | Five [JavaScript comparisons](interop/mail/codec/verify.mjs) and six [encrypted delivery cases](interop/delivery/README.md) |
-| Durability | 109 [filesystem and process checks](interop/store/verify.mjs), including concurrent delivery, restart and retry |
-| Native mail | Five [CLI cases](interop/app/verify.mjs) and two [discovery cases](interop/app/discover.mjs) with an isolated JS bootstrap node |
-| Agent | [Authenticated loopback session](interop/agent/verify.mjs) with HTTP, SSE, POP3 and mailbox changes from independent processes |
+| MIME and SMTP | Five [JavaScript comparisons](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/mail/codec/verify.mjs) and six [encrypted delivery cases](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/delivery/README.md) |
+| Durability | 109 [filesystem and process checks](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/store/verify.mjs), including concurrent delivery, restart and retry |
+| Native mail | Five [CLI cases](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/app/verify.mjs) and two [discovery cases](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/app/discover.mjs) with an isolated JS bootstrap node |
+| Agent | [Authenticated loopback session](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/agent/verify.mjs) with HTTP, SSE, POP3 and mailbox changes from independent processes |
 
 ### Earlier Linux checkpoints
 
-With the fork at `566882d` and Blood 0.0.22, each engine passed 92 workspace tests. All 48 original JavaScript groups, seven uint reference tests and 73 interoperability tests passed. The [lexint notes](interop/compact-encoding/lexint/README.md) describe precision loss and a range of values that cannot be decoded in isolation. Blood rejects truncated array buffers where the JavaScript reference can silently zero-fill missing bytes.
+With the fork at `566882d` and Blood 0.0.22, each engine passed 92 workspace tests. All 48 original JavaScript groups, seven uint reference tests and 73 interoperability tests passed. The [lexint notes](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/compact-encoding/lexint/README.md) describe precision loss and a range of values that cannot be decoded in isolation. Blood rejects truncated array buffers where the JavaScript reference can silently zero-fill missing bytes.
 
-The [cryptography inventory](interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. M2 adds five native adapters. Both engines passed the expanded 116-test workspace. UDX has its own acceptance criteria.
+The [cryptography inventory](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/crypto/README.md) maps the locked packages to Blood APIs and separates M2 primitive tests from M3 session tests. The [UDX baseline](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/udx/reference/README.md) includes a repeatable Linux runner and explains which loss and reordering cases the upstream suites exercise. M2 adds five native adapters. Both engines passed the expanded 116-test workspace. UDX has its own acceptance criteria.
 
 ### Original baseline
 
@@ -144,7 +144,7 @@ The [cryptography inventory](interop/crypto/README.md) maps the locked packages 
 | Quince 0.1.2, Node.js 24.15.0 | All 429 reference tests passed with `npm test`. Some tests require loopback sockets. |
 | Blood 0.0.19 on macOS ARM64 | A temporary package passed tests, native tests, checking, linting, compilation and execution. Clang, CMake and Ninja were available. |
 | GitHub | `gh` authenticated as `lispmeister` with admin access to Quince. All ten upstream repositories in Plan 001 §7 were accessible. No matching forks were found under that account. Recheck before creating anything. |
-| CI | [Quince CI](.github/workflows/ci.yml) runs Node.js jobs on the main branches. Blood and `blood-port` need their own coverage. Linux execution remains unverified. |
+| CI | [Quince CI](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/.github/workflows/ci.yml) runs Node.js jobs on the main branches. Blood and `blood-port` need their own coverage. Linux execution remains unverified. |
 
 The user expects the implementation agent to use `gh` and Git to create forks, check out sources and maintain branches. Keep Quince on `blood-rewrite`. Use `blood-port` in each dependency fork. Preserve upstream history, license, notices, source and tests.
 
@@ -189,6 +189,6 @@ For each milestone, record the upstream and fork commits, test commands, results
 | M5–M8 | Isolated HyperDHT participation, connection to an existing peer, separate NAT networks and encrypted relay fallback. |
 | M9–M10 | Authenticated SMTP mail between two Blood instances, persistent queues, inboxes and agent integration. |
 
-**Mail wire protocol.** Native peers speak SMTP over the encrypted stream. The original [JSON transport](src/transport/transport.ts#L265) uses a different application protocol. The new implementation binds the SMTP envelope and MIME addresses to authenticated keys, checks the [original body signature](src/crypto.ts), and acknowledges only after durable storage. The [mail package](mail/README.md) documents signature scope and limits.
+**Mail wire protocol.** Native peers speak SMTP over the encrypted stream. The original [JSON transport](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transport/transport.ts#L265) uses a different application protocol. The new implementation binds the SMTP envelope and MIME addresses to authenticated keys, checks the [original body signature](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/crypto.ts), and acknowledges only after durable storage. The [mail package](mail/README.md) documents signature scope and limits.
 
 **Production release requires separate security review.** Plan 001 records that Blood 0.0.19 cryptography is pre-alpha and unaudited. Treat interoperability results as evidence of compatible behavior. Independent validation and security review remain necessary before using real mail or production keys.

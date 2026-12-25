@@ -18,10 +18,10 @@ With `bob` set to the recipient's public key, run the following in a
 directory where `report.pdf` is a file you want to share.
 
 ```sh
-cp report.pdf ./alice/media/report.pdf
-quince ./alice enqueue "$bob" "For review" "See the report" --file report.pdf
-quince ./alice queue --all
-quince ./alice transfers --all
+cp report.pdf ./.quince/alice/media/report.pdf
+quince ./.quince/alice enqueue "$bob" "For review" "See the report" --file report.pdf
+quince ./.quince/alice queue --all
+quince ./.quince/alice transfers --all
 ```
 
 Use `--inline` for a message to your own key. Resumable offers require a
@@ -41,7 +41,7 @@ A 202 response gives you the queued message ID.
 {"to":"bob","subject":"For review","files":["report.pdf","tables.csv"]}
 ```
 
-For SMTP, use `quince ./alice stage "$bob" report.pdf` first. Enter the
+For SMTP, use `quince ./.quince/alice stage "$bob" report.pdf` first. Enter the
 returned ID in an `X-Quince-Stage` header and include
 `quince:/media/report.pdf` on a line by itself in the plain-text body.
 The grant is single-use, expires after 24 hours, and is bound to the
@@ -56,9 +56,9 @@ missing chunks over separate encrypted sessions. A failed transfer
 doesn't redeliver the message.
 
 ```sh
-quince ./bob inbox
-quince ./bob transfers
-quince ./bob transfers --all
+quince ./.quince/bob inbox
+quince ./.quince/bob transfers
+quince ./.quince/bob transfers --all
 ```
 
 Each JSON line has its own transfer `id` and the associated `message` ID.
@@ -80,20 +80,26 @@ precede publication. A receipt releases the sender's private snapshot.
 | `complete` | Open the published path on the receiver. A pending receipt can still be retried independently. |
 
 To check recovery, stop Bob's service while verified bytes are between
-zero and the total. Restart it with `quince ./bob run`. Leave Alice running
+zero and the total. Restart it with `quince ./.quince/bob run`. Leave Alice running
 and compare `transfers --all` against the checkpoint. A verified file can
 be opened before Alice sees the final receipt. Use `queue status MESSAGE_ID`
 on Alice to inspect the mail independently.
 
 Use the **transfer ID** in the following commands. Cancellation is final
-for the selected transfer. When a receiver contacts the sender after
-cancellation, it retires the pull and discards any unpublished partial.
+for the selected transfer. When the sender cancels and the receiver reconnects, it retires the pull and discards any unpublished partial.
 The status then includes `senderCancelled: true`. A delivered message and
 any published file remain available. No further receipt is required.
 
+When the recipient cancels, the partial is discarded immediately. The
+recipient keeps a small work record with `cancellationPending: true` and
+retries the notice on authenticated connections, including after restart.
+Both grants must still be active. On acknowledgement the sender has released
+its snapshot and the recipient clears the flag. Either side can cancel
+locally if the other stays offline.
+
 ```sh
-quince ./bob transfers resume TRANSFER_ID
-quince ./bob transfers cancel TRANSFER_ID
+quince ./.quince/bob transfers resume TRANSFER_ID
+quince ./.quince/bob transfers cancel TRANSFER_ID
 ```
 
 Authenticated clients can use `GET /api/transfers?all=true`,
@@ -107,10 +113,14 @@ account directory with a general-purpose web server.
 ## Recover files from a backup
 
 After [restoring the account](../app/README.md#back-up-and-restore-an-account),
-keep its services stopped and run `quince ./bob transfers restore`. This
+keep its services stopped and run `quince ./.quince/bob transfers restore`. This
 reads completed incoming files, verifies their size and digest, and binds
 each verified transfer to the copied file. The command can take time on a
-large account. It never needs a connection to the sender.
+large account. It also checks interrupted publications against the offer.
+A verified final name is recovered even if the private partial was already
+removed. A verified partial with no final name resumes on the next session.
+Conflicts and missing publication data appear in `rejected`. The restore
+command never needs a connection to the sender.
 
 Read the JSON counts for `verified`, `missing` and `invalid`. Missing files
 may have been archived. A nonzero exit with `rejected` IDs means some

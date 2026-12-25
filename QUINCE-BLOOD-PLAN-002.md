@@ -12,10 +12,10 @@ We estimated **2–4 hours for M11** and **6–12 hours for all four milestones*
 
 | Delivered | Evidence |
 |---|---|
-| M1–M3 · Encoding, identity and encrypted sessions | [Compact Encoding](interop/compact-encoding/runner/README.md), [cryptographic vectors](interop/crypto/README.md) and [Noise sessions](interop/noise/README.md) against independent peers |
-| M4–M6 · Transport and discovery | [UDX under loss and reordering](interop/udx/README.md), [DHT lookup, signed registration and direct connections](interop/dht/README.md) |
-| M7–M8 · Connectivity across networks | [Isolated NAT tests](interop/nat/README.md) and [blind relay fallback](interop/relay/README.md) |
-| M9–M10 · Native mail and agent access | [Signed SMTP with durable delivery](interop/delivery/README.md), [inbox and queue](storage/README.md), [HTTP, SSE and POP3](agent/README.md), [supervised accounts](app/README.md) |
+| M1–M3 · Encoding, identity and encrypted sessions | [Compact Encoding](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/compact-encoding/runner/README.md), [cryptographic vectors](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/crypto/README.md) and [Noise sessions](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/noise/README.md) against independent peers |
+| M4–M6 · Transport and discovery | [UDX under loss and reordering](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/udx/README.md), [DHT lookup, signed registration and direct connections](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/dht/README.md) |
+| M7–M8 · Connectivity across networks | [Isolated NAT tests](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md) and [blind relay fallback](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/relay/README.md) |
+| M9–M10 · Native mail and agent access | [Signed SMTP with durable delivery](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/delivery/README.md), [inbox and queue](storage/README.md), [HTTP, SSE and POP3](agent/README.md), [supervised accounts](app/README.md) |
 
 The baseline passed 254 tests on each Blood engine, Linux x86-64 and macOS ARM64 CI, and five local network namespace scenarios. The hosted Linux runner skipped the namespace lab. Those results cover the existing mail system. The [acceptance report](docs/native-acceptance.md) records the separate M11–M14 results.
 
@@ -171,7 +171,7 @@ A milestone closes when its demonstrated behavior and regression tests agree. Th
 | Toolchain and protocols | Record compiler version and all pins. Run `blood test --engine vm`, `blood test --engine native`, `blood check`, `blood lint` and the [interoperability suites](.github/workflows/blood.yml). Test both directions against upstream peers where applicable. |
 | Mail clients and agents | Exercise real SMTP and POP3 clients, CLI, authenticated HTTP and SSE against two native accounts. Verify authentication, CRLF, signatures, durable acceptance, duplicate suppression, retry, search and stable deletion across concurrent access. |
 | Files under failure | Demonstrate an interrupted large transfer on direct and relayed routes while mail continues. Compare sent and received digests. Check requested ranges, bounded memory, restart, cancellation, revocation and cleanup. |
-| Network and trust | Repeat the [five isolated gateway scenarios](interop/nat/README.md), then exercise attachment resume across route changes. Test unlisted keys, forged introductions and revoked grants. Record local results for any hosted namespace skip. |
+| Network and trust | Repeat the [five isolated gateway scenarios](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/nat/README.md), then exercise attachment resume across route changes. Test unlisted keys, forged introductions and revoked grants. Record local results for any hosted namespace skip. |
 | Distribution | Run [release build, package and smoke checks](release/README.md) on Linux x86-64 and macOS ARM64. Verify build receipts, archive checksums, installation, restart and delivery with JavaScript absent from PATH. |
 | Review | Independently review authorization, recovery and resource bounds. Resolve release-blocking defects, link regression tests, verify guides and document limitations. Keep production security sign-off separate. |
 

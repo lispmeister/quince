@@ -1,0 +1,165 @@
+namespace quince_e2e
+
+@derive(Copy, std.Json)
+priv struct Ports { http_port: u16, pop_port: u16, smtp_port: u16 }
+
+priv fn ports(mut child: std.sys.IoChild) -> Ports needs { std.sys.Clock } fails { std.sys.IoError } {
+    let line = ready(mut child, "{")?
+    let .Ok(result) = try std.json.decode<Ports>("{$line") else { fail std.sys.io(.Invalid, "client ports") }
+    move result
+}
+
+priv fn receive(fd: std.os.Fd, marker: str) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let bytes = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while std.sys.Clock.now() < until && bytes.len() < 1024 * 1024 {
+        if std.os.term_poll(fd.borrow().raw_fd(), 1, 200) <= 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut bytes, 16384)? == 0 { break }
+        if !marker.is_empty() && std.bytes.find(bytes, 0, bytes.len(), marker) < bytes.len() { break }
+    }
+    let .Ok(text) = try bytes.to_str() else { fail std.sys.io(.Invalid, "client response encoding") }
+    require(marker.is_empty() || text.contains(marker), "missing response $marker")?
+    move text
+}
+
+priv fn http(port: u16, token: str, path: str, body: str, code: u64) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let method = if body.is_empty() { "GET" } else { "POST" }
+    let auth = "Host: localhost\r\nAuthorization: Bearer $token\r\n"
+    std.sys.Net.send(fd, "$method $path HTTP/1.1\r\n${auth}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+    let reply = receive(fd, "")?
+    require(reply.starts_with("HTTP/1.1 $code "), "$method $path expected $code")?
+    let .Ok(at) = try reply.find("\r\n\r\n") else { fail std.sys.io(.Invalid, "HTTP header") }
+    reply[at + 4..].clone()
+}
+
+priv fn field(json: str, name: str) -> str fails { std.sys.IoError } {
+    let .Ok(doc) = try std.json.Doc.parse(json) else { fail std.sys.io(.Invalid, "JSON for $name") }
+    let .Some(value) = doc.root().get(name) else { fail std.sys.io(.Invalid, "missing $name") }
+    let .Some(text) = value.as_str() else { fail std.sys.io(.Invalid, "string $name") }
+    move text
+}
+
+priv fn exchange(fd: std.os.Fd, command: str, reply: str) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    if !command.is_empty() { std.sys.Net.send(fd, "$command\r\n")? }
+    let text = receive(fd, "\r\n")?
+    require(text.starts_with(reply), "expected $reply")?
+    text.trim()
+}
+
+priv fn submit(port: u16, token: str, recipient: str) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = exchange(fd, "", "220")?
+    std.sys.Net.send(fd, "EHLO localhost\r\n")?
+    let _ = receive(fd, "250 AUTH PLAIN LOGIN\r\n")?
+    let auth = std.enc.base64_str("\0cara\0$token", .Standard)
+    let _ = exchange(fd, "AUTH PLAIN $auth", "235")?
+    let _ = exchange(fd, "MAIL FROM:<cara@local.test>", "250")?
+    let _ = exchange(fd, "RCPT TO:<user@$recipient.quincemail.com>", "250")?
+    let _ = exchange(fd, "DATA", "354")?
+    let headers = "Subject: Reply\r\nIn-Reply-To: <first@a> (parent)\r\n <second@b>\r\n"
+    let sent = exchange(fd, "${headers}\r\n..hello\r\n.", "250 Queued as ")?
+    let _ = exchange(fd, "QUIT", "221")?
+    sent[14..].clone()
+}
+
+priv fn retrieve(port: u16, token: str, id: str)
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = exchange(fd, "", "+OK")?
+    let _ = exchange(fd, "USER dan", "+OK")?
+    let _ = exchange(fd, "PASS $token", "+OK")?
+    let _ = exchange(fd, "UIDL 1", "+OK 1 $id")?
+    std.sys.Net.send(fd, "RETR 1\r\n")?
+    let body = receive(fd, "\r\n.\r\n")?
+    require(body.contains("X-Quince-Signature: ") && body.contains("\r\n..hello\r\n"), "POP3 dot transparency")?
+    let _ = exchange(fd, "DELE 1", "+OK")?
+    let _ = exchange(fd, "RSET", "+OK")?
+    let _ = exchange(fd, "UIDL 1", "+OK 1 $id")?
+    let _ = exchange(fd, "DELE 1", "+OK")?
+    let _ = exchange(fd, "QUIT", "+OK")?
+}
+
+priv fn peer_events(lab: Lab, port: u16, token: str, peer: str)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let auth = " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer $token\r\n"
+    let prefix = "GET /api/events?types="
+    std.sys.Net.send(fd, "${prefix}peer.updated,peer.revoked,introduction.updated$auth\r\n")?
+    require(receive(fd, "\r\n\r\n")?.starts_with("HTTP/1.1 200"), "peer subscription")?
+    let _ = lab.cli("dan", ["peers", "alias", "friend", peer.clone()])?
+    let update = receive(fd, "\"friend\"")?
+    require(update.contains("event: peer.updated") && update.contains(peer), "alias SSE")?
+    let _ = lab.cli("dan", ["peers", "delegate", peer.clone(), "on"])?
+    let delegated = receive(fd, "\"delegated\":true")?
+    let lines = delegated.split("id: ")
+    require(lines.len() >= 2, "SSE cursor")?
+    let cursor = lines[lines.len() - 1].split("\n")[0].clone()
+    let _ = lab.cli("dan", ["disallow", peer.clone()])?
+    require(receive(fd, peer)?.contains("event: peer.revoked"), "live revocation")?
+    let replay = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move replay)
+    std.sys.Net.send(replay, "${prefix}peer.revoked${auth}Last-Event-ID: $cursor\r\n\r\n")?
+    let history = receive(replay, peer)?
+    require(history.contains("event: peer.revoked") && !history.contains("event: peer.updated"), "filtered revocation replay")?
+    let _ = lab.expect("dan", ["enqueue", "friend", "revoked", "blocked"], 1)?
+}
+
+priv fn clients(lab: Lab)
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let cara = lab.cli("cara", ["init"])?
+    let dan = lab.cli("dan", ["init"])?
+    let _ = lab.cli("cara", ["allow", dan.clone()])?
+    let _ = lab.cli("dan", ["allow", cara.clone()])?
+    lab.configure("cara", "")?
+    lab.configure("dan", "")?
+    let a = lab.start("cara", ["run"])?
+    defer stop(move a)
+    let ap = ports(mut a)?
+    let b = lab.start("dan", ["run"])?
+    defer stop(move b)
+    let bp = ports(mut b)?
+    let at = lab.cli("cara", ["token"])?
+    let bt = lab.cli("dan", ["token"])?
+    let _ = http(ap.http_port, "wrong", "/api/identity", "", 401)?
+    require(http(ap.http_port, at, "/api/identity", "", 200)?.contains(cara), "identity")?
+    let id = submit(ap.smtp_port, at, dan)?
+    require(id.len() == 32, "SMTP queue ID")?
+    flush(lab, "cara", "dan", dan)?
+    for value in ["first%40a", "second%40b"] {
+        for kind in ["thread", "in-reply-to"] {
+            let query = "$kind=%3C$value%3E"
+            let result = lab.cli("dan", ["search", query.clone()])?
+            require(result.contains(id), "parent query $query")?
+            require(http(bp.http_port, bt, "/api/inbox?$query", "", 200)? == result, "warm index $query")?
+        }
+    }
+    let detail = http(bp.http_port, bt, "/api/inbox/$id", "", 200)?
+    let parent = field(detail, "messageId")?
+    let reply = "{\"to\":\"$cara\",\"body\":\"Reply\",\"inReplyTo\":\"$parent\"}"
+    let answer = field(http(bp.http_port, bt, "/api/send", reply, 202)?, "id")?
+    flush(lab, "dan", "cara", cara)?
+    let raw = lab.cli("cara", ["read", answer])?
+    require(raw.contains("References: <first@a> <second@b> $parent"), "inherited parent references")?
+    retrieve(bp.pop_port, bt, id)?
+    require(lab.cli("dan", ["inbox"])?.is_empty(), "POP3 delete on QUIT")?
+    std.sys.Stdio.write_out("PASS authenticated SMTP, POP3, HTTP, warm thread search, reply chain and deletion\n")?
+    peer_events(lab, bp.http_port, bt, cara)?
+    std.sys.Stdio.write_out("PASS filtered live and replayed SSE, alias, delegation and revocation\n")?
+}

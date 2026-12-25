@@ -1,0 +1,116 @@
+namespace quince_e2e
+
+priv const MIB: u64 = 1048576
+
+// Distinct blocks make a misplaced resumed chunk observable. Keep one
+// expected block and one read buffer regardless of the transfer size.
+priv fn blocks(path: str, mib: u64, write: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, if write { .Truncate } else { .Read })?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let block: Vec<u8> = std.Vec.filled(MIB, 0)
+    for i in 0..MIB { block[i] = (i % 256).to_u8() }
+    let bytes = std.bytes.Bytes.with_capacity(MIB)
+    for i in 0..mib {
+        block[0] = (i % 256).to_u8()
+        block[1] = (i / 256).to_u8()
+        if write { std.sys.Fs.write_all(fd, block)?; continue }
+        bytes.clear()
+        while bytes.len() < MIB {
+            require(std.sys.Fs.read_some_max(fd, mut bytes, MIB - bytes.len())? > 0, "missing file bytes")?
+        }
+        require(bytes.view_of() == block.view_of(), "recovered block $i")?
+    }
+    if !write { require(std.sys.Fs.read_some(fd, mut bytes)? == 0, "extra bytes after transfer")? }
+}
+
+priv fn number(json: str, name: str) -> u64 fails { std.sys.IoError } {
+    let .Ok(doc) = try std.json.Doc.parse(json) else { fail std.sys.io(.Invalid, "JSON for $name") }
+    let .Some(value) = doc.root().get(name) else { fail std.sys.io(.Invalid, "missing $name") }
+    let .Some(n) = value.as_u64() else { fail std.sys.io(.Invalid, "number $name") }
+    n
+}
+
+priv fn progress(lab: Lab, minimum: u64, done: bool) -> str
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let until = std.sys.Clock.now() + 320 * SECOND
+    while std.sys.Clock.now() < until {
+        let rows = lab.cli("buyer", ["transfers", "--all"])?
+        for row in rows.lines() {
+            if !row.contains("\"name\":\"report.pdf\"") { continue }
+            if number(row, "verified")? >= minimum && (!done || row.contains("\"receipt\":true")) {
+                return row.clone()
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(60))
+    }
+    fail std.sys.io(.TimedOut, "transfer checkpoint $minimum")
+}
+
+priv fn interrupt(lab: Lab, seller: str, buyer: str, size: u64) -> (str, str, str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    let a = lab.start("seller", ["run"])?
+    defer stop(move a)
+    let b = lab.start("buyer", ["run"])?
+    defer stop(move b)
+    let _ = ready(mut a, "registered ")?
+    let _ = ready(mut b, "registered ")?
+    let queued = lab.cli("seller", ["enqueue", buyer.clone(), "Report", "Read the report", "--file", "report.pdf"])?
+    let id = queued[7..].clone()
+    std.sys.Fs.write("${lab.home}/seller/media/report.pdf", std.bytes.of_str("replacement"))?
+    let _ = lab.wait_for("buyer", ["inbox"], id)?
+    let mime = lab.cli("buyer", ["read", id.clone()])?
+    require(mime.contains("quince:/media/report.pdf") && mime.len() < MIB, "out-of-band offer")?
+    let row = progress(lab, size / 4, false)?
+    require(number(row, "verified")? < size, "interrupted before completion")?
+    let _ = lab.cli("buyer", ["disallow", seller.clone()])?
+    (move id, field(row, "id")?, move mime)
+}
+
+priv fn transfers(lab: Lab, mib: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let seller = lab.cli("seller", ["init"])?
+    let buyer = lab.cli("buyer", ["init"])?
+    let _ = lab.cli("seller", ["allow", buyer.clone()])?
+    let _ = lab.cli("buyer", ["allow", seller.clone()])?
+    for key in [seller.clone(), buyer.clone()] { let _ = lab.cli("router", ["allow", key.clone()])? }
+    let seed = lab.start("router", ["bootstrap", HOST, "0"])?
+    defer stop(move seed)
+    let port = ready(mut seed, "bootstrap ")?
+    for name in ["seller", "buyer"] { lab.route(name, port)? }
+    blocks("${lab.home}/seller/media/report.pdf", mib, true)?
+    let size = mib * MIB
+    let (message, id, signed) = interrupt(lab, seller, buyer, size)?
+    let before = progress(lab, 1, false)?
+    let verified = number(before, "verified")?
+    require(field(before, "state")? == "blocked" && verified < size, "blocked on restart")?
+    let target = "${lab.home}/buyer/media/$seller/report.pdf"
+    let a = lab.start("seller", ["run"])?
+    defer stop(move a)
+    let b = lab.start("buyer", ["run"])?
+    defer stop(move b)
+    let _ = ready(mut a, "registered ")?
+    let _ = ready(mut b, "registered ")?
+    require(!std.sys.Fs.exists(target)? && number(progress(lab, 1, false)?, "verified")? == verified, "blocked checkpoint stable")?
+    let _ = lab.cli("buyer", ["allow", seller.clone()])?
+    let _ = lab.cli("buyer", ["transfers", "resume", id.clone()])?
+    let _ = progress(lab, verified + 1, false)?
+    let follow = lab.cli("seller", ["enqueue", buyer.clone(), "Follow", "More"])?
+    let reply = lab.cli("buyer", ["enqueue", seller.clone(), "Reply", "Thanks"])?
+    let _ = lab.wait_for("buyer", ["inbox"], follow[7..])?
+    let forward = number(progress(lab, verified + 1, false)?, "verified")?
+    let _ = lab.wait_for("seller", ["inbox"], reply[7..])?
+    let reverse = number(progress(lab, verified + 1, false)?, "verified")?
+    // The reply shares the puller's destination lock. A small fixture
+    // can finish in a single three-second slice before that lock yields.
+    require(forward < size, "forward mail during transfer")?
+    if mib >= 256 { require(reverse < size, "return mail during transfer")? }
+    let final = progress(lab, size, true)?
+    require(field(final, "id")? == id && field(final, "state")? == "complete", "completed original offer")?
+    require(lab.cli("buyer", ["read", message])? == signed, "signed message unchanged")?
+    require(!std.sys.Fs.exists("${lab.home}/seller/transfers/$id.part")?, "sender released acknowledged snapshot")?
+    blocks(target, mib, false)?
+    std.sys.Stdio.write_out("PASS $mib MiB verified after restart at $verified bytes, mail at $forward and $reverse bytes\n")?
+}

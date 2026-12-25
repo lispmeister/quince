@@ -35,28 +35,57 @@ priv fn transmit(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer
     quince_delivery.send_status(mut client, root, std.crypto.ed25519_public(seed), mime, std.sys.Clock.now() + IO_NS, mut unsupported)?
 }
 
-priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, id: str, mime: str) -> u8
+@derive(Copy)
+priv enum DeliveryMode { Once, Worker, Supervised }
+
+// Keep the job claim until the result is durable. A busy account after
+// a successful send must not cause another network attempt.
+priv fn record_result(root: str, id: str, mode: DeliveryMode, delivered: bool, failure: quince_store.DeliveryFailure, unsupported: bool)
+    -> bool needs { std.os.Libc, std.sys.Random, std.sys.Clock }
+{
+    loop {
+        let result = try {
+            if delivered { quince_store.archive_sent(root, id)? }
+            else { quince_store.schedule_retry(root, id, if unsupported { std.u64.MAX } else { now_ms() }, failure)? }
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN || mode is .Once || (mode is .Supervised && !parent_running()) { return false }
+                continue
+            }
+        }
+        return result
+    }
+}
+
+priv fn attempt(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer, id: str, mime: str, mode: DeliveryMode) -> u8
     needs { std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError }
 {
-    if !quince_store.allowed(root, std.enc.hex_str(remote)) { return 1 }
+    let permitted = quince_store.check_grant(root, std.enc.hex_str(remote)) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN && mode is .Worker { return 75 }
+            return 1
+        }
+    }
+    if !permitted { return 1 }
     let unsupported = false
     let result: Result<bool, quince_store.DeliveryFailure> = try {
         .Ok(transmit(root, seed, remote, peer, mime, mut unsupported)?)
     } catch {
         hyperdht.DirectError.TimedOut => .Err(.Timeout),
         hyperdht.DirectError.Rejected => .Err(.Rejected),
+        hyperdht.DirectError.NoRoute => .Err(.NoRoute),
         _ => .Err(.Transport)
     }
     let failure = result.err().unwrap_or(quince_store.DeliveryFailure.Unconfirmed)
-    if result is .Ok(true) {
+    let delivered = result is .Ok(true)
+    if !record_result(root, id, mode, delivered, failure, unsupported) { return 1 }
+    if delivered {
         let _ = quince_store.note_contact(root, std.enc.hex_str(remote), "", .None)
-        if !quince_store.sent(root, id) { return 1 }
         std.sys.Stdio.write_out("sent $id\n")?
         return 0
     }
     if unsupported { std.sys.Stdio.write_err_bytes("Peer lacks QFILE/1. Cancel the queued job before an explicit inline retry.\n")? }
-    if !quince_store.retry_after(root, id, if unsupported { std.u64.MAX } else { now_ms() }, failure) { return 1 }
     std.sys.Stdio.write_out("queued $id\n")?
     75
 }
@@ -80,7 +109,7 @@ priv fn compose(root: str, seed: [u8; 32], remote: [u8; 32], peer: dht_rpc.Peer,
     }
     let .Ok(guard) = try quince_store.begin_delivery(root, id) else { return 1 }
     defer std.os.close_quiet(move guard)
-    attempt(root, seed, remote, peer, id, mime)?
+    attempt(root, seed, remote, peer, id, mime, .Once)?
 }
 
 // One worker serves a single permitted key and a caller-selected route.
@@ -107,7 +136,13 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
         return compose(root, seed, remote, peer, args[4..])?
     }
     loop {
-        if !quince_store.allowed(root, recipient) { return 1 }
+        let permitted = quince_store.check_grant(root, recipient) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN && args[0] == "worker" { continue }
+                return 1
+            }
+        }
+        if !permitted { return 1 }
         let jobs = quince_store.scheduled(root, now_ms()) catch {
             std.os.Errno { code } => {
                 if code != std.os.EAGAIN || args[0] == "flush" { return 1 }
@@ -134,9 +169,15 @@ priv fn outgoing(root: str, seed: [u8; 32], args: [str]) -> u8
                 }
             }
             defer std.os.close_quiet(move guard)
-            let .Ok(selected) = try quince_store.claim_contents(root, entry) else { return 1 }
+            let selected = quince_store.claim_contents(root, entry) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN && args[0] == "worker" { continue }
+                    return 1
+                }
+            }
             let .Some(job) = move selected else { continue }
-            let result = attempt(root, seed, remote, peer, job.id, job.mime)?
+            let mode = if args[0] == "worker" { DeliveryMode.Worker } else { DeliveryMode.Once }
+            let result = attempt(root, seed, remote, peer, job.id, job.mime, mode)?
             if result == 1 { return 1 }
             if result != 0 { status = result }
         }

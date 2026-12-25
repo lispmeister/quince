@@ -34,7 +34,7 @@ source_url="https://github.com/lispmeister/quince/blob/$revision"
 for name in app storage agent mail; do
   mkdir "$tree/$name"
   # Keep the user guides local. Development references live at the tested commit.
-  sed -E "s@]\\(\\.\\./(interop|src|\\.github)/@]($source_url/\\1/@g" \
+  sed -E "s@]\\(\\.\\./(e2e|\\.github)/@]($source_url/\\1/@g" \
     "$name/README.md" > "$tree/$name/README.md"
 done
 for name in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do

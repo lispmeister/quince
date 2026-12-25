@@ -422,7 +422,7 @@ quince help                       # Show help
 - README overhaul: complete setup walkthrough (identity, peers, DNS, MUA config)
 
 ### M10: P2P File Transfer via Hyperdrive ✓
-**Spec: [HYPERSWARM-TRANSFER-PROTOCOL.md](./HYPERSWARM-TRANSFER-PROTOCOL.md)**
+**Spec: [HYPERSWARM-TRANSFER-PROTOCOL.md](./spec/HYPERSWARM-TRANSFER-PROTOCOL.md)**
 - `quince:/media/<filename>` URI scheme for file references in email body
 - User drops files in `~/.quince/media/`, references them in emails
 - Pull-based protocol: receiver sends FILE_REQUEST, sender responds with FILE_OFFER
@@ -437,7 +437,7 @@ quince help                       # Show help
 - Integration tests: pull protocol flow, drive reuse, file dedup
 
 ### M11: Agent HTTP API
-**Spec: [AGENT-FIRST-PROPOSAL.md](./AGENT-FIRST-PROPOSAL.md)**
+**Spec: [AGENT-FIRST-PROPOSAL.md](./spec/AGENT-FIRST-PROPOSAL.md)**
 
 Local HTTP server on localhost — the agent-native interface to quince. Subsumes the media HTTP server.
 
@@ -474,7 +474,7 @@ Local HTTP server on localhost — the agent-native interface to quince. Subsume
 - Agents filter inbox by message type without downloading everything
 
 ### M12: Agent Discovery
-**Spec: [AGENT-FIRST-PROPOSAL.md](./AGENT-FIRST-PROPOSAL.md)**
+**Spec: [AGENT-FIRST-PROPOSAL.md](./spec/AGENT-FIRST-PROPOSAL.md)**
 
 Reduce onboarding friction — agents can discover peers and establish trust programmatically.
 
@@ -494,7 +494,7 @@ Reduce onboarding friction — agents can discover peers and establish trust pro
 - Cryptographic: introduction block is signed by the introducer's Ed25519 key
 
 ### M13: Multi-Agent Coordination
-**Spec: [AGENT-FIRST-PROPOSAL.md](./AGENT-FIRST-PROPOSAL.md)**
+**Spec: [AGENT-FIRST-PROPOSAL.md](./spec/AGENT-FIRST-PROPOSAL.md)**
 Enable one-to-many messaging and richer delivery semantics.
 **Multi-recipient delivery:**
 - Support multiple `RCPT TO` in SMTP session
@@ -506,7 +506,7 @@ Enable one-to-many messaging and richer delivery semantics.
 - Indexed and queryable via inbox API
 - Agent convention, not enforced by quince
 ### M14: Legacy Email Gateway
-**Spec: [LEGACY-EMAIL-GATEWAY.md](./LEGACY-EMAIL-GATEWAY.md)**
+**Spec: [LEGACY-EMAIL-GATEWAY.md](./spec/LEGACY-EMAIL-GATEWAY.md)**
 
 Bridge the public internet email network to Quince. Unknown senders pay per-message to reach a Quince user; whitelisted senders bypass payment.
 
@@ -580,7 +580,7 @@ Bridge the public internet email network to Quince. Unknown senders pay per-mess
 - Integration tests pass: Two Node.js daemons can communicate via Hyperswarm
 
 ### M16: OpenClaw Integration
-**Spec: [OPENCLAW-INTEGRATION.md](./OPENCLAW-INTEGRATION.md)**
+**Spec: [OPENCLAW-INTEGRATION.md](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/spec/OPENCLAW-INTEGRATION.md)**
 
 First-class integration with [OpenClaw](https://docs.openclaw.ai) agent platform.
 
@@ -624,7 +624,7 @@ First-class integration with [OpenClaw](https://docs.openclaw.ai) agent platform
 - USDT payment rail for legacy gateway
 
 ### M17: Quince Relay
-**Spec: [RELAY-SPEC.md](./RELAY-SPEC.md)** (to be written)
+**Spec: RELAY-SPEC.md (absent from this checkout)** (to be written)
 The centralized bridge between the public internet email network and the Quince P2P network. Runs at `quincemail.com`.
 
 **Architecture decision: split inbound and outbound**

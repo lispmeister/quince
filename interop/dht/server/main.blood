@@ -61,6 +61,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Cl
         port = serve(seed, port, deadline_ns, args[2]) catch {
             hyperdht.DirectError.TimedOut => return 3,
             hyperdht.DirectError.Rejected => return 4,
+            hyperdht.DirectError.NoRoute => return 17,
             hyperdht.DirectError.InvalidEndpoint => return 2,
             hyperdht.DirectError.Disconnected => return 5,
             hyperdht.DirectError.BadRecord => return 6,

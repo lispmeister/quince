@@ -2,6 +2,8 @@
 
 24 December 2026 · [Plan 002](../QUINCE-BLOOD-PLAN-002.md) · [Verification ticket](../.tickets/qui-w4bp.md)
 
+This is a historical record of the acceptance run. The [current compiled test suite](../e2e/README.md) replaces the earlier drivers.
+
 ## What users can do
 
 | Milestone | Demonstration |
@@ -30,7 +32,7 @@ The library runs include 92 identity and hashing checks, 436 Noise payload cases
 
 ## Resumption measurements
 
-[The supervised test](../interop/app/transfers.py) sends a report, empty file and memo in one message, replaces the selected source, kills both services, revokes permission, checks the sender alone, restarts the recipient and restores permission. It verifies the complete SHA-256, unchanged signed MIME, inbox counts, protected byte ranges and release of the source snapshot. It queues a second message in each direction during recovery.
+[The supervised test](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/app/transfers.py) sends a report, empty file and memo in one message, replaces the selected source, kills both services, revokes permission, checks the sender alone, restarts the recipient and restores permission. It verifies the complete SHA-256, unchanged signed MIME, inbox counts, protected byte ranges and release of the source snapshot. It queues a second message in each direction during recovery.
 
 | Linux run | Durable bytes when stopped | Verified bytes at next two mail deliveries | Time including restart | Peak child RSS |
 | --- | ---: | ---: | ---: | ---: |
@@ -42,17 +44,17 @@ The 64 MiB reverse message arrived at completion. Both larger runs delivered bot
 
 The 1 GiB file matched `9b15ca6da22e7f5c6d07cf7df5547fb1a636b1297a838971e2f6a16f71c40de7`. The recipient logged 9 direct sessions after restart, including the small files and outgoing mail.
 
-[The wire fixture](../interop/delivery/files.mjs) interrupted both processes after 524,288 durable bytes. The missing 1,048,629 bytes used 1,050,483 unique encrypted payload bytes, including controls and framing. A lost final receipt cost 190 bytes on retry with zero file data. The test counts unique UDX sequence numbers so retransmitted packets are excluded. A separate six-second stall timed out and only the remaining chunk was requested at 32 kB/s.
+[The wire fixture](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/delivery/files.mjs) interrupted both processes after 524,288 durable bytes. The missing 1,048,629 bytes used 1,050,483 unique encrypted payload bytes, including controls and framing. A lost final receipt cost 190 bytes on retry with zero file data. The test counts unique UDX sequence numbers so retransmitted packets are excluded. A separate six-second stall timed out and only the remaining chunk was requested at 32 kB/s.
 
-The hosted Linux runner skipped the namespace lab. All five [isolated gateway scenarios](../interop/nat/README.md) passed locally on Linux x86-64. With direct traffic blocked, the 256 MiB relay transfer delivered other mail at 50,331,648 bytes. Revocation stopped progress at 50,855,936 bytes. After switching the gateways to stable mappings and granting access again, direct delivery resumed under the same ID. Both receipts and the SHA-256 comparison passed.
+The hosted Linux runner skipped the namespace lab. All five [isolated gateway scenarios](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/nat/README.md) passed locally on Linux x86-64. With direct traffic blocked, the 256 MiB relay transfer delivered other mail at 50,331,648 bytes. Revocation stopped progress at 50,855,936 bytes. After switching the gateways to stable mappings and granting access again, direct delivery resumed under the same ID. Both receipts and the SHA-256 comparison passed.
 
-The [store tests](../interop/store/transfers.mjs) exercise real short writes using a file-size limit, a changed source, corrupt chunks, conflicting names, interrupted publication, replay, quota and cancellation. The [client workflows](../interop/agent/workflows.py) cover interrupted batch selection, live snapshot exclusion, expired grants, failed queue writes and repeated SMTP submission with the same grant.
+The [store tests](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/store/transfers.mjs) exercise real short writes using a file-size limit, a changed source, corrupt chunks, conflicting names, interrupted publication, replay, quota and cancellation. The [client workflows](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/agent/workflows.py) cover interrupted batch selection, live snapshot exclusion, expired grants, failed queue writes and repeated SMTP submission with the same grant.
 
 ## Mail and peer acceptance
 
-- [Two-account review](../interop/agent/search.mjs) verifies typed replies, parent and ancestor matching, all seven negative filters, combined queries, stable pagination, index recovery, restart and byte-for-byte MIME. Historical receipt facts remain unknown. Named MIME parts stay out of body search, including continued Unicode filenames.
-- [Client checks](../interop/agent/verify.mjs) and Python SMTP/POP3 clients verify authentication, Unicode, dot transparency, long content, both attachment modes, message numbering, deletion on QUIT and generation checks across concurrent clients. HTTP selection of a 128 MiB file permits simultaneous POP3 and ordinary mail submission. Queue and file events reconcile after replay expiry.
-- [Three accounts](../interop/app/peering.py), [peer storage](../interop/store/peers.mjs) and [private directory](../interop/app/directory.py) verify mutual permission, denial before approval, alias replacement, rejection, expiry, forged or replayed introductions, explicit delegation, withdrawal after restart, stale presence and known-key delivery through a directory outage.
+- [Two-account review](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/agent/search.mjs) verifies typed replies, parent and ancestor matching, all seven negative filters, combined queries, stable pagination, index recovery, restart and byte-for-byte MIME. Historical receipt facts remain unknown. Named MIME parts stay out of body search, including continued Unicode filenames.
+- [Client checks](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/agent/verify.mjs) and Python SMTP/POP3 clients verify authentication, Unicode, dot transparency, long content, both attachment modes, message numbering, deletion on QUIT and generation checks across concurrent clients. HTTP selection of a 128 MiB file permits simultaneous POP3 and ordinary mail submission. Queue and file events reconcile after replay expiry.
+- [Three accounts](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/app/peering.py), [peer storage](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/store/peers.mjs) and [private directory](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/app/directory.py) verify mutual permission, denial before approval, alias replacement, rejection, expiry, forged or replayed introductions, explicit delegation, withdrawal after restart, stale presence and known-key delivery through a directory outage.
 - [Installed smoke](../release/smoke.sh) checks a damaged archive, example configuration, signed delivery, search, separate file receipt and restart. Additional installation checks used the actual installed Linux executable for peering, directory, transfer, agent and Python client tests. A restored private account retained its public key, token, alias, queued mail and snapshot. Revocation blocked both jobs. Cancellation released the snapshot.
 
 ## Independent review and fixes
@@ -62,7 +64,7 @@ The [store tests](../interop/store/transfers.mjs) exercise real short writes usi
 | Stalled recovery and a sender left active after process death | [Lease and progress timers](../.tickets/qui-9d9d.md) with a 32 kB/s link and a genuine idle timeout |
 | Unowned staged files, stalled local mail and retained chunk hashes | [Durable grants](../.tickets/qui-dm02.md), [bounded HTTP selection](../.tickets/qui-shxg.md) and [terminal cleanup](../.tickets/qui-kd4e.md) |
 | Concurrent mail competing with a file session | [Per-destination scheduling](../.tickets/qui-sgis.md) with two-way delivery during a large transfer |
-| Sender revocation between SMTP DATA and 354 | [Recheck grants](../.tickets/qui-lyz9.md) before refill, with [positive final receipt coverage](../interop/delivery/peer.mjs) |
+| Sender revocation between SMTP DATA and 354 | [Recheck grants](../.tickets/qui-lyz9.md) before refill, with [positive final receipt coverage](https://github.com/lispmeister/quince/blob/101ea343e75151302e72c6709b3543d69a12333d/interop/delivery/peer.mjs) |
 | Lost presence withdrawal and stale manual contacts | [Durable withdrawal retry](../.tickets/qui-ciy9.md) and independent contact times |
 | Attachment text selected as body, missed event notifications | [RFC 2231 continuations and cache invalidation](../.tickets/qui-14wr.md), [URL-decoded subscriptions](../.tickets/qui-tuu1.md) and [fixture cleanup](../.tickets/qui-s7r6.md) |
 
@@ -70,16 +72,7 @@ See the [file review](../.tickets/qui-un2o.md), [cross-feature review](../.ticke
 
 ## Reproduce the large runs
 
-From the repository root at the tested commit, initialize the pinned submodules, install the locked reference packages and run the [release checks](../release/README.md#build-and-verify-locally). Keep the temporary directory and executable from those checks. On Linux with the [namespace prerequisites](../interop/nat/README.md), run these additional commands in the same shell.
-
-```sh
-python3 -I -B interop/app/transfers.py "$work/quince" --mib 1024
-node interop/delivery/files.mjs "$work/quince"
-blood build nat_peer.main -o "$work/nat-peer"
-interop/nat/run.sh "$work/nat-peer" "$work/quince"
-```
-
-Allow several GiB of temporary space for snapshots, partials and published copies. Checkpoint positions and timings vary. Compare verified content, progress during interruption and receipt behavior.
+See [the native driver and isolated network lab](../e2e/README.md) for current commands. The earlier acceptance commands and measured fixtures are preserved at [the reviewed source revision](https://github.com/lispmeister/quince/tree/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop).
 
 ## Limits
 

@@ -7,11 +7,11 @@ Use a separate native account directory for each person. Exchange the public key
 Both sides must authorize the other public key. Once Alice and Bob have configured a route, they can use these commands.
 
 ```sh
-quince alice peers add "$BOB_KEY"
-quince bob peers add "$ALICE_KEY"
-quince alice peers alias review "$BOB_KEY"
-quince alice peers show review
-quince alice enqueue review "Question" "Can you review the report?"
+quince ./.quince/alice peers add "$BOB_KEY"
+quince ./.quince/bob peers add "$ALICE_KEY"
+quince ./.quince/alice peers alias review "$BOB_KEY"
+quince ./.quince/alice peers show review
+quince ./.quince/alice enqueue review "Question" "Can you review the report?"
 ```
 
 `peers` prints one JSON record per known key, including revoked keys and keys named by an alias. Each record includes `key`, `aliases`, `allowed`, `delegated`, `blockedMail`, `blockedTransfers` and `presence`. The shorter `contacts` command lists just the allowed keys. Only authenticated contact establishes reachability.
@@ -19,10 +19,10 @@ quince alice enqueue review "Question" "Can you review the report?"
 An alias selects a key. Grant access separately with `peers add KEY` or `allow KEY`. If a name is taken, inspect the existing key before confirming a replacement.
 
 ```sh
-quince alice peers show review
-quince alice peers alias review "$CAROL_KEY" --replace "$BOB_KEY"
-quince alice peers unalias review "$CAROL_KEY"
-quince alice peers revoke "$BOB_KEY"
+quince ./.quince/alice peers show review
+quince ./.quince/alice peers alias review "$CAROL_KEY" --replace "$BOB_KEY"
+quince ./.quince/alice peers unalias review "$CAROL_KEY"
+quince ./.quince/alice peers revoke "$BOB_KEY"
 ```
 
 Replacing a name requires the current key to match. It leaves grants and queued destinations unchanged. Aliases created before `configure` survive the first configuration. Later configuration updates preserve existing names. Use `peers unalias` to remove one.
@@ -34,24 +34,24 @@ Revocation also removes delegation for that key. The peer record reports blocked
 Alice already allows Bob and Carol. Bob and Carol each allow Alice. With all three accounts running, Alice can propose Carol to Bob and Bob to Carol.
 
 ```sh
-quince alice introduce "$BOB_KEY" "$CAROL_KEY"
-quince alice introduce "$CAROL_KEY" "$BOB_KEY"
-quince bob introductions
-quince carol introductions
+quince ./.quince/alice introduce "$BOB_KEY" "$CAROL_KEY"
+quince ./.quince/alice introduce "$CAROL_KEY" "$BOB_KEY"
+quince ./.quince/bob introductions
+quince ./.quince/carol introductions
 ```
 
 Each send returns a signed request. The authorized service delivers it over an authenticated session. Each recipient checks the introducer, target and proposed peer key in their own `request` object before acting on its `id`.
 
 ```sh
-quince bob introductions accept "$BOBS_REQUEST_ID"
-quince carol introductions accept "$CAROLS_REQUEST_ID"
+quince ./.quince/bob introductions accept "$BOBS_REQUEST_ID"
+quince ./.quince/carol introductions accept "$CAROLS_REQUEST_ID"
 ```
 
 Use `introductions reject ID` to decline. Accepting a request adds only the proposed key to the recipient's local whitelist. Both approvals are needed for direct mail and files.
 
 Requests expire after one day by default. Supply a final lifetime in seconds from 1 through 604800 to `introduce`. Requests sign the unique ID, three public keys, issue time and expiry. Times are Unix seconds. The receiver permits up to 60 seconds of forward clock skew. Each account stores up to 512 incoming and 512 outgoing records, reclaiming expired records as space is needed.
 
-Delegation is off by default. `quince bob peers delegate "$ALICE_KEY" on` lets Alice authorize new contacts for Bob. Use `off` to end that permission. The rule applies only to new requests from that exact key. It cannot grant a revoked key, change a prior rejection or approve a pending request on replay.
+Delegation is off by default. `quince ./.quince/bob peers delegate "$ALICE_KEY" on` lets Alice authorize new contacts for Bob. Use `off` to end that permission. The rule applies only to new requests from that exact key. It cannot grant a revoked key, change a prior rejection or approve a pending request on replay.
 
 ## Local HTTP API
 
@@ -108,10 +108,10 @@ Alice and Bob, run the following in a separate terminal and save the first
 command's public key.
 
 ```sh
-quince directory-account init
-quince directory-account allow "$ALICE_KEY"
-quince directory-account allow "$BOB_KEY"
-quince directory-account directory-serve 127.0.0.1 49738
+quince ./.quince/directory-account init
+quince ./.quince/directory-account allow "$ALICE_KEY"
+quince ./.quince/directory-account allow "$BOB_KEY"
+quince ./.quince/directory-account directory-serve 127.0.0.1 49738
 ```
 
 Add the following field to each user's configuration, replacing the
@@ -124,10 +124,10 @@ restart it.
 ```
 
 ```sh
-quince alice directory publish alice
-quince bob directory list
-quince bob directory lookup alice
-quince alice directory withdraw alice
+quince ./.quince/alice directory publish alice
+quince ./.quince/bob directory list
+quince ./.quince/bob directory lookup alice
+quince ./.quince/alice directory withdraw alice
 ```
 
 The service holds up to 100 names of up to 32 lowercase ASCII letters,

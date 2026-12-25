@@ -11,6 +11,7 @@ pub struct Transfer {
     pub path: str
     pub receipt: bool
     pub senderCancelled: bool = false
+    pub cancellationPending: bool = false
 }
 
 // The signed offer's (potentially large) hash table is immutable and kept
@@ -88,6 +89,7 @@ priv fn checkpoint(dir: std.os.DirFd, id: str) -> Option<Checkpoint> needs { std
     let parsed: Option<Checkpoint> = try std.json.decode_bytes(raw)
     let .Some(cp) = parsed else { return .None }
     let offer = cp.item.offer
+    if cp.item.cancellationPending && (cp.item.outgoing || cp.item.state != "cancelled" || cp.item.receipt || cp.item.senderCancelled) { return .None }
     if offer.id != id || offer.chunk != quince_mail.FILE_CHUNK || offer.size > quince_mail.MAX_FILE_BYTES ||
        !offer.hashes.is_empty() || !quince_mail.media_name(offer.name) || cp.item.verified > offer.size ||
        cp.proof.len() != 64 || cp.bits.len() != 2 * bitmap(offer).len() ||
@@ -200,7 +202,7 @@ priv fn record_ids(dir: std.os.DirFd, suffix: str) -> Option<Vec<str>> needs { s
 }
 
 priv fn compacted(item: Transfer) -> bool {
-    item.state == "cancelled" || item.receipt || item.senderCancelled
+    (item.state == "cancelled" && !item.cancellationPending) || item.receipt || item.senderCancelled
 }
 
 pub fn transfers(root: str) -> Option<Vec<Transfer>> needs { std.os.Libc } {
@@ -225,6 +227,9 @@ priv fn scan_transfers(root: str, work: bool) -> Option<Vec<Transfer>> needs { s
         // A crash during registration can leave an orphan sidecar.
         if work && available(dir, "$id.meta") { continue }
         let .Some(cp) = checkpoint(dir, id) else { return .None }
+        if cp.item.cancellationPending && !available(dir, "$id.part") {
+            let _ = discard_partial(dir, id)
+        }
         if compacted(cp.item) {
             if !available(dir, "$id.hashes") || !available(dir, "$id.part") {
                 let _ = remove_part(dir, id)
@@ -295,9 +300,14 @@ pub fn can_register_locked(base: std.os.DirFd, files: [quince_mail.Offer]) -> bo
     count == 0 || capacity(base, dir, count, bytes)
 }
 
-priv fn remove_part(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
+priv fn discard_partial(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
     let .Some(found) = exists(dir, "$id.part") else { return false }
     if found && (try dir.unlink_at("$id.part", 0)).is_err() { return false }
+    !found || (try dir.sync()).is_ok()
+}
+
+priv fn remove_part(dir: std.os.DirFd, id: str) -> bool needs { std.os.Libc } {
+    if !discard_partial(dir, id) { return false }
     let .Some(table) = exists(dir, "$id.hashes") else { return false }
     if table && (try dir.unlink_at("$id.hashes", 0)).is_err() { return false }
     (try dir.sync()).is_ok()
@@ -349,8 +359,12 @@ priv fn cancel_checkpoint(dir: std.os.DirFd, mut cp: Checkpoint) -> bool
 {
     if cp.item.state != "cancelled" {
         cp.item.state = "cancelled"
+        // Keep the work marker and session lease through acknowledgement.
+        // Never request more bytes or turn cancellation into a receipt.
+        cp.item.cancellationPending = !cp.item.outgoing
         if !save_checkpoint(dir, cp, true) { return false }
     }
+    if cp.item.cancellationPending { return discard_partial(dir, cp.item.offer.id) }
     remove_part(dir, cp.item.offer.id)
 }
 
@@ -382,9 +396,29 @@ pub fn sender_cancelled(root: str, id: str, peer: str) -> bool needs { std.os.Li
     let .Some(cp) = checkpoint(dir, id) else { return false }
     if cp.item.outgoing || cp.item.offer.sender != peer || cp.item.receipt { return false }
     if !cp.target.is_empty() && !finish_target(base, dir, mut cp) { return false }
+    cp.item.cancellationPending = false
     cp.item.senderCancelled = true
     if cp.item.state != "complete" { cp.item.state = "cancelled" }
     save_checkpoint(dir, cp, true) && remove_part(dir, id)
+}
+
+/// Commit a recipient's cancellation on the source, or record the
+/// authenticated echo on the recipient. Replays are safe after cleanup.
+pub fn confirm_cancel(root: str, id: str, peer: str, source: bool) -> bool needs { std.os.Libc, std.sys.Random } {
+    let .Ok(base) = try locked(root) else { return false }
+    defer std.os.DirFd.close_quiet(move base)
+    let .Ok(dir) = try folder(base, "transfers") else { return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(cp) = checkpoint(dir, id) else { return false }
+    if cp.item.outgoing != source || !cleared(base, peer) || counterpart(cp.item) != peer ||
+       cp.item.receipt || cp.item.state == "complete" { return false }
+    if source { return cancel_checkpoint(dir, mut cp) }
+    if cp.item.state != "cancelled" { return false }
+    if cp.item.cancellationPending {
+        cp.item.cancellationPending = false
+        if !save_checkpoint(dir, cp, true) { return false }
+    }
+    remove_part(dir, id)
 }
 
 /// The receiver records the return ACK only after publication. An already

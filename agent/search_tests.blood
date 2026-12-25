@@ -15,7 +15,7 @@ test "M12: strict decoded filter names, values and unsigned counts" {
 test "M12: Unicode display search and exact thread membership" {
     let item = quince_mail.Parsed {
         from: "Agent@abc.quincemail.com", subject: "CAFÉ", messageType: "review-request",
-        messageId: "<head@example.com>", inReplyTo: "<parent@example.com>",
+        messageId: "<head@example.com>", inReplyTo: "<parent@example.com>", parents: ["<parent@example.com>"],
         references: ["<original@example.com>"], text: "Focused on deployment"
     }
     let mixed = inbox_filter("from=AgEnt&subject=caf%C3%A9&type=review-request&q=deployment").get()?
@@ -26,4 +26,14 @@ test "M12: Unicode display search and exact thread membership" {
     assert !matches_mail(Filter { thread: "original" }, item, "abc")
     assert !matches_mail(Filter { parent: item.messageId.clone() }, item, "abc")
     assert !matches_mail(Filter { q: "review-request" }, item, "abc")
+}
+
+test "comments and folded SMTP parents match individual IDs without indexing comments" {
+    let item = quince_mail.parse_message("In-Reply-To: <first@a> (old (<ignored@a>))\r\n\t<second@b>\r\n\r\nBody")
+    assert item.inReplyTo.contains("(old") && item.parents.len() == 2
+    for id in ["<first@a>", "<second@b>"] {
+        assert matches_mail(Filter { parent: id.clone() }, item, "")
+        assert matches_mail(Filter { thread: id.clone() }, item, "")
+    }
+    assert !matches_mail(Filter { thread: "<ignored@a>" }, item, "")
 }

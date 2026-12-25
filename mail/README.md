@@ -45,13 +45,8 @@ The session accepts fragmented commands, replies and DATA, including splits insi
 
 ## Signature and limits
 
-The existing [Quince signature](../src/crypto.ts) is Ed25519 over BLAKE2b-256 of exactly the bytes after the first CRLF blank line. The signature leaves all outer headers, including Subject and Message-ID, unauthenticated. The receiver separately requires the SMTP envelope and MIME addresses to agree with the authenticated keys and each other. Treat `message_id(mime)` as an identifier supplied by that sender and check stored contents when detecting a retry.
+The Quince signature is Ed25519 over BLAKE2b-256 of exactly the bytes after the first CRLF blank line. The signature leaves all outer headers, including Subject and Message-ID, unauthenticated. The receiver separately requires the SMTP envelope and MIME addresses to agree with the authenticated keys and each other. Treat `message_id(mime)` as an identifier supplied by that sender and check stored contents when detecting a retry.
 
 The maximum signed MIME size is 10 MiB including headers and base64 expansion. Outer headers are limited to 64 KiB with 998 bytes per line. SMTP command and reply lines allow 512 bytes including CRLF. Each session accepts up to 64 commands and 64 reply lines. Generated messages allow a 900-byte subject and up to 32 attachments with UTF-8 filenames of at most 200 bytes, excluding path separators, double quotes and ASCII control characters. Message IDs use 1–128 ASCII letters, digits, underscores, hyphens and interior nonconsecutive dots.
 
-Run `blood test quince_mail --engine vm` and `blood test quince_mail --engine native`. To cross-check the TypeScript implementation, install the locked Node dependencies and run the following from the workspace with Node 26.
-
-```sh
-blood build mail_codec.main -o /tmp/quince-mail-codec
-node interop/mail/codec/verify.mjs /tmp/quince-mail-codec
-```
+Run `blood test quince_mail --engine vm` and `blood test quince_mail --engine native`.

@@ -1,0 +1,172 @@
+namespace quince_e2e
+
+// Linux-only environment. The outer user, PID, mount and network namespaces
+// are created by unshare. Never touch the host's network or firewall.
+priv fn tool(pid: u32, name: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(if pid == 0 { name.clone() } else { "nsenter" })
+    if pid != 0 { cmd.args = ["--net", "--target", "$pid", "--", name.clone()] }
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 5 * SECOND
+    let out = std.sys.Process.run_status(cmd)?
+    require(out.status == .Code { code: 0 }, "$name ${out.stderr}")?
+    out.stdout.trim()
+}
+
+priv fn namespace_holder() -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    let base = std.sys.Fs.read_link("/proc/self/ns/net")?
+    let cmd = std.sys.command("unshare")
+    cmd.args = ["--net", "sleep", "420"]
+    let keeper = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+    errdefer keeper.abort()
+    for _ in 0..200 {
+        if std.sys.Fs.read_link("/proc/${keeper.pid()}/ns/net")? != base { return move keeper }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail std.sys.io(.TimedOut, "isolated network namespace")
+}
+
+priv fn attach_router(side: u64, gateway: u32, peer: u32) needs { std.sys.Process } fails { std.sys.IoError } {
+    let outside = "192.0.2.${side + 1}"
+    let inside = "10.71.$side"
+    let _ = tool(0, "ip", ["link", "add", "uplink$side", "type", "veth", "peer", "name", "wan0"])?
+    let _ = tool(0, "ip", ["link", "set", "wan0", "netns", "$gateway"])?
+    let _ = tool(0, "ip", ["link", "set", "uplink$side", "master", "public0", "up"])?
+    let _ = tool(0, "ip", ["link", "add", "lan0", "type", "veth", "peer", "name", "client0"])?
+    let _ = tool(0, "ip", ["link", "set", "lan0", "netns", "$gateway"])?
+    let _ = tool(0, "ip", ["link", "set", "client0", "netns", "$peer"])?
+    let _ = tool(gateway, "ip", ["address", "add", "$outside/24", "dev", "wan0"])?
+    let _ = tool(gateway, "ip", ["address", "add", "$inside.1/24", "dev", "lan0"])?
+    let _ = tool(gateway, "ip", ["link", "set", "wan0", "up"])?
+    let _ = tool(gateway, "ip", ["link", "set", "lan0", "up"])?
+    let _ = tool(gateway, "sysctl", ["-w", "net.ipv4.ip_forward=1"])?
+    let _ = tool(peer, "ip", ["address", "add", "$inside.2/24", "dev", "client0"])?
+    let _ = tool(peer, "ip", ["link", "set", "client0", "up"])?
+    let _ = tool(peer, "ip", ["link", "set", "lo", "up"])?
+    let _ = tool(peer, "ip", ["route", "add", "192.0.2.0/24", "via", "$inside.1"])?
+    let _ = tool(gateway, "nft", ["add", "table", "ip", "lab"])?
+}
+
+priv fn network_policy(home: str, side: u64, gateway: u32, scenario: str)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
+{
+    let outside = "192.0.2.${side + 1}"
+    let inside = "10.71.$side.2"
+    let destination = if scenario == "blocked" { "192.0.2.1" } else { "192.0.2.0/24" }
+    let rules = "delete table ip lab\ntable ip lab {\n"
+    rules.push("chain ingress { type filter hook input priority filter; policy drop; }\n")
+    rules.push("chain transit { type filter hook forward priority filter; policy drop;\n")
+    if side == 1 && scenario == "one-way" { rules.push("iifname wan0 ip saddr 192.0.2.3 drop\n") }
+    rules.push("iifname lan0 oifname wan0 ip saddr $inside ip daddr $destination meta l4proto udp accept\n")
+    rules.push("iifname wan0 oifname lan0 ct state established ip daddr $inside meta l4proto udp accept\n}\n")
+    rules.push("chain translate { type nat hook postrouting priority srcnat; policy accept;\n")
+    if scenario == "random" {
+        rules.push("udp dport 41101 snat to $outside:51000-51999 fully-random\n")
+        rules.push("udp dport 41102 snat to $outside:52000-52999 fully-random\n")
+    }
+    rules.push("oifname wan0 ip saddr $inside meta l4proto udp snat to $outside\n}\n}\n")
+    let file = "$home/gateway-$side.nft"
+    std.sys.Fs.write(file, std.bytes.of_str(rules))?
+    let _ = tool(gateway, "nft", ["-f", file])?
+}
+
+priv fn nat(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    require(std.sys.Process.pid() == 1, "start the NAT lab in fresh Linux namespaces")?
+    let .Ok(map) = try std.text.from_utf8(std.sys.Fs.read("/proc/self/uid_map")?) else { fail std.sys.io(.Invalid, "user namespace") }
+    let fields = map.trim().split(" ").filter { s => !s.is_empty() }
+    require(fields.len() == 3 && fields[0] == "0" && fields[2] == "1", "isolated UID mapping")?
+    let links = tool(0, "ip", ["-o", "link", "show"])?
+    require(links.starts_with("1: lo:") && !links.contains("\n"), "expect only loopback")?
+    let _ = tool(0, "ip", ["link", "add", "public0", "type", "bridge"])?
+    let _ = tool(0, "ip", ["address", "add", "192.0.2.1/24", "dev", "public0"])?
+    let _ = tool(0, "ip", ["link", "set", "public0", "up"])?
+    let router1 = namespace_holder()?
+    defer router1.abort()
+    let router2 = namespace_holder()?
+    defer router2.abort()
+    let left = namespace_holder()?
+    defer left.abort()
+    let right = namespace_holder()?
+    defer right.abort()
+    attach_router(1, router1.pid(), left.pid())?
+    attach_router(2, router2.pid(), right.pid())?
+    for path in ["stable", "one-way", "random", "blocked"] {
+        let home = "${lab.home}/$path"
+        std.sys.Fs.create_dir_mode(home, 448)?
+        network_policy(home, 1, router1.pid(), path)?
+        network_policy(home, 2, router2.pid(), path)?
+        let here = Lab { bin: lab.bin.clone(), home, left: left.pid(), right: right.pid() }
+        nat_mail(here, path, router1.pid(), router2.pid())?
+    }
+}
+
+priv fn nat_mail(lab: Lab, scenario: str, left: u32, right: u32)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let host = "192.0.2.1"
+    let seller = lab.cli("seller", ["init"])?
+    let buyer = lab.cli("buyer", ["init"])?
+    let key = lab.cli("relay", ["init"])?
+    let _ = lab.cli("seller", ["allow", buyer.clone()])?
+    let _ = lab.cli("buyer", ["allow", seller.clone()])?
+    for name in ["relay", "seed"] {
+        let _ = lab.cli(name, ["allow", seller.clone()])?
+        let _ = lab.cli(name, ["allow", buyer.clone()])?
+    }
+    let seed = lab.start("seed", ["bootstrap", host.clone(), "41101"])?
+    defer stop(move seed)
+    let seed2 = lab.start("seed", ["bootstrap", host.clone(), "41102"])?
+    defer stop(move seed2)
+    let _ = ready(mut seed, "bootstrap ")?
+    let _ = ready(mut seed2, "bootstrap ")?
+    let relay = lab.start("relay", ["relay-serve", host.clone(), "0", "0"])?
+    defer stop(move relay)
+    let pair = ready(mut relay, "")?.split(" ")
+    require(pair.len() == 2, "relay ports")?
+    let spec = "{\"publicKey\":\"$key\",\"host\":\"$host\",\"port\":${pair[0]},\"ownerPort\":${pair[1]}}"
+    let seeds = "[{\"host\":\"$host\",\"port\":41101},{\"host\":\"$host\",\"port\":41102}]"
+    let config = "{\"httpPort\":0,\"smtpPort\":0,\"pop3Port\":0,\"allowedHosts\":[\"192.0.2.2\",\"192.0.2.3\"],\"bootstrap\":$seeds,\"relay\":$spec}"
+    let file = "${lab.home}/network.json"
+    std.sys.Fs.write(file, std.bytes.of_str(config))?
+    for name in ["seller", "buyer"] { let _ = lab.cli(name, ["configure", file.clone()])? }
+    let a = lab.start("seller", ["run"])?
+    defer stop(move a)
+    let b = lab.start("buyer", ["run"])?
+    defer stop(move b)
+    let _ = ready(mut a, "registered ")?
+    let _ = ready(mut b, "registered ")?
+    let expected = if scenario == "stable" { "direct" } else { "relay" }
+    let sent = lab.cli("seller", ["enqueue", buyer.clone(), scenario.clone(), "Native NAT message"])?
+    let _ = lab.wait_for("seller", ["queue", "status", sent[7..].clone()], "\"sent\"")?
+    require(ready(mut a, "route ")? == expected, "$scenario route $expected")?
+    let mime = lab.cli("buyer", ["read", sent[7..].clone()])?
+    require(mime.contains("X-Quince-Signature: ") && mime.ends_with("Native NAT message"), "NAT delivery")?
+    if expected == "relay" { let _ = ready(mut relay, "forwarded ")? }
+    std.sys.Stdio.write_out("PASS $scenario NAT via $expected\n")?
+    if scenario != "blocked" { return }
+    blocks("${lab.home}/seller/media/report.pdf", 256, true)?
+    let _ = lab.cli("seller", ["enqueue", buyer.clone(), "Route change", "Data", "--file", "report.pdf"])?
+    require(ready(mut b, "route ")? == "relay", "initial relay file route")?
+    let first = progress(lab, MIB, false)?
+    let id = field(first, "id")?
+    let note = lab.cli("seller", ["enqueue", buyer.clone(), "Concurrent", "During a relay pull"])?
+    let _ = lab.wait_for("buyer", ["inbox"], note[7..])?
+    let _ = lab.cli("buyer", ["disallow", seller.clone()])?
+    let verified = number(progress(lab, MIB, false)?, "verified")?
+    require(verified < 256 * MIB, "concurrent mail during relay transfer")?
+    network_policy(lab.home, 1, left, "stable")?
+    network_policy(lab.home, 2, right, "stable")?
+    std.sys.Clock.sleep(std.time.millis(500))
+    require(number(progress(lab, MIB, false)?, "verified")? == verified, "blocked relay checkpoint")?
+    let _ = lab.cli("buyer", ["allow", seller.clone()])?
+    let _ = lab.cli("buyer", ["transfers", "resume", id.clone()])?
+    let _ = ready(mut b, "route direct")?
+    require(field(progress(lab, 256 * MIB, true)?, "id")? == id, "original transfer after route change")?
+    blocks("${lab.home}/buyer/media/$seller/report.pdf", 256, false)?
+    std.sys.Stdio.write_out("PASS 256 MiB relay to direct resume at $verified bytes\n")?
+}

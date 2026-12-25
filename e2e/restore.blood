@@ -1,0 +1,60 @@
+namespace quince_e2e
+
+priv fn link_pair(home: str, peer: str, id: str) needs { std.os.Libc } fails { std.sys.IoError } {
+    let .Ok(dir) = try std.os.DirFd.open_dir_nofollow("$home/transfers") else { fail std.sys.io(.Invalid, "parts") }
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Ok(dest) = try std.os.DirFd.open_dir_nofollow("$home/media/$peer") else { fail std.sys.io(.Invalid, "media") }
+    defer std.os.DirFd.close_quiet(move dest)
+    require((try dir.link_at_bytes("$id.part", dest, "copy.txt", 0)).is_ok(), "preserve link pair")?
+}
+
+// Reconstruct the durable intent written after final approval, then
+// recreate each possible set of copied names with new inode identities.
+priv fn restore(lab: Lab)
+    needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let author = lab.cli("author", ["init"])?
+    let reader = lab.cli("copy", ["init"])?
+    let _ = lab.cli("author", ["allow", reader.clone()])?
+    let _ = lab.cli("copy", ["allow", author.clone()])?
+    let content = std.bytes.of_str("test data")
+    std.sys.Fs.write("${lab.home}/author/media/copy.txt", content)?
+    let _ = lab.cli("author", ["enqueue", reader.clone(), "Restore", "File", "--file", "copy.txt"])?
+    flush(lab, "author", "copy", reader)?
+    let id = field(lab.cli("copy", ["transfers"])?, "id")?
+    let home = "${lab.home}/copy"
+    let record = "$home/transfers/$id.meta"
+    let part = "$home/transfers/$id.part"
+    let target = "$home/media/$author/copy.txt"
+    std.sys.Fs.create_dir_mode("$home/media/$author", 448)?
+    let .Ok(raw) = try std.text.from_utf8(std.sys.Fs.read(record)?) else { fail std.sys.io(.Invalid, "transfer checkpoint") }
+    let intent = raw.replace("\"pending\"", "\"active\"").replace("\"verified\":0", "\"verified\":9")
+        .replace("\"bits\":\"00\"", "\"bits\":\"01\"").replace("\"target\":\"\"", "\"target\":\"copy.txt\"")
+        .replace("\"stamp\":\"\"", "\"stamp\":\"prior-link\"").replace("\"checked\":\"\"", "\"checked\":\"verified-source\"")
+    for mode in ["part", "linked", "split", "final", "corrupt", "missing"] {
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        if std.sys.Fs.exists(target)? { std.sys.Fs.remove(target)? }
+        std.sys.Fs.write(record, std.bytes.of_str(intent))?
+        if mode == "part" || mode == "linked" || mode == "split" { std.sys.Fs.write(part, content)? }
+        if mode == "linked" { link_pair(home, author, id)? }
+        if mode == "split" || mode == "final" { std.sys.Fs.write(target, content)? }
+        if mode == "corrupt" { std.sys.Fs.write(target, std.bytes.of_str("different"))? }
+        if mode == "corrupt" || mode == "missing" {
+            let rejection = lab.expect("copy", ["transfers", "restore"], 1)?
+            require(rejection.contains(id) && rejection.contains("\"invalid\":1"), "reject $mode publication")?
+            continue
+        }
+        let report = lab.cli("copy", ["transfers", "restore"])?
+        require(report.contains("\"verified\":1"), "restore $mode")?
+        if mode == "part" {
+            let _ = lab.cli("copy", ["transfers", "resume", id.clone()])?
+            require(std.sys.Fs.exists(part)? && !std.sys.Fs.exists(target)?, "unpublished file remains private")?
+        } else {
+            let row = lab.cli("copy", ["transfers", "--all"])?
+            require(row.contains("\"state\":\"complete\"") && field(row, "path")? == "media/$author/copy.txt", "publication $mode")?
+            require(!std.sys.Fs.exists(part)? && std.sys.Fs.read(target)?.view_of() == content.view_of(), "recovered bytes")?
+            require(lab.cli("copy", ["transfers", "restore"])?.contains("\"verified\":1"), "idempotent restore")?
+        }
+    }
+    std.sys.Stdio.write_out("PASS copied publication intents, linked and split pairs, final files and damaged backups\n")?
+}

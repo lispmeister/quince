@@ -16,7 +16,14 @@ priv fn serve_directory(root: str, seed: [u8; 32], local: dht_rpc.Peer) -> u8
     let address = local.clone()
     let announced = false
     loop {
-        let .Some(keys) = quince_store.contacts(root) else { return 1 }
+        // Validate the store before listening. Check the actual grant only
+        // once the remote identity is known, after the listener's idle wait.
+        let _ = quince_store.load_contacts(root) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EAGAIN { continue }
+                return 1
+            }
+        }
         let listener = hyperdht.direct_listen(address)?
         if !announced {
             errdefer hyperdht.direct_listener_close(move listener)
@@ -25,7 +32,7 @@ priv fn serve_directory(root: str, seed: [u8; 32], local: dht_rpc.Peer) -> u8
             announced = true
         }
         let client = hyperdht.direct_accept(move listener, seed, std.sys.Clock.now() + 1000000000,
-            { _ => true }, { k => authorized(keys, k) }) catch {
+            { _ => true }, { k => granted(root, k) }) catch {
             hyperdht.DirectError.TimedOut => continue,
             hyperdht.DirectError.Rejected => continue,
             _ => ?

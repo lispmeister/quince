@@ -16,6 +16,8 @@ test "agent HTTP: require a single bearer and an unambiguous bounded frame" {
     assert req.authorized && req.replay == .Some(8)
     assert req.path == "/api/events" && event_types(req.query).get()?[0] == "message.received"
     assert event_types("typ%65s=message.queued%2Cqueue.updated").get()?.len() == 2
+    assert event_types("types=peer.revoked").get()?[0] == "peer.revoked"
+    assert event_types("types=peer.updated,peer.revoked,introduction.updated").get()?.len() == 3
     assert event_types("types=peer.updated&types=transfer.updated").is_none()
     assert event_types("types=message.queued%").is_none()
     assert event_types("typo=message.received").is_none()

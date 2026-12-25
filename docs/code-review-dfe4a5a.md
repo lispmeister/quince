@@ -2,7 +2,24 @@
 
 Reviewed 25 December 2026 on `blood-rewrite` under [qui-vdh6](../.tickets/qui-vdh6.md). Source locations refer to [dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea](https://github.com/lispmeister/quince/tree/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea) and its ten pinned dependency revisions. Finding identifiers belong to this review. The [previous review](code-review-71aa396.md) covers an earlier revision.
 
-## Decision
+## Resolution on blood-rewrite
+
+The branch addresses the 12 native findings and the Linux installation risk. Removing the JavaScript client, npm workflow and OpenClaw installer retires the other 20 findings. The [porting log](../BUGS-FOUND-DURING-PORTING.log) preserves the reproductions and dispositions.
+
+| Findings | Change and tracking |
+| --- | --- |
+| D01, D02 and compatibility | [Ignored example accounts, explicit logins and a startup check before installation](../.tickets/qui-g9g6.md) |
+| B01 | [Recover copied publication checkpoints](../.tickets/qui-x13m.md) |
+| B02 | [Persist and acknowledge recipient cancellation](../.tickets/qui-81ha.md) |
+| B03–B05 | [Recheck directory grants and retry busy accounts](../.tickets/qui-97kc.md) |
+| B06, B09 | [Index every reply parent and preserve the submitted body type](../.tickets/qui-6lrc.md) |
+| B07, B08 | [Filter revocations and publish alias and delegation changes](../.tickets/qui-9p8m.md) |
+| B10 | [Distinguish a missing route from a refusal](../.tickets/qui-xhvp.md) with [HyperDHT 3a22171](https://github.com/lispmeister/hyperdht/commit/3a22171e1291457ead663670cd4e5656c4ae3f9d) |
+| T01–T03, J01–J15, G01–G02 | [Retire obsolete implementations](../.tickets/qui-st0v.md) and [compile application tests with Blood](../.tickets/qui-d2sd.md) |
+
+Use the [current test guide](../e2e/README.md) to reproduce the native checks. [Public network testing](../.tickets/qui-mlrs.md) verified discovery and bidirectional delivery with a pinned blind relay. Direct UDP between two hosts sharing a public IP timed out after negotiation. The tests below and the original release recommendation refer to the reviewed revision.
+
+## Original release recommendation
 
 **Keep the native build experimental.** Start by moving example accounts outside the checkout and isolating the media tests. For the native product, prioritize recovery of interrupted publications, release of abandoned sender snapshots and keeping services alive under temporary storage contention. Ordinary signed mail, transfer restart and relay fallback passed their existing tests.
 
@@ -31,7 +48,7 @@ Use an account root outside the checkout throughout the guides, or an explicitly
 
 ### T01 · P1 · Direct media tests delete existing files
 
-[test/media.test.ts L37](../test/media.test.ts#L37) · [test/media.test.ts L155](../test/media.test.ts#L155) · [test/media.test.ts L241](../test/media.test.ts#L241) · [test/run-tests.sh L70](../test/run-tests.sh#L70)
+[test/media.test.ts L37](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/media.test.ts#L37) · [test/media.test.ts L155](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/media.test.ts#L155) · [test/media.test.ts L241](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/media.test.ts#L241) · [test/run-tests.sh L70](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/run-tests.sh#L70)
 
 In a disposable home, place sentinels at `~/.quince/media/__test_validate.txt` and inside `~/.quince/media/__test_dedup/`. Run the media test directly. All 21 tests passed while deleting both sentinels. Direct `npm test` includes this suite. The shell harness already isolates HOME.
 
@@ -39,7 +56,7 @@ Use a unique temporary account per test and clean only that account. Until fixed
 
 ### T02 · P1 · The obsolete installer can destroy a working installation
 
-[skill/install.sh L29](../skill/install.sh#L29) · [skill/install.sh L42](../skill/install.sh#L42) · [skill/install.sh L48](../skill/install.sh#L48)
+[skill/install.sh L29](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/skill/install.sh#L29) · [skill/install.sh L42](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/skill/install.sh#L42) · [skill/install.sh L48](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/skill/install.sh#L48)
 
 The archived OpenClaw script removes the shared `/tmp/quince-install` directory, deletes the installed JS tree and switches the command before npm succeeds. In an isolated mount and home with a local fixture archive and a failing npm stub, exit 66 left the original files gone and the native command replaced by a symlink to an incomplete install. The root `install.sh` is a separate program.
 
@@ -47,7 +64,7 @@ Retire the obsolete installer, or stage it privately and change the command only
 
 ### J01 · P1 · An attachment link opens an older file
 
-[src/media.ts L88](../src/media.ts#L88) · [src/index.ts L780](../src/index.ts#L780)
+[src/media.ts L88](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/media.ts#L88) · [src/index.ts L780](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L780)
 
 With the sender’s old `a.pdf` already present, send `quince:/media/a` followed by `quince:/media/a.pdf` in one mail. Two real daemons saved the new PDF as `a-1.pdf`, but the second transformed link pointed to the old `a.pdf`. The first replacement consumed the prefix of the longer URI.
 
@@ -55,7 +72,7 @@ Resolve complete URI tokens once and attach the resulting paths to a separate di
 
 ### J02 · P1 · Restart loses mail awaiting file delivery
 
-[src/index.ts L602](../src/index.ts#L602) · [src/transfer/manager.ts L76](../src/transfer/manager.ts#L76) · [src/transfer/manager.ts L103](../src/transfer/manager.ts#L103) · [src/transfer/manager.ts L375](../src/transfer/manager.ts#L375)
+[src/index.ts L602](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L602) · [src/transfer/manager.ts L76](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L76) · [src/transfer/manager.ts L103](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L103) · [src/transfer/manager.ts L375](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L375)
 
 Start the transfer manager, add a pending message with a file reference, stop it and start again in the same home. The pending MIME is gone. The transport already acknowledged it, so it can disappear from both the sender’s retry queue and the receiver’s inbox. This confirms a restart consequence of the early acknowledgement previously logged under `qui-aw9d`.
 
@@ -63,7 +80,7 @@ Persist the original mail and the pending work before acknowledgement. Recover b
 
 ### J03 · P1 · Cleared queue jobs can still be dispatched
 
-[src/index.ts L260](../src/index.ts#L260) · [src/index.ts L652](../src/index.ts#L652) · [src/queue/queue.ts L190](../src/queue/queue.ts#L190)
+[src/index.ts L260](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L260) · [src/index.ts L652](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L652) · [src/queue/queue.ts L190](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/queue/queue.ts#L190)
 
 Leave a live queue loaded and run `queue clear` from a second process. It reported one cleared job. The live instance still dispatched it on `triggerRetryForRecipient`, and marking the retry recreated its file. A user can send mail after believing it was cancelled.
 
@@ -71,7 +88,7 @@ Make the running daemon own cancellation or reconcile against durable state befo
 
 ### J04 · P1 · An introduction can silently replace a saved address
 
-[src/index.ts L463](../src/index.ts#L463) · [src/index.ts L697](../src/index.ts#L697) · [src/index.ts L1001](../src/index.ts#L1001) · [src/config.ts L265](../src/config.ts#L265)
+[src/index.ts L463](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L463) · [src/index.ts L697](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L697) · [src/index.ts L1001](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L1001) · [src/config.ts L265](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L265)
 
 Save alias `bob` for key A, then accept an introduction using `bob` for key B. Direct `add-peer` rejects the collision, but `accept-introduction` overwrote A. The HTTP and delegated paths call the same unconditional update. Future messages addressed to the alias can go to the wrong person.
 
@@ -97,7 +114,7 @@ Until resolved, cancel separately at the sender to reclaim the snapshot. Define 
 
 ### B03 · P2 · The first directory request after a grant can fail
 
-[app/directory.blood L19](../app/directory.blood#L19) · [app/directory.blood L27](../app/directory.blood#L27) · [interop/app/directory.py L22](../interop/app/directory.py#L22)
+[app/directory.blood L19](../app/directory.blood#L19) · [app/directory.blood L27](../app/directory.blood#L27) · [interop/app/directory.py L22](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/interop/app/directory.py#L22)
 
 Start `directory-serve` on loopback with an empty contact list. After readiness, grant the configured client and immediately publish `john`. The first request exited 1 and the identical second request exited 0. The listener captures contacts before its one-second wait. The existing fixture grants before starting the service.
 
@@ -163,7 +180,7 @@ Give missing routes a distinct reason. Preserve the existing treatment of a genu
 
 ### J05 · P2 · Binary HTTP downloads return changed bytes
 
-[src/http/handlers.ts L409](../src/http/handlers.ts#L409) · [src/http/parser.ts L68](../src/http/parser.ts#L68) · [src/http/server.ts L180](../src/http/server.ts#L180)
+[src/http/handlers.ts L409](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/handlers.ts#L409) · [src/http/parser.ts L68](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/parser.ts#L68) · [src/http/server.ts L180](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/server.ts#L180)
 
 Fetch a file beginning with the eight PNG signature bytes `89504e470d0a1a0a`. HTTP reported length 8 but returned `c289504e470d0a1a`. The handler makes a Latin-1 string, and the socket writes it as UTF-8 while retaining the original length.
 
@@ -171,7 +188,7 @@ Write the raw buffer after the headers. Test binary values through the actual HT
 
 ### J06 · P2 · Missing files can be reported complete
 
-[src/transfer/manager.ts L169](../src/transfer/manager.ts#L169) · [src/transfer/manager.ts L244](../src/transfer/manager.ts#L244) · [src/transfer/manager.ts L280](../src/transfer/manager.ts#L280)
+[src/transfer/manager.ts L169](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L169) · [src/transfer/manager.ts L244](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L244) · [src/transfer/manager.ts L280](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transfer/manager.ts#L280)
 
 Send a reference to `quince:/media/missing.bin` through the HTTP API between isolated daemons. Both transfer records reported complete with zero files and the delivered link was unusable. Missing paths are skipped and an empty collection leaves `allOk` true.
 
@@ -179,7 +196,7 @@ Compare the offer with the entire requested list. Report missing items and withh
 
 ### J07 · P2 · The stored message disagrees with its verification flag
 
-[src/index.ts L596](../src/index.ts#L596) · [src/index.ts L780](../src/index.ts#L780) · [src/media.ts L82](../src/media.ts#L82)
+[src/index.ts L596](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L596) · [src/index.ts L780](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L780) · [src/media.ts L82](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/media.ts#L82)
 
 Receive a signed message with a file reference and allow the transfer to complete. The JavaScript client rewrote the original MIME with local paths, then stored it with the original `signatureValid` value of true. The same client’s verification of the stored bytes returned false.
 
@@ -187,7 +204,7 @@ Preserve the exact received MIME and use separate display metadata for local pat
 
 ### J08 · P2 · SMTP corrupts UTF-8 split between reads
 
-[src/smtp/server.ts L72](../src/smtp/server.ts#L72)
+[src/smtp/server.ts L72](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/smtp/server.ts#L72)
 
 Split `café` between the two UTF-8 bytes of the last letter in separate socket data callbacks. The server returned 250 and passed `caf��` to the delivery callback. Each chunk is decoded independently.
 
@@ -195,7 +212,7 @@ Use streaming UTF-8 decoding or assemble each line as bytes. Split every multiby
 
 ### J09 · P2 · A line of message text can end an SMTP session
 
-[src/smtp/server.ts L85](../src/smtp/server.ts#L85) · [src/smtp/session.ts L177](../src/smtp/session.ts#L177)
+[src/smtp/server.ts L85](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/smtp/server.ts#L85) · [src/smtp/session.ts L177](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/smtp/session.ts#L177)
 
 Include `QUIT now` on its own line inside DATA. The socket closed before the terminator, the last reply was 354 and there was no submission callback. The outer loop parses the same text again as a command.
 
@@ -203,7 +220,7 @@ Let the SMTP state machine signal connection closure. Test a literal QUIT body l
 
 ### J10 · P2 · A missing POP3 message number raises an exception
 
-[src/pop3/session.ts L125](../src/pop3/session.ts#L125) · [src/pop3/session.ts L227](../src/pop3/session.ts#L227) · [src/pop3/server.ts L80](../src/pop3/server.ts#L80)
+[src/pop3/session.ts L125](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/pop3/session.ts#L125) · [src/pop3/session.ts L227](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/pop3/session.ts#L227) · [src/pop3/server.ts L80](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/pop3/server.ts#L80)
 
 After login, `RETR` with no number produced a TypeError reading `deleted`. `parseInt` returns NaN, which passes both range comparisons, and the server does not handle this exception. The session failure is confirmed. A full daemon exit was not tested.
 
@@ -211,7 +228,7 @@ Validate a positive decimal index before accessing the slot. Return a protocol e
 
 ### J11 · P2 · One damaged queue record hides later valid jobs
 
-[src/queue/queue.ts L44](../src/queue/queue.ts#L44)
+[src/queue/queue.ts L44](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/queue/queue.ts#L44)
 
 Place truncated `000.json` before valid `review.json` in an isolated queue. Restarting loaded zero jobs. A single catch encloses the whole scan, so intact messages later in enumeration never reach the retry scheduler.
 
@@ -219,7 +236,7 @@ Report the damaged entry and continue loading other jobs. Test damage before and
 
 ### J12 · P2 · Redelivery creates duplicates and deleting one hides both
 
-[src/inbox.ts L83](../src/inbox.ts#L83) · [src/inbox.ts L115](../src/inbox.ts#L115) · [src/inbox.ts L144](../src/inbox.ts#L144)
+[src/inbox.ts L83](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts#L83) · [src/inbox.ts L115](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts#L115) · [src/inbox.ts L144](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts#L144)
 
 Store the same sender, ID and MIME twice 20 ms apart. Listing returned two rows. Deleting the second left zero rows and one orphaned `.eml`. Insert always appends and removal filters every row with that ID.
 
@@ -227,7 +244,7 @@ Make identical replays idempotent and distinguish conflicting deliveries. Reconc
 
 ### J13 · P2 · Accepted aliases do not round-trip through mail addresses
 
-[src/config.ts L36](../src/config.ts#L36) · [src/config.ts L265](../src/config.ts#L265) · [src/identity.ts L146](../src/identity.ts#L146) · [src/index.ts L390](../src/index.ts#L390)
+[src/config.ts L36](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L36) · [src/config.ts L265](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L265) · [src/identity.ts L146](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/identity.ts#L146) · [src/index.ts L390](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L390)
 
 Add `Bob` and resolve the printed address. The parser lowercases the alias to `bob` but the saved name preserves case, so lookup misses and can fall through to the directory. An accepted dotted alias fails address parsing altogether.
 
@@ -235,7 +252,7 @@ Make validation, storage and parsing agree. Test the exact emitted address and h
 
 ### J14 · P3 · Body text suppresses Message-ID generation
 
-[src/index.ts L879](../src/index.ts#L879)
+[src/index.ts L879](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L879)
 
 Send SMTP mail without a Message-ID header and with `Message-ID: <body@example.net>` as a line in the body. The delivered message lacked an actual Message-ID because the header check scans the whole message.
 
@@ -243,7 +260,7 @@ Check only the header block and verify the submitted body is preserved.
 
 ### J15 · P3 · The config validator skips the POP3 port
 
-[src/config.ts L71](../src/config.ts#L71) · [src/config.ts L165](../src/config.ts#L165) · [src/config.ts L224](../src/config.ts#L224)
+[src/config.ts L71](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L71) · [src/config.ts L165](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L165) · [src/config.ts L224](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/config.ts#L224)
 
 `validateConfig({pop3Port:66000})` returned no errors. The POP3 range check runs only while recovering from other invalid fields. With that field alone, the invalid value reaches startup.
 
@@ -263,7 +280,7 @@ Preserve the username in the example and show where to read the new ports.
 
 ### T03 · P2 · Passing tests exercise copies of the JavaScript implementation
 
-[test/init.test.ts L56](../test/init.test.ts#L56) · [test/init.test.ts L122](../test/init.test.ts#L122) · [src/index.ts L119](../src/index.ts#L119) · [test/media.test.ts L7](../test/media.test.ts#L7) · [src/media.ts L82](../src/media.ts#L82)
+[test/init.test.ts L56](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/init.test.ts#L56) · [test/init.test.ts L122](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/init.test.ts#L122) · [src/index.ts L119](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/index.ts#L119) · [test/media.test.ts L7](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test/media.test.ts#L7) · [src/media.ts L82](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/media.ts#L82)
 
 The local init helper writes and asserts a config with `username` set to `user`. Fresh `node dist/index.js init` wrote `{}` and uses a runtime fallback. The media suite also implements its own parsing, rewriting and filename helpers. Green tests can miss changes to the code users run.
 
@@ -273,7 +290,7 @@ Exercise production exports and the built CLI in temporary homes. Add a case wit
 
 ### G01 · P3 · The gate reads header values out of the body
 
-[src/gate.ts L45](../src/gate.ts#L45) · [src/gate.ts L88](../src/gate.ts#L88)
+[src/gate.ts L45](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/gate.ts#L45) · [src/gate.ts L88](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/gate.ts#L88)
 
 Store a gate message with no Subject header and a `Subject:` body line. The line appeared as gate metadata. The header matcher scans beyond the separator.
 
@@ -281,7 +298,7 @@ Use the same bounded header parser as the inbox. Keep this with the deferred gat
 
 ### G02 · P3 · Accepting the same gate message repeats side effects
 
-[src/http/handlers.ts L249](../src/http/handlers.ts#L249) · [src/gate.ts L154](../src/gate.ts#L154)
+[src/http/handlers.ts L249](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/handlers.ts#L249) · [src/gate.ts L154](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/gate.ts#L154)
 
 Accept one gate entry twice. Both calls returned 200 and created duplicate inbox rows and whitelist rules. The handler applies the side effects without checking the existing decision.
 

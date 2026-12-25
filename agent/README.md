@@ -106,7 +106,7 @@ curl --get --header "Authorization: Bearer $TOKEN" \
 | `subject` | Case-insensitive substring in the decoded subject |
 | `q` | Case-insensitive substring in the decoded subject, From address or body text. Excludes attachment bytes and generated transfer metadata. |
 | `type` | Exact message type |
-| `thread` | Exact Message-ID, parent or individual References entry |
+| `thread` | Exact Message-ID, individual parent or References entry |
 | `in-reply-to` | Exact parent Message-ID |
 | `after` | Receipt time strictly greater than this unsigned Unix millisecond value. Excludes historical records with unknown times. |
 | `limit`, `offset` | Unsigned decimal counts. Limit defaults to 50 and is capped at 100. Offset defaults to zero. |
@@ -138,7 +138,7 @@ to check an individual ID even after it leaves the queue. Its `state` is
 `queued`, `sent` or `cancelled`. A sent message has a peer acknowledgement.
 Associated file transfers can still be in progress.
 
-The last failed attempt reports `connection timed out`, `connection rejected`,
+The last failed attempt reports `no route to recipient` when discovery finds no registration. Other reasons include `connection timed out`, `connection rejected`,
 `transport error` or `delivery not acknowledged`. The last category means
 the sender lacks a positive mail acknowledgement. A local block or an
 unsupported file protocol takes precedence. Manual retry clears the previous
@@ -162,8 +162,9 @@ ID arrays. Check the latter for in-flight jobs or concurrent changes.
 Each SSE frame has a numeric ID, a type and JSON data. Filter events with
 one comma-separated `types` query parameter. Percent-encoded separators
 work too, as in `?types=message.queued%2Cqueue.updated`. Invalid or repeated
-filters return 400. Peer and invitation changes emit `peer.updated` and
-`introduction.updated`. File changes emit `transfer.updated`. New jobs emit `message.queued`.
+filters return 400. Grants and changes to an allowed peer's presence, aliases
+or delegation emit `peer.updated`. Revocations emit `peer.revoked`.
+Invitation changes emit `introduction.updated`. File changes emit `transfer.updated`. New jobs emit `message.queued`.
 Retry schedules and permission changes emit `queue.updated` with the job
 summary. Delivery and cancellation emit `message.sent` and
 `message.cancelled`. Inbox additions and removals emit `message.received`
@@ -213,7 +214,7 @@ the applicable peer permission restored before it can resume.
 The SSE type `transfer.updated` reports a file's `id`, associated `message`,
 `sender`, `recipient`, `name`, `outgoing`, `state`, `verified` bytes, `total`
 bytes, `receipt` and `senderCancelled` flags. A sender cancellation stops
-automatic attempts and leaves already published files intact.
+automatic attempts and leaves already published files intact. After local receiver cancellation, `cancellationPending` stays true until the sender acknowledges releasing the snapshot.
 For completed incoming transfers `path` is relative to the account.
 An empty path means no file is available at its original publication.
 After copying an account, run `quince ROOT transfers restore` with the service
@@ -278,12 +279,4 @@ read ID` to verify those original bytes.
 
 ## Verification
 
-Run the following from the workspace with the locked Node dependencies and Python 3 installed. The client test uses Python's standard `poplib`.
-
-```sh
-blood test quince_agent --engine vm
-blood test quince_agent --engine native
-blood build quince.main -o /tmp/quince
-node interop/agent/verify.mjs /tmp/quince
-python3 -B interop/agent/workflows.py /tmp/quince
-```
+Run the [compiled end-to-end tests](../e2e/README.md) from the workspace.

@@ -202,7 +202,12 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
                 }
             }
             defer std.os.close_quiet(move guard)
-            let .Ok(selected) = try quince_store.claim_contents(root, entry) else { return 1 }
+            let selected = quince_store.claim_contents(root, entry) catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EAGAIN { continue }
+                    return 1
+                }
+            }
             let .Some(job) = move selected else { continue }
             let unsupported = false
             let result: Result<bool, quince_store.DeliveryFailure> = try {
@@ -210,15 +215,16 @@ priv fn outbox_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             } catch {
                 hyperdht.DirectError.TimedOut => .Err(.Timeout),
                 hyperdht.DirectError.Rejected => .Err(.Rejected),
+                hyperdht.DirectError.NoRoute => .Err(.NoRoute),
                 _ => .Err(.Transport)
             }
             let failure = result.err().unwrap_or(quince_store.DeliveryFailure.Unconfirmed)
-            if result is .Ok(true) {
+            let delivered = result is .Ok(true)
+            if !record_result(root, job.id, .Supervised, delivered, failure, unsupported) { return 1 }
+            if delivered {
                 let _ = quince_store.note_contact(root, job.to, "", .None)
-                if !quince_store.sent(root, job.id) { return 1 }
                 std.sys.Stdio.write_out("sent ${job.id}\n")?
             } else {
-                if !quince_store.retry_after(root, job.id, if unsupported { std.u64.MAX } else { now_ms() }, failure) { return 1 }
                 std.sys.Stdio.write_out("retry ${job.id}\n")?
             }
         }

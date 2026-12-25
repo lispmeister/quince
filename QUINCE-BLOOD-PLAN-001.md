@@ -203,18 +203,18 @@ Blood applications should be able to participate in the existing public Holepunc
 | Component | Reference source | Estimated person-days |
 |---|---|---:|
 | Configuration and CLI | [Quince](https://github.com/lispmeister/quince) | 5–8 |
-| Identity management | [identity.ts](src/identity.ts) | 4–7 |
-| Whitelist and authorization | [transport.ts](src/transport/transport.ts) | 3–6 |
-| SMTP server | [src/smtp](src/smtp) | 7–12 |
+| Identity management | [identity.ts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/identity.ts) | 4–7 |
+| Whitelist and authorization | [transport.ts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/transport/transport.ts) | 3–6 |
+| SMTP server | [src/smtp](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/smtp) | 7–12 |
 | SMTP client | [RFC 5321](https://datatracker.ietf.org/doc/html/rfc5321) | 5–10 |
 | MIME handling and attachments | Quince and MIME standards | 6–12 |
-| Message signing and verification | [crypto.ts](src/crypto.ts) | 4–8 |
-| Local message storage | [inbox.ts](src/inbox.ts) | 5–10 |
-| Delivery queue and retries | [src/queue](src/queue) | 5–10 |
-| POP3 server | [src/pop3](src/pop3) | 5–9 |
-| HTTP API | [src/http](src/http) | 5–10 |
-| SSE | [sse.ts](src/http/sse.ts) | 2–4 |
-| End-to-end testing | [test](test) | 10–20 |
+| Message signing and verification | [crypto.ts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/crypto.ts) | 4–8 |
+| Local message storage | [inbox.ts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/inbox.ts) | 5–10 |
+| Delivery queue and retries | [src/queue](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/queue) | 5–10 |
+| POP3 server | [src/pop3](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/pop3) | 5–9 |
+| HTTP API | [src/http](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http) | 5–10 |
+| SSE | [sse.ts](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/src/http/sse.ts) | 2–4 |
+| End-to-end testing | [test](https://github.com/lispmeister/quince/blob/dfe4a5a94ea8913b9a424b0c89845cb8eb8c9cea/test) | 10–20 |
 | | **Subtotal** | **66–126** |
 
 ## 6. Overall revised effort

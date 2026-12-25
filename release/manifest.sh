@@ -26,7 +26,7 @@ record_inputs() {
   state=clean
   if [[ -n $changes ]]; then state=modified; fi
   # Distinguish builds even when both worktrees are marked modified.
-  sources=$(find . \( -name .git -o -name .blood -o -name node_modules \) -prune -o \
+  sources=$(find . \( -name .git -o -name .blood \) -prune -o \
     -type f -name '*.blood' -exec shasum -a 256 {} + | sort | shasum -a 256 | awk '{print $1}')
   printf 'quince.commit=%s\n' "$revision"
   printf 'quince.source=%s\n' "$state"

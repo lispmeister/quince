@@ -1,6 +1,6 @@
 # Quince in Blood
 
-Build from the Quince repository root with the latest stable Blood toolchain. The executable runs without Node.js, npm packages, native protocol bindings or a sidecar. The JavaScript and C sources are retained for interoperability tests.
+Build from the Quince repository root with the latest stable Blood toolchain. Use a fresh private account for each example. The example roots under `./.quince/` are ignored by Git. Keep production credentials and all backups outside the checkout.
 
 ```sh
 git submodule update --init --recursive
@@ -29,14 +29,14 @@ before changing settings. Use `quince` in place of `./quince` when the
 installed executable is on your PATH.
 
 ```sh
-./quince ./alice init
-printf '%s\n' '{"username":"alice","smtpPort":2525,"pop3Port":1110,"httpPort":8080}' | ./quince ./alice configure -
-./quince ./alice config
-./quince ./alice run
+./quince ./.quince/alice init
+printf '%s\n' '{"username":"alice","smtpPort":2525,"pop3Port":1110,"httpPort":8080}' | ./quince ./.quince/alice configure -
+./quince ./.quince/alice config
+./quince ./.quince/alice run
 ```
 
 The service prints a JSON line with the actual local ports. Enter
-`./quince ./alice token` in a private terminal to get the credential for
+`./quince ./.quince/alice token` in a private terminal to get the credential for
 HTTP, SMTP and POP3. Configure the mail client with host `127.0.0.1`,
 username `alice` and that token as its password. Use SMTP AUTH PLAIN or
 LOGIN and POP3 USER/PASS. Keep the plaintext client interfaces on loopback.
@@ -72,8 +72,8 @@ mailbox ports or pairing credentials in this file. The two accounts must
 also authorize each other's keys. For example, with Bob's key in `$bob`
 
 ```sh
-./quince ./alice allow "$bob"
-./quince ./alice configure - <<JSON
+./quince ./.quince/alice allow "$bob"
+./quince ./.quince/alice configure - <<JSON
 {
   "username": "alice",
   "peers": {"bob": "$bob"},
@@ -81,15 +81,15 @@ also authorize each other's keys. For example, with Bob's key in `$bob`
   "allowedHosts": ["192.0.2.2", "192.0.2.3"]
 }
 JSON
-./quince ./alice run
+./quince ./.quince/alice run
 ```
 
 After the `registered` line, use another terminal to queue a message.
 Addresses such as `user@bob.quincemail.com` also work in local SMTP.
 
 ```sh
-./quince ./alice enqueue bob "First message" "Hello Bob"
-./quince ./alice queue
+./quince ./.quince/alice enqueue bob "First message" "Hello Bob"
+./quince ./.quince/alice queue
 ```
 
 Aliases are local shortcuts. They grant no trust. Messages persist through
@@ -110,9 +110,37 @@ or configuration change fails while those locks are held.
 | `smtpPort`, `pop3Port`, `httpPort` | 2525, 1110, 8080. Use zero for an ephemeral port. |
 | `bind`, `udpPort` | IPv4 `0.0.0.0` and an ephemeral UDP listener. Outgoing lookups bind their own ephemeral sockets. |
 | `bootstrap`, `allowedHosts` | Both empty. No connection to the public network by default. |
-| `publicDht` | `false`. Explicitly enabling this announces the account on the public DHT and exposes its public key and UDP mapping to other nodes. Public mode rejects private and reserved destinations and uses HyperDHT 6.29.0's seed addresses if `bootstrap` is empty. |
+| `publicDht` | `false`. Explicitly enabling this announces the account on the public DHT and exposes its public key and UDP mapping to other nodes. Public mode rejects private and reserved DHT destinations and uses HyperDHT 6.29.0's seed addresses if `bootstrap` is empty. |
 | `directory` | Absent. Optional `publicKey`, IPv4 `host` and `port` for explicit directory commands. Lookup never grants permission. |
 | `relay` | Absent. A trusted fallback can be configured as described below. |
+
+### Use public HyperDHT
+
+Use this configuration on each host to discover peers on the public network.
+Quince uses the upstream HyperDHT bootstrap endpoints when `bootstrap` is
+empty. No Quince-operated node is required. Stop `run` before updating the
+configuration. Preserve any nondefault settings you still need, including
+the username. This example uses Alice's account.
+
+```sh
+./quince ./.quince/alice configure - <<'JSON'
+{"username":"alice","publicDht":true,"bind":"0.0.0.0","bootstrap":[]}
+JSON
+./quince ./.quince/alice run
+```
+
+This binds UDP on all IPv4 interfaces. Local mail and HTTP ports stay on
+loopback. Anyone observing the network can learn the public key and UDP
+mapping. Verify each contact's key and use `allow` on both accounts.
+Private and reserved bootstrap addresses and referrals are rejected.
+Do not set `allowedHosts` in this mode. A `registered` line confirms a
+registration, and `queue status ID` confirms individual delivery. On
+shutdown the service requests withdrawal. Entries may remain until expiry.
+
+If direct UDP fails, both accounts can configure a trusted [blind relay](#automatic-relay-fallback).
+For testing two accounts on one machine, a locally configured relay may use
+`127.0.0.1` with a pinned public key and two distinct ports. A peer cannot
+select this endpoint. A loopback relay is useful only for peers on that host.
 
 ### Host a private bootstrap node
 
@@ -122,27 +150,27 @@ loopback. For a LAN, bind the bootstrap node to its actual reachable IPv4
 address and include the permitted peer IPs in each account's `allowedHosts`.
 
 ```sh
-alice=$(./quince ./alice init)
-bob=$(./quince ./bob init)
-./quince ./alice allow "$bob"
-./quince ./bob allow "$alice"
-./quince ./rendezvous allow "$alice"
-./quince ./rendezvous allow "$bob"
-./quince ./rendezvous bootstrap 127.0.0.1 49737 &
+alice=$(./quince ./.quince/alice init)
+bob=$(./quince ./.quince/bob init)
+./quince ./.quince/alice allow "$bob"
+./quince ./.quince/bob allow "$alice"
+./quince ./.quince/rendezvous allow "$alice"
+./quince ./.quince/rendezvous allow "$bob"
+./quince ./.quince/rendezvous bootstrap 127.0.0.1 49737 &
 seed_pid=$!
 for account in alice bob; do
-  ./quince "./$account" configure - <<'JSON'
-{"httpPort":0,"pop3Port":0,"smtpPort":0,"bind":"127.0.0.1","bootstrap":[{"host":"127.0.0.1","port":49737}]}
+  ./quince "./.quince/$account" configure - <<JSON
+{"username":"$account","httpPort":0,"pop3Port":0,"smtpPort":0,"bind":"127.0.0.1","bootstrap":[{"host":"127.0.0.1","port":49737}]}
 JSON
 done
-./quince ./bob run &
+./quince ./.quince/bob run &
 bob_pid=$!
-./quince ./alice run &
+./quince ./.quince/alice run &
 alice_pid=$!
-./quince ./alice enqueue "$bob" "Private network" "Hello Bob"
+./quince ./.quince/alice enqueue "$bob" "Private network" "Hello Bob"
 ```
 
-Wait for the `sent` line and check `./quince ./bob inbox`. Stop both
+Wait for the `sent` line and check `./quince ./.quince/bob inbox`. Stop both
 accounts with `kill "$alice_pid" "$bob_pid"` and wait for them before
 stopping the seed with `kill "$seed_pid"`. The seed verifies signed
 registrations against its contact list. It forwards setup messages only
@@ -158,9 +186,9 @@ registrations after 20 minutes without a refresh.
 ### Automatic relay fallback
 
 Configure both accounts with the same trusted relay public key and endpoint.
-For a JavaScript blind relay, set `relay` to an object containing `publicKey`,
-`host` and `port`. A native relay uses two ports. Authorize both endpoints
-in its account, then run `./quince ./relay relay-serve 192.0.2.1 41501 41502`.
+A native relay uses two ports. Set `relay` to an object containing `publicKey`,
+`host`, `port` and `ownerPort`. Authorize both endpoints
+in its account, then run `./quince ./.quince/relay relay-serve 192.0.2.1 41501 41502`.
 Use `port` 41501 and `ownerPort` 41502. The mail receiver supplies the
 pairing token and connects to the owner port. The relay handles one pair
 at a time. Between pairs it reloads contacts, resets the session and
@@ -223,34 +251,14 @@ For explicit routes, run `agent` alongside `serve` and the selected workers. The
 
 ## Explicit network routes
 
-Direct connections use numeric IPv4 addresses. No public bootstrap network is enabled by default. For a discovery lookup, set `QUINCE_DISCOVER_FROM` to the local IPv4 address and supply the trusted bootstrap endpoint to `send`, `flush` or `worker`. Only the bootstrap host and hosts in the optional comma-separated `QUINCE_DHT_HOSTS` list are eligible for referrals. The receiving peer can run `announced LOCAL_IP PORT SEED_IP SEED_PORT`. It prints the bound port once the trusted seed has verified the signed self announcement. It accepts a single routed connection. Both addresses must be directly reachable and match the endpoints observed by the seed. Repeat the command to register again. A route can remain at the seed until expiry or replacement. The [rendezvous test](../interop/dht/README.md) runs this exchange with an isolated JavaScript seed.
+Direct connections use numeric IPv4 addresses. No public bootstrap network is enabled by default. For a discovery lookup, set `QUINCE_DISCOVER_FROM` to the local IPv4 address and supply the trusted bootstrap endpoint to `send`, `flush` or `worker`. Only the bootstrap host and hosts in the optional comma-separated `QUINCE_DHT_HOSTS` list are eligible for referrals. The receiving peer can run `announced LOCAL_IP PORT SEED_IP SEED_PORT`. It prints the bound port once the trusted seed has verified the signed self announcement. It accepts a single routed connection. Both addresses must be directly reachable and match the endpoints observed by the seed. Repeat the command to register again. A route can remain at the seed until expiry or replacement.
 
-For stable, known NAT mappings set `QUINCE_PUNCH_PORT` to the local bound UDP port on each peer. The receiving peer runs `punch-receive SENDER_KEY OBSERVED_IP OBSERVED_PORT`, using the sender's mapped endpoint. Run `send` with the recipient's mapped endpoint on the other side. The two sides probe simultaneously, then authenticate on the same sockets. Obtain the observed addresses from a trusted rendezvous. The [isolated NAT test](../interop/nat/README.md) demonstrates this path. Random mappings and automatic address sampling are outside this mode.
+For stable, known NAT mappings set `QUINCE_PUNCH_PORT` to the local bound UDP port on each peer. The receiving peer runs `punch-receive SENDER_KEY OBSERVED_IP OBSERVED_PORT`, using the sender's mapped endpoint. Run `send` with the recipient's mapped endpoint on the other side. The two sides probe simultaneously, then authenticate on the same sockets. Obtain the observed addresses from a trusted rendezvous. Random mappings and automatic address sampling are outside this mode.
 
-For [encrypted relay fallback](../interop/relay/README.md), initialize a third account, authorize both peers there, and run `relay IP RESPONDER_PORT INITIATOR_PORT`. It prints the two port numbers. Each endpoint pins the relay with `QUINCE_RELAY_KEY` and sets `QUINCE_RELAY_HOST` and its own `QUINCE_RELAY_PORT`. Share a fresh private `pair-token` result between the peers as `QUINCE_RELAY_TOKEN`. Use a separate token for each pair.
+For encrypted relay fallback, initialize a third account, authorize both peers there, and run `relay IP RESPONDER_PORT INITIATOR_PORT`. It prints the two port numbers. Each endpoint pins the relay with `QUINCE_RELAY_KEY` and sets `QUINCE_RELAY_HOST` and its own `QUINCE_RELAY_PORT`. Share a fresh private `pair-token` result between the peers as `QUINCE_RELAY_TOKEN`. Use a separate token for each pair.
 
 Run `relay-receive SENDER_KEY` at the responder port. The sender uses `send` with the ordinary direct target and its initiator relay settings. A direct connection timeout triggers relay fallback. An authenticated rejection ends the attempt. The relay handles one pair and terminates after stream shutdown or its deadline. This mode requires prior coordination between Blood peers. The live relay test uses JS-compatible control messages with a Blood-specific handoff and inner handshake.
 
 ## Verify the build
 
-Install reference dependencies only for development. The CLI tests launch Quince with an empty executable search path.
-
-```sh
-npm ci --ignore-scripts --no-audit --no-fund
-blood test --engine vm
-blood test --engine native
-blood check
-blood lint
-interop/mail/run.sh
-node interop/app/verify.mjs ./quince
-node interop/app/discover.mjs ./quince
-node interop/app/service.mjs ./quince
-node interop/agent/verify.mjs ./quince
-python3 -I -B interop/agent/workflows.py ./quince
-node interop/delivery/files.mjs ./quince
-python3 -I -B interop/app/transfers.py ./quince
-python3 -I -B interop/app/peering.py ./quince
-python3 -I -B interop/app/directory.py ./quince
-```
-
-On Linux with unprivileged user and network namespaces and nftables, build `nat_peer.main` and pass the peer binary and Quince binary to `interop/nat/run.sh`. See [the workflow](../.github/workflows/blood.yml) for the full verification sequence.
+See the [Blood test driver](../e2e/README.md) and [CI workflow](../.github/workflows/blood.yml).
