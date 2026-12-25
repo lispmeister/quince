@@ -35,6 +35,10 @@ Partial ID matching works: `tk show igam` resolves to `eig-igam`.
 
 ## Feature testing on exe.dev
 
+For relay regressions, follow the [router and relay runbook](REGRESSION-TEST-RELAY-SETUP.md).
+Keep public tests opt-in. After testing, revoke the disposable grants,
+leave relay-host's user service stopped and disabled, and verify VM removal.
+
 Use a disposable VM for clean Linux tests or when a feature needs a peer
 on a separate network. Use a workstation with SSH access to `exe.dev`.
 Follow the [tested commands](README.md#test-features-on-exedev) and the

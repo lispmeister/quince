@@ -103,6 +103,8 @@ The [native end-to-end tests](e2e/README.md) compile with Blood and launch the a
 
 ### Test features on exe.dev
 
+For relay regressions, follow the [router and relay setup guide](REGRESSION-TEST-RELAY-SETUP.md). It covers UDP forwarding, Blood builds for both architectures, the disposable VM, file transfer checks and shutdown.
+
 Use a disposable [exe.dev](https://exe.dev/docs/agent-skill) VM for a clean Linux environment or a peer on another network. Two machines behind the same router can discover each other on HyperDHT yet fail to connect directly.
 
 From an authorized Linux x86-64 host, [build both Blood binaries](e2e/README.md) and run `ssh exe.dev new --no-email`. Set `vm` to the new VM's short name, without `.exe.xyz`. Keep this terminal open for cleanup. Check the VM's C library before transferring the executables. If the build requires a newer glibc, build on a matching Linux distribution or link against a compatible sysroot. Leave the VM's system libc intact.
