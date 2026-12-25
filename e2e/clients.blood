@@ -81,22 +81,59 @@ priv fn submit(port: u16, token: str, recipient: str) -> str
     sent[14..].clone()
 }
 
-priv fn retrieve(port: u16, token: str, id: str)
+priv fn pop_session(port: u16, token: str) -> std.os.Fd
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
 {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
     let _ = exchange(fd, "", "+OK")?
     let _ = exchange(fd, "USER dan", "+OK")?
     let _ = exchange(fd, "PASS $token", "+OK")?
+    move fd
+}
+
+// A laptop loses its connection after DELE while another sender delivers
+// mail. The old session has a stable snapshot and cannot commit on EOF.
+priv fn drop_pop_session(lab: Lab, port: u16, token: str, id: str, dan: str) -> str
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let sender = lab.cli("erin", ["init"])?
+    let _ = lab.cli("erin", ["allow", dan.clone()])?
+    let _ = lab.cli("dan", ["allow", sender])?
+    let fd = pop_session(port, token)?
+    defer std.sys.Net.close_quiet(move fd)
     let _ = exchange(fd, "UIDL 1", "+OK 1 $id")?
-    std.sys.Net.send(fd, "RETR 1\r\n")?
+    let _ = exchange(fd, "DELE 1", "+OK")?
+    let queued = lab.cli("erin", ["enqueue", dan.clone(), "Concurrent", "Third account"])?
+    require(queued.starts_with("queued ") && queued.len() == 39, "third account queue ID")?
+    flush(lab, "erin", "dan", dan)?
+    let _ = exchange(fd, "STAT", "+OK 0 0")?
+    let _ = exchange(fd, "UIDL 2", "-ERR")?
+    queued[7..].clone()
+}
+
+priv fn retrieve(port: u16, token: str, id: str, later: str)
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = pop_session(port, token)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = exchange(fd, "STAT", "+OK 2 ")?
+    let first = exchange(fd, "UIDL 1", "+OK 1 ")?
+    let second = exchange(fd, "UIDL 2", "+OK 2 ")?
+    let n = if first == "+OK 1 $id" {
+        require(second == "+OK 2 $later", "new delivery visible after reconnect")?
+        "1"
+    } else {
+        require(first == "+OK 1 $later" && second == "+OK 2 $id", "stable UIDLs after disconnect")?
+        "2"
+    }
+    std.sys.Net.send(fd, "RETR $n\r\n")?
     let body = receive(fd, "\r\n.\r\n")?
     require(body.contains("X-Quince-Signature: ") && body.contains("\r\n..hello\r\n"), "POP3 dot transparency")?
-    let _ = exchange(fd, "DELE 1", "+OK")?
+    let _ = exchange(fd, "DELE $n", "+OK")?
     let _ = exchange(fd, "RSET", "+OK")?
-    let _ = exchange(fd, "UIDL 1", "+OK 1 $id")?
-    let _ = exchange(fd, "DELE 1", "+OK")?
+    let _ = exchange(fd, "UIDL $n", "+OK $n $id")?
+    let _ = exchange(fd, "DELE $n", "+OK")?
     let _ = exchange(fd, "QUIT", "+OK")?
 }
 
@@ -165,8 +202,11 @@ priv fn clients(lab: Lab)
     flush(lab, "dan", "cara", cara)?
     let raw = lab.cli("cara", ["read", answer])?
     require(raw.contains("References: <first@a> <second@b> $parent"), "inherited parent references")?
-    retrieve(bp.pop_port, bt, id)?
-    require(lab.cli("dan", ["inbox"])?.is_empty(), "POP3 delete on QUIT")?
+    let later = drop_pop_session(lab, bp.pop_port, bt, id, dan)?
+    retrieve(bp.pop_port, bt, id, later)?
+    require(lab.cli("dan", ["inbox"])? == later &&
+        lab.cli("dan", ["read", later])?.ends_with("Third account"), "POP3 only deletes the marked message on QUIT")?
+    std.sys.Stdio.write_out("PASS POP3 snapshot, interrupted deletion and simultaneous third-party delivery\n")?
     std.sys.Stdio.write_out("PASS authenticated SMTP, POP3, HTTP, warm thread search, reply chain and deletion\n")?
     peer_events(lab, bp.http_port, bt, cara)?
     std.sys.Stdio.write_out("PASS filtered live and replayed SSE, alias, delegation and revocation\n")?

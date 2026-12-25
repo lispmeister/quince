@@ -41,6 +41,20 @@ priv fn pull_by_key(root: str, cfg: Settings, seed: [u8; 32], id: str, peer: str
 priv struct FileRetry {
     due: u64 = 0
     count: u64 = 0
+    verified: u64 = 0
+}
+
+// A range can time out after committing one or more complete chunks.
+// Compare the next durable checkpoint with the one before the attempt.
+// A reconnect alone, a duplicate, or a repair is not forward progress.
+priv fn retry_after_checkpoint(retry: FileRetry, verified: u64) -> FileRetry {
+    if verified > retry.verified { return FileRetry {} }
+    retry
+}
+
+priv fn stalled_retry(count: u64, verified: u64, now: u64) -> FileRetry {
+    let attempts = std.num.min(count + 1, 7)
+    FileRetry { count: attempts, verified, due: now + (500 << attempts) }
 }
 
 // One connection at a time, in a different process from the SMTP queue.
@@ -72,7 +86,7 @@ priv fn transfer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             if !parent_running() { return 0 }
             if !eligible(item) { continue }
             let id = item.offer.id
-            let retry = backoff.get_cloned(id).unwrap_or(FileRetry {})
+            let retry = retry_after_checkpoint(backoff.get_cloned(id).unwrap_or(FileRetry {}), item.verified)
             if now_ms() < retry.due {
                 next.insert(id.clone(), move retry)
                 continue
@@ -85,11 +99,26 @@ priv fn transfer_service(root: str, cfg: Settings, seed: [u8; 32]) -> u8
             let result = pull_by_key(root, cfg, seed, id, item.offer.sender) ?? false
             if !result {
                 let _ = quince_store.transfer_state(root, id, "interrupted")
-                let count = std.num.min(retry.count + 1, 7)
-                next.insert(id.clone(), FileRetry { count, due: now_ms() + (500 << count) })
+                next.insert(id.clone(), stalled_retry(retry.count, item.verified, now_ms()))
             }
         }
         backoff = move next
     }
     0
+}
+
+test "supervised file retries back off only while verified bytes stall" {
+    let chunk = quince_mail.FILE_CHUNK
+    let retry = stalled_retry(0, chunk, 100)
+    assert retry.count == 1 && retry.due == 1100
+    for i in 1..10 {
+        let pending = retry_after_checkpoint(retry, chunk)
+        assert pending.count == retry.count && pending.due == retry.due
+        retry = stalled_retry(pending.count, chunk, 100 + i)
+    }
+    assert retry.count == 7 && retry.due == 64109
+    assert retry_after_checkpoint(retry, 0).due == retry.due
+    let resumed = retry_after_checkpoint(retry, 2 * chunk)
+    assert resumed.count == 0 && resumed.due == 0
+    assert stalled_retry(resumed.count, 2 * chunk, 200).due == 1200
 }

@@ -4,6 +4,8 @@ Quince delivers signed mail directly between mutually approved accounts. Use you
 
 **Experimental software.** Use disposable identities and test data pending independent security review. Anyone who can read the account directory can read your mail and private keys. Use a fresh directory for each native account. Legacy Quince accounts, peers and Hyperdrive links are incompatible.
 
+The [first native alpha](release/ALPHA.md) is in feature freeze. The checkpoint guide describes the test scope, known limitations and how to report a regression without sharing account data.
+
 ## Quick start
 
 Install a [tested native archive](release/README.md) from the repository root with its adjacent `.sha256` file. Choose the filename for your platform.

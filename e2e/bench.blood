@@ -3,7 +3,14 @@ namespace quince_e2e
 // Each direction crosses exactly one router's WAN egress. Keep the two
 // random streams distinct. netem seeds control drops, not packet timing.
 priv fn shape(router: u32, scenario: str, seed: str) needs { std.sys.Process } fails { std.sys.IoError } {
-    let args: Vec<str> = ["qdisc", "replace", "dev", "wan0", "root", "netem", "delay", "20ms"]
+    let args: Vec<str> = ["qdisc", "replace", "dev", "wan0", "root", "netem", "delay"]
+    if scenario == "slow-relay" {
+        // A 256 KiB chunk fits inside a 30-second session. A full
+        // four-chunk reply cannot finish even without packet loss.
+        args.push("110ms")
+        args.push("rate")
+        args.push("280kbit")
+    } else { args.push("20ms") }
     if scenario == "loss" {
         args.push("loss")
         args.push("0.1%")
@@ -35,6 +42,7 @@ priv fn measure(lab: Lab, mut service: std.sys.IoChild, scenario: str, mib: u64,
     let mail_ms = millis_since(mail_start)
     let state = progress(lab, 1, false)?
     let at = number(state, "verified")?
+    if scenario == "relay" { require(at < mib * MIB, "concurrent mail during relay transfer")? }
     let final = progress(lab, mib * MIB, true)?
     let elapsed = millis_since(start)
     require(field(final, "id")? == field(first, "id")? && field(final, "message")? == job[7..], "benchmark identity")?

@@ -152,7 +152,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.
         else if mode == "--bench" || mode == "--pair-files" || mode == "--pair-local" { args.len() <= 3 }
         else { args.len() == 1 || args.len() == 2 }
     if !valid {
-        std.sys.Stdio.write_err_bytes("usage: quince-e2e PATH_TO_QUINCE [MiB|--nat|--outages|--bench [MiB]|--faults|--disk-full|--soak SECONDS|--relay-pool|--relay-wan|--public|--public-delivery|--pair|--pair-files [MiB]|--pair-local [MiB]|--pair-ssh HOST [MiB]]\n")?
+        std.sys.Stdio.write_err_bytes("usage: quince-e2e PATH_TO_QUINCE [MiB|--nat|--outages|--bench [MiB]|--slow-relay|--faults|--disk-full|--soak SECONDS|--relay-pool|--relay-wan|--public|--public-delivery|--pair|--pair-files [MiB]|--pair-local [MiB]|--pair-ssh HOST [MiB]]\n")?
         return 2
     }
     let dir = std.r#test.TempDir.with_prefix("quince-e2e-")?
@@ -181,6 +181,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.
         }
         else if mode == "--nat" { nat(lab, "nat", 0)? }
         else if mode == "--outages" { nat(lab, "outages", 0)? }
+        else if mode == "--slow-relay" { nat(lab, "slow-relay", 4)? }
         else if mode == "--bench" {
             let size = if args.len() == 3 { std.num.parse_u64(args[2]) ?? 0 } else { 8 }
             require(size >= 4 && size <= 64, "benchmark accepts 4 to 64 MiB")?

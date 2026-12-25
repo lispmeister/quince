@@ -1246,3 +1246,22 @@ bytes. Both drivers exited 1 despite ongoing progress. The test now
 starts a separate bounded deadline for the return after confirming the
 first leg. Partial checkpoints cannot extend either deadline. Delivery
 timeouts in Quince itself remain unchanged.
+
+2026-12-25 | qui-1ude | app/file_service.blood and delivery/files.blood, 585d4e9
+In the isolated two-router Blood benchmark with a single relay, set
+both WAN egresses to 110 ms and 280 kbit/s. A 4 MiB transfer verified
+three 256 KiB chunks before the 30-second session expired inside its
+first four-chunk response. The buyer missed the concurrent mail check
+after 40 seconds. An interrupted range also advanced the worker's retry
+delay even when verified bytes increased. Reproduced the mail timeout
+after changing only the retry policy. Investigating range scheduling.
+
+2026-12-25 | qui-1ude | delivery/ranges.blood and app/file_service.blood
+Resolution for the slow link above. Start with one chunk so a sender
+can yield, then use negotiated ranges of up to four contiguous chunks.
+Discard exponential backoff when the verified checkpoint advances.
+Keep the existing delay for stalled attempts and the existing session
+limits. The original concurrent note took 98086 ms with an extended
+measurement window. Two fixed runs passed the original 40-second check
+at 5525 and 5693 ms. All three 4 MiB transfers used six relay sessions.
+Total times were 233251, 207101 and 205993 ms respectively.

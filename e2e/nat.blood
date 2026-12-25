@@ -101,6 +101,7 @@ priv fn nat(lab: Lab, mode: str, mib: u64)
     attach_router(2, router2.pid(), right.pid())?
     // The address change intentionally leaves the first gateway on .4. Run it last.
     let scenarios: Vec<str> = if mode == "bench" { ["local", "delay", "loss", "relay"] }
+        else if mode == "slow-relay" { ["relay"] }
         else if mode == "outages" { ["restart-relay", "change-ip"] }
         else { ["stable", "one-way", "random", "blocked"] }
     for path in scenarios {
@@ -109,9 +110,10 @@ priv fn nat(lab: Lab, mode: str, mib: u64)
         let policy = if path == "relay" || path == "restart-relay" { "blocked" } else { path }
         network_policy(home, 1, router1.pid(), policy)?
         network_policy(home, 2, router2.pid(), policy)?
-        if mode == "bench" && path != "local" {
-            shape(router1.pid(), path, "411")?
-            shape(router2.pid(), path, "412")?
+        if (mode == "bench" || mode == "slow-relay") && path != "local" {
+            let profile = if mode == "slow-relay" { mode.clone() } else { path.clone() }
+            shape(router1.pid(), profile, "411")?
+            shape(router2.pid(), profile, "412")?
         }
         let here = Lab { bin: lab.bin.clone(), home, left: left.pid(), right: right.pid() }
         nat_mail(here, path, router1.pid(), router2.pid(), mib)?

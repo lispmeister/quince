@@ -13,7 +13,7 @@ The driver launches the executable with a temporary home and an empty `PATH`. It
 
 ## Local coverage
 
-- Authenticated SMTP submission, signed mail, HTTP replies, threaded search before and after indexing, POP3 retrieval and deletion, and filtered event replay
+- Authenticated SMTP submission, signed mail, HTTP replies, threaded search before and after indexing, POP3 retrieval, rollback on disconnect while another sender delivers, deletion on QUIT and filtered event replay
 - Offline delivery, retries, remote rejection, signed introductions, mutual grants, delegation, aliases and revocation
 - Directory and delivery workers under lock contention, cancellation during a disconnect and recovery of copied publication checkpoints
 - A separate 256 MiB attachment by default. The sender's source changes after enqueue. The test revokes access partway through, restarts both services, checks the blocked checkpoint, restores access and verifies every byte, the original signed mail and snapshot cleanup.
@@ -41,18 +41,25 @@ timeout --kill-after=5s 375s unshare --user --map-root-user --net --pid --fork \
 
 This requires unprivileged user namespaces, `unshare`, `nsenter`, `ip`, `sysctl`, `nft` and `timeout`. The driver checks for PID 1, an isolated UID mapping and only a loopback interface before configuring the network. The CI job reports when the runner cannot provide the lab. Only Blood binaries perform application and protocol tests.
 
-Use the same isolation for two further tests. Each command needs a fresh namespace.
+Use the same isolation for the following tests. Each command needs a fresh namespace.
 
 ```bash
 lab=(timeout --kill-after=5s 1100s unshare --user --map-root-user --net --pid --fork
      --mount-proc --kill-child "$PWD/quince-e2e" "$PWD/quince")
 "${lab[@]}" --outages
 "${lab[@]}" --bench 8
+"${lab[@]}" --slow-relay
 ```
 
 `--outages` kills and restarts the only reachable relay. It then interrupts a direct transfer, changes the sending router's address and clears its mappings. Each 96 MiB transfer must continue automatically with its original ID, one offer, the queued mail, an exact file and a receipt.
 
 `--bench` accepts 4–64 MiB and also needs `tc` with netem seed support. It measures unshaped direct, delayed direct, delayed direct with packet loss and delayed relay routes. See the [integration results and timing definitions](../docs/integration-results.md).
+
+`--slow-relay` uses `tc` to delay both WAN egresses by 110 ms and limit
+each to 280 kbit/s. A 4 MiB transfer must use the relay. The driver
+enqueues a second message at the first verified chunk. It must arrive
+within 40 seconds while the transfer is still incomplete. Expect a final
+receipt, a byte comparison and a relay session count. Allow several minutes.
 
 ## External relay check
 

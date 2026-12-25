@@ -90,6 +90,17 @@ automatic startup disabled. No sockets remained on UDP 41500 through
 
 ## Controlled network timings
 
+The [slow relay regression](../e2e/README.md#isolated-linux-network-lab)
+uses a separate 4 MiB workload with 110 ms delay and 280 kbit/s at each
+router's WAN egress. The previous build missed the 40-second mail deadline.
+Allowing extra time for measurement showed 98.086 s for the concurrent
+message and 233.251 s overall. The alpha candidate requests one chunk
+before batching and resets retry delays on verified progress. The two
+candidate runs took 5.525 and 5.693 s for the message, 207.101 and
+205.993 s overall. All three completed runs used six relay sessions.
+These are controlled observations. Real routers and discovery can add
+delays that this isolated network does not reproduce.
+
 Three samples per build and path on Linux x86-64 with 8 MiB per sample.
 The [isolated lab](../e2e/README.md#isolated-linux-network-lab) uses
 two NAT routers and a private bootstrap. For delayed paths netem adds
