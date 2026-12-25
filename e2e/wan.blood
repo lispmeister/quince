@@ -230,7 +230,13 @@ priv fn wan_source(lab: Lab, pair: FilePair, id: str, started: u64)
     std.sys.Stdio.write_out("${done.name} received confirmation for ${done.total} bytes in $ms ms\n")?
 }
 
-priv fn wan_first(lab: Lab, pair: FilePair)
+// Budget each leg separately. Only a verified first delivery starts
+// the return budget. Retries and partial checkpoints never extend it.
+priv fn wan_deadline(mib: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + (300 + 40 * mib) * SECOND
+}
+
+priv fn wan_first(lab: Lab, move pair: FilePair)
     needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
 {
     blocks("${lab.home}/cara/media/$OUTWARD", pair.mib, true)?
@@ -254,13 +260,14 @@ priv fn wan_first(lab: Lab, pair: FilePair)
     require(at.verified < at.total, "mail delayed until after file transfer")?
     std.sys.Stdio.write_out("Concurrent mail arrived at ${at.verified} of ${at.total} bytes\n")?
     wan_source(lab, pair, id, start)?
+    pair.until = wan_deadline(pair.mib)
     let returned = wan_wait(lab, pair, false, pair.mib * MIB)?
     let _ = wan_received(lab, pair, clients, returned)?
     require(lab.cli("cara", ["inbox"])?.lines().len() == 2, "one note and one return offer")?
     wan_finish(mut service, "")?
 }
 
-priv fn wan_second(lab: Lab, pair: FilePair)
+priv fn wan_second(lab: Lab, move pair: FilePair)
     needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
 {
     let (checkpoint, signed) = wan_pause(lab, pair)?
@@ -280,6 +287,7 @@ priv fn wan_second(lab: Lab, pair: FilePair)
     require(done.id == checkpoint.id && done.message == checkpoint.message &&
         lab.cli("cara", ["inbox"])? == done.message, "single original offer after restart")?
     require(wan_received(lab, pair, clients, done)? == signed, "signed message unchanged")?
+    pair.until = wan_deadline(pair.mib)
     require(std.sys.Fs.copy_file(path, "${lab.home}/cara/media/$RETURNED")? == done.total, "return copy")?
     let start = std.sys.Clock.now()
     let id = wan_submit(lab, pair, clients.smtp_port, RETURNED)?
@@ -311,8 +319,8 @@ priv fn wan_run(lab: Lab, key: str, peer: str, mib: u64)
 {
     let _ = lab.cli("cara", ["allow", peer.clone()])?
     let first = key < peer
-    let pair = FilePair { key: key.clone(), remote: peer.clone(), mib, until: std.sys.Clock.now() + (300 + 40 * mib) * SECOND }
-    if first { wan_first(lab, pair)? }
-    else { wan_second(lab, pair)? }
+    let pair = FilePair { key: key.clone(), remote: peer.clone(), mib, until: wan_deadline(mib) }
+    if first { wan_first(lab, move pair)? }
+    else { wan_second(lab, move pair)? }
     std.sys.Stdio.write_out("PASS $mib MiB pair via SMTP, POP3, QFILE, revocation, restart and receipts\n")?
 }

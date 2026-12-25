@@ -105,14 +105,16 @@ The [native end-to-end tests](e2e/README.md) compile with Blood and launch the a
 
 Use a disposable [exe.dev](https://exe.dev/docs/agent-skill) VM for a clean Linux environment or a peer on another network. Two machines behind the same router can discover each other on HyperDHT yet fail to connect directly.
 
-From an authorized Linux x86-64 host, [build both Blood binaries](e2e/README.md) and run `ssh exe.dev new --no-email`. Set `vm` to the new VM's short name, without `.exe.xyz`. Keep this terminal open for cleanup.
+From an authorized Linux x86-64 host, [build both Blood binaries](e2e/README.md) and run `ssh exe.dev new --no-email`. Set `vm` to the new VM's short name, without `.exe.xyz`. Keep this terminal open for cleanup. Check the VM's C library before transferring the executables. If the build requires a newer glibc, build on a matching Linux distribution or link against a compatible sysroot. Leave the VM's system libc intact.
 
 ```sh
 vm=REPLACE_WITH_NEW_VM_NAME
 host="$vm.exe.xyz"
-ssh "$host" 'test "$(uname -sm)" = "Linux x86_64" && mkdir -m 700 quince-test'
+ssh "$host" 'test "$(uname -sm)" = "Linux x86_64" && getconf GNU_LIBC_VERSION && mkdir -m 700 quince-test'
+objdump -T quince quince-e2e | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
 scp ./quince ./quince-e2e "${host}:quince-test/"
 sha256sum quince quince-e2e | ssh "$host" 'cd quince-test && sha256sum -c -'
+ssh "$host" 'cd quince-test && ./quince --help >/dev/null && ./quince-e2e ./quince --relay-pool'
 ssh "$host" 'cd quince-test && ./quince-e2e ./quince 64'
 ```
 

@@ -102,8 +102,8 @@ at the endpoints. Keep pairing tokens, private keys and mail out of logs.
 ## Check the service
 
 Build both binaries as described in the [Blood test driver](../e2e/README.md).
-The following test runs on loopback with disposable accounts and public
-fixture keys. It requires no public network, namespaces or elevated access.
+The following test runs on loopback with disposable accounts and fresh
+keys. It requires no public network, namespaces or elevated access.
 
 ```sh
 ./quince-e2e ./quince --relay-pool
@@ -117,6 +117,35 @@ and repeats the exchange on the same ports. Use the
 to exercise automatic fallback and resumption. For a live pilot, verify
 that two independent external clients report the expected route and
 confirm delivery before leaving any service running.
+
+## Verify four forwarded UDP ports
+
+For a two-slot pilot, forward each public UDP port 41501 through 41504 to
+the **same port** on the relay's reserved LAN address. A separate mailbox
+listener can use a fixed `udpPort` such as 41500. The relay needs no
+mailbox listener. Keep HTTP, SMTP and POP3 on loopback.
+
+Use an authorized client outside the LAN, for example a disposable
+[exe.dev VM](../e2e/WAN.md#automatic-pairing). Use the same relay
+address and public key you plan to pin on clients. Replace both placeholders.
+
+```sh
+export QUINCE_TEST_RELAY='{"host":"PUBLIC_IPV4","publicKey":"RELAY_PUBLIC_KEY","port":41501,"ownerPort":41502,"slots":2}'
+./quince-e2e ./quince --relay-wan
+```
+
+The driver prints four disposable public keys. Verify and grant each with
+`quince RELAY_ROOT allow KEY` on the relay host. Enter `ready` at the
+driver prompt. It must open two simultaneous encrypted pairs and verify
+distinct bytes in both directions. The check connects to the configured
+relay without using public HyperDHT, so a direct path cannot mask a broken
+forward. Revoke all four test keys with `quince RELAY_ROOT disallow KEY`
+on completion or failure.
+
+Repeat from inside the LAN using the same public address to test NAT
+loopback. Test normal discovery and relay fallback separately with
+[`--pair-files`](../e2e/WAN.md#optional-relay-fallback). If the public
+address changes, update the numeric relay address on both clients.
 
 ## Two-slot Linux pilot
 
@@ -156,8 +185,10 @@ Check for `41501 41502 2` in the journal. Exchange peer keys at the
 prompts only after the relay is ready. Both clients
 must finish with valid receipts. Verify that at least one route actually
 used the relay and correlate it with the forwarded packet counts.
-If both paths are direct, repeat with peers behind a router that lacks
-UDP hairpin support.
+If both paths are direct, repeat with two peers that cannot reach each
+other directly but can both reach the relay. For instance, place both
+peers behind the same NAT and the relay on a separate network. A relay
+inside that NAT needs working loopback to its forwarded public address.
 
 End the pilot with `systemctl stop quince-relay`, revoke the temporary
 grants using `disallow` under the same service account and close the

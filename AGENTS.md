@@ -42,8 +42,8 @@ Follow the [tested commands](README.md#test-features-on-exedev) and the
 
 - Manage VMs through `ssh exe.dev`. For scripts, capture `vm_name` from
   `ssh exe.dev new --no-email --json`. Use `<vm_name>.exe.xyz` for SSH and SCP.
-- Check the VM architecture, then copy and verify the matching Blood-built
-  `quince` and `quince-e2e`. Use disposable accounts and synthetic data.
+- Check the VM architecture and glibc version, then copy, verify and start
+  both Blood-built binaries. Use disposable accounts and synthetic data.
   Never upload existing account directories, private keys, tokens or real mail.
 - For [public HyperDHT tests](e2e/README.md#optional-public-hyperdht-checks),
   `--public` checks bootstrap replies without announcing an account.
@@ -55,6 +55,9 @@ Follow the [tested commands](README.md#test-features-on-exedev) and the
   `./quince-e2e ./quince --pair-ssh "$host" 20` locally. Require both
   confirmations and record the interruption point and reported routes.
   Keep public tests opt-in. Use `--pair-local 20` for offline checks.
+- For an authorized two-slot relay, run [`--relay-wan`](docs/relay-pilot.md#verify-four-forwarded-udp-ports)
+  from the VM to check all four UDP forwards. Revoke the four disposable
+  grants even on failure. Use `--pair-files` separately to confirm fallback.
 - Let the drivers exit so they can request withdrawal. On success or
   failure, delete only the VM created for this test and verify its absence
   with `ssh exe.dev ls --json "$vm"`. Record cleanup in the ticket.

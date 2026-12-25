@@ -54,7 +54,9 @@ sends first. No additional coordination or file copy is needed.
 Let both commands finish. Require two `PASS` lines and two zero exit
 statuses. Record each side's reported route counts, checkpoint and
 transfer timings. Times include mail handling and the intentional restart
-on the first leg. If a small file finishes before interruption, rerun with
+on the first leg. Each direction has a checkpoint deadline of 300 seconds
+plus 40 seconds per MiB. The return budget starts after the first delivery
+is verified. If a small file finishes before interruption, rerun with
 a larger size. Normal shutdown requests withdrawal. Public records can
 persist until expiry.
 

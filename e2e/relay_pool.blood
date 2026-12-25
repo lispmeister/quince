@@ -1,7 +1,18 @@
 namespace quince_e2e
 
-// Loopback only. These public, deterministic fixtures never contact the DHT.
-priv fn actor(i: u64) -> [u8; 32] { [1 + i.to_u8(); 32] }
+// Both the local and external checks use four new in-memory identities.
+// Only public keys cross the operator channel. Neither test uses the DHT.
+priv fn actors() -> Vec<u8> needs { std.sys.Random } fails { std.sys.IoError } {
+    let .Ok(keys) = try std.sys.Random.bytes(128) else { fail std.sys.io(.Invalid, "relay test identities") }
+    require(keys.len() == 128, "four relay test identities")?
+    move keys
+}
+
+priv fn actor(keys: [u8], i: u64) -> [u8; 32] {
+    let seed = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut seed, keys[32 * i..32 * (i + 1)])
+    seed
+}
 
 priv fn free_ports() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
     let a = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
@@ -30,15 +41,15 @@ priv fn pool_payload(i: u64) -> Vec<u8> {
 
 // Only the encrypted Noise handshake travels in memory. All four control
 // connections and end-to-end streams travel through the live UDP service.
-priv fn pool_peer(i: u64, base: u16, relay: [u8; 32], token: [u8; 32],
+priv fn pool_peer(keys: [u8], i: u64, address: dht_rpc.Peer, relay: [u8; 32], token: [u8; 32],
     flights: std.sync.Mutex<Vec<Vec<u8>>>, gate: std.sync.Atomic<u64>, deadline: u64) -> bool
     needs { std.sys.Net, std.sys.Clock, std.sys.Random }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let initiator = i % 2 == 0
     let other = i ^ 1
-    let remote = std.crypto.ed25519_public(actor(other))
-    let session = hyperdht.Noise.start(actor(i), if initiator { .Some(remote) } else { .None })?
+    let remote = std.crypto.ed25519_public(actor(keys, other))
+    let session = hyperdht.Noise.start(actor(keys, i), if initiator { .Some(remote) } else { .None })?
     defer hyperdht.Noise.wipe(move session)
     for step in 0..2 {
         if (step == 0) == initiator {
@@ -57,9 +68,8 @@ priv fn pool_peer(i: u64, base: u16, relay: [u8; 32], token: [u8; 32],
             }
         }
     }
-    let address = dht_rpc.Peer { host: HOST, port: base + i.to_u16() }
     let local_id = 4000 + i.to_u32()
-    let (control, id) = blind_relay.negotiate(actor(i), relay, address, token, !initiator, local_id, deadline)?
+    let (control, id) = blind_relay.negotiate(actor(keys, i), relay, address, token, !initiator, local_id, deadline)?
     let client = hyperdht.relay_open(move control, id, mut session, initiator, local_id, deadline)?
     defer hyperdht.direct_close(move client)
     if client.remote_key != remote { return false }
@@ -82,17 +92,18 @@ priv fn pool_peer(i: u64, base: u16, relay: [u8; 32], token: [u8; 32],
     records.len() == 1 && records[0] == pool_payload(other)
 }
 
-priv fn overlap(base: u16, relay: [u8; 32]) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn overlap(keys: [u8], host: str, base: u16, relay: [u8; 32]) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
     let .Ok(one) = try blind_relay.token() else { fail std.sys.io(.Invalid, "relay token") }
     let .Ok(two) = try blind_relay.token() else { fail std.sys.io(.Invalid, "relay token") }
     let slots: Vec<Vec<u8>> = [[], [], [], []]
     let flights = std.sync.Mutex.new(move slots)
     defer { let _ = std.sync.Mutex.into_inner(move flights) }
     let gate = std.sync.Atomic.new(0u64)
-    let deadline = std.sys.Clock.now() + 10 * SECOND
+    let deadline = std.sys.Clock.now() + 30 * SECOND
     let ok = std.tasks.for_n_bounded(4, 4) { i =>
         let token = if i < 2 { one } else { two }
-        pool_peer(i, base, relay, token, flights, gate, deadline) ?? false
+        let address = dht_rpc.Peer { host: host.clone(), port: base + i.to_u16() }
+        pool_peer(keys, i, address, relay, token, flights, gate, deadline) ?? false
     }
     require(gate.load(.Acquire) == 4, "four simultaneous relay streams")?
     for i in 0..4 { require(ok[i], "relay stream $i isolation and close")? }
@@ -102,11 +113,13 @@ priv fn relay_pool(lab: Lab)
     needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
+    let keys = actors()?
+    defer std.crypto.Wipe.wipe_in_place(mut keys)
     let key = lab.cli("pool", ["init"])?
     let relay = [0u8; 32]
     require((try std.enc.hex_decode(key, mut relay)) is .Ok(32), "relay identity")?
     for i in 0..4 {
-        let _ = lab.cli("pool", ["allow", std.enc.hex_str(std.crypto.ed25519_public(actor(i)))])?
+        let _ = lab.cli("pool", ["allow", std.enc.hex_str(std.crypto.ed25519_public(actor(keys, i)))])?
     }
     let base: u16 = 0
     for _ in 0..16 {
@@ -118,27 +131,71 @@ priv fn relay_pool(lab: Lab)
     let child = lab.start("pool", ["relay-serve", HOST, "$base", "${base + 1}", "2"])?
     defer stop(move child)
     require(ready(mut child, "")? == "$base ${base + 1} 2", "relay pool readiness")?
-    overlap(base, relay)?
+    overlap(keys, HOST, base, relay)?
     std.sys.Clock.sleep(std.time.millis(350))
-    let peer = std.enc.hex_str(std.crypto.ed25519_public(actor(3)))
+    let peer = std.enc.hex_str(std.crypto.ed25519_public(actor(keys, 3)))
     let _ = lab.cli("pool", ["disallow", peer.clone()])?
-    require(rejected(base, relay) ?? false, "revoked peer denied on first relay")?
-    require(rejected(base + 3, relay) ?? false, "revoked peer denied on second relay")?
+    require(rejected(keys, base, relay) ?? false, "revoked peer denied on first relay")?
+    require(rejected(keys, base + 3, relay) ?? false, "revoked peer denied on second relay")?
     let _ = lab.cli("pool", ["allow", peer])?
     std.sys.Clock.sleep(std.time.millis(50))
-    overlap(base, relay)?
+    overlap(keys, HOST, base, relay)?
     require(child.try_wait()?.is_none(), "persistent relay")?
     std.sys.Stdio.write_out("PASS simultaneous relay pairs, isolated encrypted streams, revocation and port reuse\n")?
 }
 
-priv fn rejected(port: u16, relay: [u8; 32]) -> bool
+priv fn rejected(keys: [u8], port: u16, relay: [u8; 32]) -> bool
     needs { std.sys.Net, std.sys.Clock, std.sys.Random }
     fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
 {
     let address = dht_rpc.Peer { host: HOST, port }
     try {
-        let control = hyperdht.direct_connect(actor(3), relay, address, std.sys.Clock.now() + 2 * SECOND)?
+        let control = hyperdht.direct_connect(actor(keys, 3), relay, address, std.sys.Clock.now() + 2 * SECOND)?
         hyperdht.direct_close(move control)
         false
     } catch { hyperdht.DirectError.Rejected => true, _ => ? }
+}
+
+@derive(std.Json)
+priv struct PilotRelay {
+    host: str
+    port: u16
+    ownerPort: u16
+    slots: u64
+    publicKey: str
+}
+
+// Unlike --pair-files this check must traverse the chosen relay, even if
+// peers could connect directly. Keep the two-slot pilot layout explicit.
+priv fn relay_wan()
+    needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let .Some(raw) = std.sys.Env.var("QUINCE_TEST_RELAY") else {
+        fail std.sys.io(.Invalid, "provide QUINCE_TEST_RELAY for a two-slot pilot")
+    }
+    let .Ok(spec) = try std.json.decode<PilotRelay>(raw) else { fail std.sys.io(.Invalid, "relay JSON") }
+    require((try std.sys.Ipv4Addr.parse(spec.host)).is_ok() && (!dht_rpc.bogon(spec.host) || spec.host == HOST),
+        "expected public or loopback IPv4")?
+    require(spec.slots == 2 && spec.port > 0 && spec.port <= 65532 && spec.ownerPort == spec.port + 1,
+        "expected two relay slots with consecutive UDP ports")?
+    let relay = [0u8; 32]
+    require(spec.publicKey.len() == 64 && (try std.enc.hex_decode(spec.publicKey, mut relay)) is .Ok(32),
+        "expected relay public key")?
+    let keys = actors()?
+    defer std.crypto.Wipe.wipe_in_place(mut keys)
+    for i in 0..4 {
+        let peer = std.enc.hex_str(std.crypto.ed25519_public(actor(keys, i)))
+        std.sys.Stdio.write_out("Disposable public key $peer\n")?
+    }
+    std.sys.Stdio.write_out("Grant all four keys on the relay, then enter ready\n")?
+    let answer = std.bytes.Bytes.new()
+    while answer.len() < 7 {
+        if std.sys.Stdio.read_in(mut answer)? == 0 { break }
+        if std.bytes.find(answer, 0, answer.len(), "\n") < answer.len() { break }
+    }
+    let .Ok(line) = try answer.to_str() else { fail std.sys.io(.Invalid, "relay confirmation") }
+    require(line.trim() == "ready", "expected ready after granting all four keys")?
+    overlap(keys, spec.host, spec.port, relay)?
+    std.sys.Stdio.write_out("PASS two simultaneous encrypted pairs on UDP ${spec.port} through ${spec.port + 3}\n")?
 }

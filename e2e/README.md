@@ -54,6 +54,10 @@ lab=(timeout --kill-after=5s 1100s unshare --user --map-root-user --net --pid --
 
 `--bench` accepts 4–64 MiB and also needs `tc` with netem seed support. It measures unshaped direct, delayed direct, delayed direct with packet loss and delayed relay routes. See the [integration results and timing definitions](../docs/integration-results.md).
 
+## External relay check
+
+From outside the relay's LAN, use [`--relay-wan`](../docs/relay-pilot.md#verify-four-forwarded-udp-ports) to verify all four UDP forwards for a two-slot relay using disposable keys. This opt-in check requires the relay operator to grant the test keys. It does not publish identities on HyperDHT.
+
 ## Optional public HyperDHT checks
 
 These commands contact third-party nodes over UDP. They are excluded from the default tests and CI. The driver uses Quince's [public configuration](../app/README.md#use-public-hyperdht) and needs no project-operated DHT nodes.

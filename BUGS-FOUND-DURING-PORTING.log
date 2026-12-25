@@ -1226,3 +1226,23 @@ withdrawal on one x86-64 restart and one ARM64 shutdown. The drivers
 completed with matching bytes, unchanged signed mail and both receipts.
 The records may persist until expiry. The test VM was deleted and its
 absence verified.
+
+2026-12-25 | qui-6mu9 | Blood 0.0.23 Linux x86-64, README.md exe.dev setup
+Copying checksum-verified binaries built against the Arch host's glibc to
+Ubuntu 24.04 (glibc 2.39) failed before either program reached main.
+Both required cfgetispeed and cfgetospeed at GLIBC_2.42. Matching the CPU
+alone was insufficient. Rebuilding with BLOOD_CC targeting a compatible
+Ubuntu sysroot resolved both imports at GLIBC_2.2.5. The same VM passed
+quince --help, the relay pool and a 20 MiB direct round trip without any
+system library replacement. The setup guide now checks the runtime ABI
+and launches both programs before the full test.
+
+2026-12-25 | qui-0tw5 | e2e/wan.blood at 7fd4940, Blood 0.0.23
+Two accounts on a single external VM used public HyperDHT and the
+forwarded two-slot relay for --pair-files 8. The first leg took 467818 ms
+including revocation and restart. Both sides verified delivery, but the
+shared 620-second test deadline cut off the return at 3145728 verified
+bytes. Both drivers exited 1 despite ongoing progress. The test now
+starts a separate bounded deadline for the return after confirming the
+first leg. Partial checkpoints cannot extend either deadline. Delivery
+timeouts in Quince itself remain unchanged.
