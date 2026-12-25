@@ -33,6 +33,27 @@ tk close <id>              # mark closed when acceptance criteria are met
 
 Partial ID matching works: `tk show igam` resolves to `eig-igam`.
 
+## Feature testing on exe.dev
+
+Use a disposable VM for clean Linux tests or when a feature needs a peer
+on a separate network. Use a workstation with SSH access to `exe.dev`.
+Follow the [tested commands](README.md#test-features-on-exedev) and the
+[official using-exe-dev skill](https://github.com/boldsoftware/exe.dev/blob/main/skill/SKILL.md).
+
+- Manage VMs through `ssh exe.dev`. For scripts, capture `vm_name` from
+  `ssh exe.dev new --no-email --json`. Use `<vm_name>.exe.xyz` for SSH and SCP.
+- Check the VM architecture, then copy and verify the matching Blood-built
+  `quince` and `quince-e2e`. Use disposable accounts and synthetic data.
+  Never upload existing account directories, private keys, tokens or real mail.
+- For [public HyperDHT tests](e2e/README.md#optional-public-hyperdht-checks),
+  `--public` checks bootstrap replies without announcing an account.
+  Run `--pair` on both hosts to verify direct mail and a reply. Exchange
+  only the printed public keys. Record both exit statuses in the ticket.
+  The single-host `--public-delivery` test can fall back to a blind relay.
+- Let the drivers exit so they can request withdrawal. On success or
+  failure, delete only the VM created for this test and verify its absence
+  with `ssh exe.dev ls --json "$vm"`. Record cleanup in the ticket.
+
 ## Lab Journal
 
 Eigenforge has a structured engineering lab journal for recording selected

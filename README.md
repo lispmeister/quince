@@ -99,3 +99,27 @@ Search each inbox with `thread` set to the URL-encoded original Message-ID. Each
 ## Development
 
 The [native end-to-end tests](e2e/README.md) compile with Blood and launch the actual Quince binary. The former JavaScript application, npm commands and OpenClaw integration have been retired. Paid email remains on the backlog. Grok Bot is a proposed enhancement.
+
+### Test features on exe.dev
+
+Use a disposable [exe.dev](https://exe.dev/docs/agent-skill) VM for a clean Linux environment or a peer on another network. Two machines behind the same router can discover each other on HyperDHT yet fail to connect directly.
+
+From an authorized Linux x86-64 host, [build both Blood binaries](e2e/README.md) and run `ssh exe.dev new --no-email`. Set `vm` to the new VM's short name, without `.exe.xyz`. Keep this terminal open for cleanup.
+
+```sh
+vm=REPLACE_WITH_NEW_VM_NAME
+host="$vm.exe.xyz"
+ssh "$host" 'test "$(uname -sm)" = "Linux x86_64" && mkdir -m 700 quince-test'
+scp ./quince ./quince-e2e "${host}:quince-test/"
+sha256sum quince quince-e2e | ssh "$host" 'cd quince-test && sha256sum -c -'
+ssh "$host" 'cd quince-test && ./quince-e2e ./quince 64'
+```
+
+The last command runs the isolated suite with a 64 MiB attachment. For [direct public delivery](e2e/README.md#optional-public-hyperdht-checks), run `ssh "$host" 'cd quince-test && ./quince-e2e ./quince --pair'` and start `./quince-e2e ./quince --pair` in a second local terminal. Paste each disposable **public** key into the opposite prompt. Both sides should report `PASS` after exchanging signed test mail without a fallback relay. Public nodes can observe the test keys and UDP mappings.
+
+Even if a test fails, remove the VM you created and confirm the list is empty for that name.
+
+```sh
+ssh exe.dev rm "$vm"
+ssh exe.dev ls --json "$vm"
+```
