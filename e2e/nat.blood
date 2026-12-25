@@ -111,7 +111,7 @@ priv fn nat(lab: Lab, mode: str, mib: u64)
         network_policy(home, 1, router1.pid(), policy)?
         network_policy(home, 2, router2.pid(), policy)?
         if (mode == "bench" || mode == "slow-relay") && path != "local" {
-            let profile = if mode == "slow-relay" { mode.clone() } else { path.clone() }
+            let profile = if mode == "slow-relay" { "slow-relay" } else { path }
             shape(router1.pid(), profile, "411")?
             shape(router2.pid(), profile, "412")?
         }
