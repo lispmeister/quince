@@ -1173,3 +1173,12 @@ that shared an observed IPv4 address. Probes to the external UDP mappings
 timed out. A separate two-account test on one machine delivered signed mail
 both ways using public discovery and a configured dual-port loopback relay.
 Direct delivery across distinct public addresses remains unverified.
+
+2026-12-25 | qui-ojii | 4b07d0b e2e/public.blood | cross-network follow-up to qui-mlrs
+The same Linux x86-64 release binary and compiled Blood driver ran on a
+local host and a temporary exe.dev VM. Each received three PING replies
+and one usable FIND_PEER reply from the three public bootstrap endpoints.
+Both --pair processes registered, exchanged synthetic signed mail directly
+and exited successfully. No private bootstrap or fallback relay was configured.
+This confirms delivery across separate networks. The earlier timeout
+between hosts sharing a public IP remains a separate limitation.

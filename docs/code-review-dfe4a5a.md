@@ -17,7 +17,9 @@ The branch addresses the 12 native findings and the Linux installation risk. Rem
 | B10 | [Distinguish a missing route from a refusal](../.tickets/qui-xhvp.md) with [HyperDHT 3a22171](https://github.com/lispmeister/hyperdht/commit/3a22171e1291457ead663670cd4e5656c4ae3f9d) |
 | T01–T03, J01–J15, G01–G02 | [Retire obsolete implementations](../.tickets/qui-st0v.md) and [compile application tests with Blood](../.tickets/qui-d2sd.md) |
 
-Use the [current test guide](../e2e/README.md) to reproduce the native checks. [Public network testing](../.tickets/qui-mlrs.md) verified discovery and bidirectional delivery with a pinned blind relay. Direct UDP between two hosts sharing a public IP timed out after negotiation. The tests below and the original release recommendation refer to the reviewed revision.
+Use the [current test guide](../e2e/README.md) to reproduce the native checks. A [cross-network test](../.tickets/qui-ojii.md) at `4b07d0b` verified direct signed mail and a reply between a local host and an exe.dev VM using public HyperDHT. Neither account had a fallback relay configured. In the [earlier test](../.tickets/qui-mlrs.md), direct UDP between hosts sharing one public IP timed out after negotiation. A same-machine test succeeded with a pinned blind relay.
+
+The tests below and the original release recommendation refer to the reviewed revision.
 
 ## Original release recommendation
 
