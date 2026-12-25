@@ -980,3 +980,131 @@ test. The precise cause was not reproducible locally. Use private files
 for adapter input and output on frames of at least 64 KiB to remove pipe
 backpressure from the test. Keep the 10s timeout and all byte comparisons.
 Twenty runs each of the symmetric and secretbox suites passed and cleaned up.
+
+2026-12-25 | qui-vdh6 D01 P1 | dfe4a5a README.md:30, app/README.md:125, .gitignore:41 | open
+The quick start puts private account files in Git’s working tree.
+In a fresh clone, follow init, configure and token from the repository root. git add -n --all -- alice proposed alice/id, alice/agent_token, alice/id_pub and the configuration. The Bob and rendezvous examples use the same unignored layout. A routine commit can include a private identity or mail. This was a dry run with disposable data.
+
+2026-12-25 | qui-vdh6 D02 P3 | dfe4a5a README.md:35, app/README.md:133, app/settings.blood:13 | open
+The second setup example changes Alice’s mail login.
+Follow the first example, then apply the two-account configuration. config now shows username user instead of alice. All three client ports change from fixed values to dynamic assignments. The previously configured mail client cannot reconnect with its existing settings.
+
+2026-12-25 | qui-vdh6 T01 P1 | dfe4a5a test/media.test.ts:37, test/media.test.ts:155, test/media.test.ts:241, test/run-tests.sh:70 | open
+Direct media tests delete existing files.
+In a disposable home, place sentinels at ~/.quince/media/__test_validate.txt and inside ~/.quince/media/__test_dedup/. Run the media test directly. All 21 tests passed while deleting both sentinels. Direct npm test includes this suite. The shell harness already isolates HOME.
+
+2026-12-25 | qui-vdh6 T02 P1 | dfe4a5a skill/install.sh:29, skill/install.sh:42, skill/install.sh:48 | open
+The obsolete installer can destroy a working installation.
+The archived OpenClaw script removes the shared /tmp/quince-install directory, deletes the installed JS tree and switches the command before npm succeeds. In an isolated mount and home with a local fixture archive and a failing npm stub, exit 66 left the original files gone and the native command replaced by a symlink to an incomplete install. The root install.sh is a separate program.
+
+2026-12-25 | qui-vdh6 T03 P2 | dfe4a5a test/init.test.ts:56, test/init.test.ts:122, src/index.ts:119, test/media.test.ts:7, src/media.ts:82 | open
+Passing tests exercise copies of the JavaScript implementation.
+The local init helper writes and asserts a config with username set to user. Fresh node dist/index.js init wrote {} and uses a runtime fallback. The media suite also implements its own parsing, rewriting and filename helpers. Green tests can miss changes to the code users run.
+
+2026-12-25 | qui-vdh6 B01 P2 | dfe4a5a storage/transfers_restore.blood:47, storage/transfers_publish.blood:34, storage/transfers.blood:363 | open
+A copied, interrupted publication cannot be restored.
+A synthetic crash fixture reconstructed the window after linking a verified 256 KiB file and unlinking .part, before saving the final checkpoint. The original account reconciled the target to complete. After a mode-preserving copy changed its inode, transfers restore returned success with all counts zero. Resume and cancel each exited 1. The bytes remained on disk with an interrupted record and no download path.
+
+2026-12-25 | qui-vdh6 B02 P2 | dfe4a5a storage/transfers.blood:347, app/file_service.blood:3, storage/transfers.blood:241 | open, lifecycle gap
+Receiver cancellation leaves a sender reservation indefinitely.
+Cancel a delivered 256 KiB offer at the recipient before fetching. Restart both accounts on a private seed and exchange further mail both ways. The recipient stayed cancelled. The sender stayed pending with .part and .hashes charged to quota. Cancelling removes the recipient from scheduled work, so it never reports that decision. Delivered snapshots have no expiry. This is a lifecycle gap distinct from the fixed sender cancellation path.
+
+2026-12-25 | qui-vdh6 B03 P2 | dfe4a5a app/directory.blood:19, app/directory.blood:27, interop/app/directory.py:22 | open
+The first directory request after a grant can fail.
+Start directory-serve on loopback with an empty contact list. After readiness, grant the configured client and immediately publish john. The first request exited 1 and the identical second request exited 0. The listener captures contacts before its one-second wait. The existing fixture grants before starting the service.
+
+2026-12-25 | qui-vdh6 B04 P2 | dfe4a5a app/directory.blood:19, storage/contacts.blood:9, storage/files.blood:59 | open
+A busy account stops the private directory.
+Hold an exclusive advisory lock on the directory account root for 3.9 seconds during idle service. The process exited 1. The optional contact loader discards the temporary lock error, so publishing and lookup remain unavailable until restart.
+
+2026-12-25 | qui-vdh6 B05 P2 | dfe4a5a app/outgoing.blood:110, storage/contacts.blood:34 | open
+The manual mail worker exits on temporary lock contention.
+Start an idle worker with mutual grants and a waiting recipient. Lock the sender’s account directory for 3.9 seconds. The worker exited 1 even though the peer was still allowed. Mail queued afterwards stayed unsent. The boolean permission check exits before the scheduler can retry the lock error.
+
+2026-12-25 | qui-vdh6 B06 P2 | dfe4a5a mail/parsed.blood:361, agent/search.blood:126, agent/routes.blood:84 | open
+SMTP mail disappears from parent and thread searches.
+Submit four messages with no References. Use In-Reply-To with a single ID, that ID plus a comment, two IDs, and those same two IDs folded across lines. All four arrived. Exact thread and in-reply-to queries for the common ID returned only the first. The parser extracts individual IDs for References but treats the parent header as one string. Inherited reply chains also lose these parents.
+
+2026-12-25 | qui-vdh6 B07 P2 | dfe4a5a docs/native-peers.md:97, agent/http.blood:81, agent/presence.blood:35 | open
+Clients cannot subscribe to documented revocation events.
+Authenticated requests for events?types=peer.revoked and the documented three-type peer subscription both returned HTTP 400. The unfiltered stream emitted peer.revoked when the test contact was removed. The filter omits that event name.
+
+2026-12-25 | qui-vdh6 B08 P3 | dfe4a5a agent/README.md:165, agent/presence.blood:25 | open
+Alias and delegation changes emit no peer update.
+Subscribe without filters with a peer already allowed. Add an alias and enable delegation, waiting longer than the one-second polling interval after each change. Both appeared in peer details. The first event arrived only on subsequent revocation. The comparison tracks presence alone.
+
+2026-12-25 | qui-vdh6 B09 P3 | dfe4a5a mail/parsed.blood:343, mail/parsed.blood:379 | open
+Attachment wrappers hide the submitted body type.
+POST a body of {} with contentType set to application/octet-stream. The inbox returned that type for the plain control. With either an inline attachment or a separate file, the detail endpoint reported the generated multipart wrapper. The original MIME still retained the submitted type. Primary type extraction depends on searchability.
+
+2026-12-25 | qui-vdh6 B10 P3 | dfe4a5a deps/hyperdht/negotiated.blood:70, app/rendezvous.blood:210, storage/queue.blood:41 | open
+An offline recipient is reported as rejecting delivery.
+On a private seed, allow both accounts and start only the sender. The first queued attempt reported connection rejected even though the recipient had never registered. Starting it and retrying delivered the message. An empty route search maps to the same result as a refusal.
+
+2026-12-25 | qui-vdh6 J01 P1 | dfe4a5a src/media.ts:88, src/index.ts:780 | open
+An attachment link opens an older file.
+With the sender’s old a.pdf already present, send quince:/media/a followed by quince:/media/a.pdf in one mail. Two real daemons saved the new PDF as a-1.pdf, but the second transformed link pointed to the old a.pdf. The first replacement consumed the prefix of the longer URI.
+
+2026-12-25 | qui-vdh6 J02 P1 | dfe4a5a src/index.ts:602, src/transfer/manager.ts:76, src/transfer/manager.ts:103, src/transfer/manager.ts:375 | open
+Restart loses mail awaiting file delivery.
+Start the transfer manager, add a pending message with a file reference, stop it and start again in the same home. The pending MIME is gone. The transport already acknowledged it, so it can disappear from both the sender’s retry queue and the receiver’s inbox. This confirms a restart consequence of the early acknowledgement previously logged under qui-aw9d.
+
+2026-12-25 | qui-vdh6 J03 P1 | dfe4a5a src/index.ts:260, src/index.ts:652, src/queue/queue.ts:190 | open
+Cleared queue jobs can still be dispatched.
+Leave a live queue loaded and run queue clear from a second process. It reported one cleared job. The live instance still dispatched it on triggerRetryForRecipient, and marking the retry recreated its file. A user can send mail after believing it was cancelled.
+
+2026-12-25 | qui-vdh6 J04 P1 | dfe4a5a src/index.ts:463, src/index.ts:697, src/index.ts:1001, src/config.ts:265 | open
+An introduction can silently replace a saved address.
+Save alias bob for key A, then accept an introduction using bob for key B. Direct add-peer rejects the collision, but accept-introduction overwrote A. The HTTP and delegated paths call the same unconditional update. Future messages addressed to the alias can go to the wrong person.
+
+2026-12-25 | qui-vdh6 J05 P2 | dfe4a5a src/http/handlers.ts:409, src/http/parser.ts:68, src/http/server.ts:180 | open
+Binary HTTP downloads return changed bytes.
+Fetch a file beginning with the eight PNG signature bytes 89504e470d0a1a0a. HTTP reported length 8 but returned c289504e470d0a1a. The handler makes a Latin-1 string, and the socket writes it as UTF-8 while retaining the original length.
+
+2026-12-25 | qui-vdh6 J06 P2 | dfe4a5a src/transfer/manager.ts:169, src/transfer/manager.ts:244, src/transfer/manager.ts:280 | open
+Missing files can be reported complete.
+Send a reference to quince:/media/missing.bin through the HTTP API between isolated daemons. Both transfer records reported complete with zero files and the delivered link was unusable. Missing paths are skipped and an empty collection leaves allOk true.
+
+2026-12-25 | qui-vdh6 J07 P2 | dfe4a5a src/index.ts:596, src/index.ts:780, src/media.ts:82 | open
+The stored message disagrees with its verification flag.
+Receive a signed message with a file reference and allow the transfer to complete. The JavaScript client rewrote the original MIME with local paths, then stored it with the original signatureValid value of true. The same client’s verification of the stored bytes returned false.
+
+2026-12-25 | qui-vdh6 J08 P2 | dfe4a5a src/smtp/server.ts:72 | open
+SMTP corrupts UTF-8 split between reads.
+Split café between the two UTF-8 bytes of the last letter in separate socket data callbacks. The server returned 250 and passed caf�� to the delivery callback. Each chunk is decoded independently.
+
+2026-12-25 | qui-vdh6 J09 P2 | dfe4a5a src/smtp/server.ts:85, src/smtp/session.ts:177 | open
+A line of message text can end an SMTP session.
+Include QUIT now on its own line inside DATA. The socket closed before the terminator, the last reply was 354 and there was no submission callback. The outer loop parses the same text again as a command.
+
+2026-12-25 | qui-vdh6 J10 P2 | dfe4a5a src/pop3/session.ts:125, src/pop3/session.ts:227, src/pop3/server.ts:80 | open
+A missing POP3 message number raises an exception.
+After login, RETR with no number produced a TypeError reading deleted. parseInt returns NaN, which passes both range comparisons, and the server does not handle this exception. The session failure is confirmed. A full daemon exit was not tested.
+
+2026-12-25 | qui-vdh6 J11 P2 | dfe4a5a src/queue/queue.ts:44 | open
+One damaged queue record hides later valid jobs.
+Place truncated 000.json before valid review.json in an isolated queue. Restarting loaded zero jobs. A single catch encloses the whole scan, so intact messages later in enumeration never reach the retry scheduler.
+
+2026-12-25 | qui-vdh6 J12 P2 | dfe4a5a src/inbox.ts:83, src/inbox.ts:115, src/inbox.ts:144 | open
+Redelivery creates duplicates and deleting one hides both.
+Store the same sender, ID and MIME twice 20 ms apart. Listing returned two rows. Deleting the second left zero rows and one orphaned .eml. Insert always appends and removal filters every row with that ID.
+
+2026-12-25 | qui-vdh6 J13 P2 | dfe4a5a src/config.ts:36, src/config.ts:265, src/identity.ts:146, src/index.ts:390 | open
+Accepted aliases do not round-trip through mail addresses.
+Add Bob and resolve the printed address. The parser lowercases the alias to bob but the saved name preserves case, so lookup misses and can fall through to the directory. An accepted dotted alias fails address parsing altogether.
+
+2026-12-25 | qui-vdh6 J14 P3 | dfe4a5a src/index.ts:879 | open
+Body text suppresses Message-ID generation.
+Send SMTP mail without a Message-ID header and with Message-ID: <body@example.net> as a line in the body. The delivered message lacked an actual Message-ID because the header check scans the whole message.
+
+2026-12-25 | qui-vdh6 J15 P3 | dfe4a5a src/config.ts:71, src/config.ts:165, src/config.ts:224 | open
+The config validator skips the POP3 port.
+validateConfig({pop3Port:66000}) returned no errors. The POP3 range check runs only while recovering from other invalid fields. With that field alone, the invalid value reaches startup.
+
+2026-12-25 | qui-vdh6 G01 P3 | dfe4a5a src/gate.ts:45, src/gate.ts:88 | open, deferred
+The gate reads header values out of the body.
+Store a gate message with no Subject header and a Subject: body line. The line appeared as gate metadata. The header matcher scans beyond the separator.
+
+2026-12-25 | qui-vdh6 G02 P3 | dfe4a5a src/http/handlers.ts:249, src/gate.ts:154 | open, deferred
+Accepting the same gate message repeats side effects.
+Accept one gate entry twice. Both calls returned 200 and created duplicate inbox rows and whitelist rules. The handler applies the side effects without checking the existing decision.
