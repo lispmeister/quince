@@ -6,6 +6,7 @@ priv struct RelaySettings {
     host: str
     port: u16
     ownerPort: u16 = 0
+    slots: u64 = 1
 }
 
 @derive(std.Json)
@@ -62,7 +63,7 @@ priv fn unique_fields(node: std.json.DocNode, schema: Schema) -> bool {
             .Bootstrap => if name != "host" && name != "port" { return false },
             .Directory => if name != "publicKey" && name != "host" && name != "port" { return false },
             .Relay => match name {
-                "publicKey" | "host" | "port" | "ownerPort" => {},
+                "publicKey" | "host" | "port" | "ownerPort" | "slots" => {},
                 _ => return false
             },
             .Account => match name {
@@ -119,7 +120,8 @@ priv fn settings(text: str) -> Option<Settings> {
         // A colocated native relay is explicitly pinned by the operator.
         // This exception never applies to bootstrap nodes or referrals.
         let local = relay.host == "127.0.0.1" && relay.ownerPort != 0 && relay.ownerPort != relay.port
-        if key(relay.publicKey).is_none() || endpoint(relay.host, "${relay.port}", false).is_none() ||
+        if !relay_range(relay.port, relay.ownerPort, relay.slots) ||
+           key(relay.publicKey).is_none() || endpoint(relay.host, "${relay.port}", false).is_none() ||
            (cfg.publicDht && !local && dht_rpc.bogon(relay.host)) { return .None }
     }
     .Some(move cfg)
@@ -164,4 +166,19 @@ test "public referrals must remain public even with a locally pinned native rela
     assert settings("${prefix}\"host\":\"127.0.0.1\",\"ownerPort\":41010}}").is_none()
     assert settings("${prefix}\"host\":\"10.0.0.1\",\"ownerPort\":41011}}").is_none()
     assert settings(r#"{"publicDht":true,"bootstrap":[{"host":"127.0.0.1","port":49737}]}"#).is_none()
+}
+
+test "relay pools opt in explicitly and validate every port before connecting" {
+    let key = std.enc.hex_str([7u8; 32])
+    let prefix = "{\"relay\":{\"publicKey\":\"$key\",\"host\":\"127.0.0.1\",\"port\":41010,"
+    let legacy = settings("${prefix}\"ownerPort\":41011}}").get()?.relay.get()?
+    assert legacy.slots == 1
+    assert relay_port(legacy, [7; 32], true) == 41011
+    let pool = settings("${prefix}\"ownerPort\":41011,\"slots\":4}}").get()?.relay.get()?
+    assert pool.slots == 4
+    assert settings("${prefix}\"slots\":2}}").is_none()
+    assert settings("${prefix}\"ownerPort\":41012,\"slots\":2}}").is_none()
+    assert settings("${prefix}\"ownerPort\":65535,\"slots\":2}}").is_none()
+    assert settings("${prefix}\"ownerPort\":41011,\"slots\":0}}").is_none()
+    assert settings("${prefix}\"ownerPort\":41011,\"slots\":2,\"slots\":1}}").is_none()
 }

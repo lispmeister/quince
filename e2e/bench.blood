@@ -1,0 +1,70 @@
+namespace quince_e2e
+
+// Each direction crosses exactly one router's WAN egress. Keep the two
+// random streams distinct. netem seeds control drops, not packet timing.
+priv fn shape(router: u32, scenario: str, seed: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["qdisc", "replace", "dev", "wan0", "root", "netem", "delay", "20ms"]
+    if scenario == "loss" {
+        args.push("loss")
+        args.push("0.1%")
+        args.push("seed")
+        args.push(seed.clone())
+    }
+    let _ = tool(router, "tc", args)?
+}
+
+priv fn millis_since(start: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - start) / 1000000
+}
+
+priv fn measure(lab: Lab, mut service: std.sys.IoChild, scenario: str, mib: u64, seller: str, buyer: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    blocks("${lab.home}/seller/media/report.pdf", mib, true)?
+    let start = std.sys.Clock.now()
+    let job = lab.cli("seller", ["enqueue", buyer.clone(), "Measure", "Synthetic", "--file", "report.pdf"])?
+    let queued = millis_since(start)
+    let route = ready(mut service, "route ")?
+    let setup = millis_since(start)
+    require(route == (if scenario == "relay" { "relay" } else { "direct" }), "$scenario route")?
+    let first = progress(lab, 1, false)?
+    let seen = millis_since(start)
+    let mail_start = std.sys.Clock.now()
+    let mail = lab.cli("seller", ["enqueue", buyer.clone(), "Concurrent", "Check latency"])?
+    let _ = lab.wait_for("buyer", ["inbox"], mail[7..])?
+    let mail_ms = millis_since(mail_start)
+    let state = progress(lab, 1, false)?
+    let at = number(state, "verified")?
+    let final = progress(lab, mib * MIB, true)?
+    let elapsed = millis_since(start)
+    require(field(final, "id")? == field(first, "id")? && field(final, "message")? == job[7..], "benchmark identity")?
+    require(field(final, "state")? == "complete", "benchmark receipt")?
+    blocks("${lab.home}/buyer/media/$seller/report.pdf", mib, false)?
+    let rate = mib * 1024 * 1000 / std.num.max(1u64, elapsed)
+    std.sys.Stdio.write_out("BENCH $scenario route=$route MiB=$mib enqueue_ms=$queued route_ms=$setup first_ms=$seen total_ms=$elapsed KiB_s=$rate mail_ms=$mail_ms mail_at_bytes=$at\n")?
+    wan_finish(mut service, route)?
+}
+
+// Isolate the local cost of syncing one 256 KiB extent. This excludes
+// hashing, directory operations and checkpoint metadata in the full run.
+priv fn sync_cost(lab: Lab)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let .Ok(fd) = try std.os.open("${lab.home}/sync-test", std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 384) else {
+        fail std.sys.io(.Invalid, "create sync sample")
+    }
+    defer std.os.close_quiet(move fd)
+    let block = std.Vec.filled(MIB / 4, 0u8)
+    let writes: u64 = 0
+    let syncs: u64 = 0
+    for i in 0..32 {
+        block[0] = i.to_u8()
+        let start = std.sys.Clock.now()
+        require((try std.os.write_all(fd, block)).is_ok(), "benchmark write")?
+        let written = std.sys.Clock.now()
+        require((try std.os.sync(fd)).is_ok(), "benchmark sync")?
+        writes += written - start
+        syncs += std.sys.Clock.now() - written
+    }
+    std.sys.Stdio.write_out("BENCH disk chunks=32 KiB=256 mean_write_us=${writes / 32000} mean_sync_us=${syncs / 32000}\n")?
+}

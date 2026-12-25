@@ -44,7 +44,7 @@ pub struct Server {
 /// its whitelist decision for that exact remote key before any SMTP input.
 pub fn Server.new(local: [u8; 32], remote: [u8; 32], allowed: bool, mut out: std.bytes.Bytes) -> Server {
     let phase: Phase = if allowed { .Hello } else { .Closed }
-    if allowed { out.push_str("220 quince.local ESMTP quince QFILE/1 QPEER/1\r\n") }
+    if allowed { out.push_str("220 quince.local ESMTP quince QFILE/1 QPEER/1 QFILE-RANGE/4\r\n") }
     else { out.push_str("554 Unauthorized peer\r\n") }
     Server { local, remote, phase, line: Line { bytes: std.bytes.Bytes.new() }, data: std.bytes.Bytes.new() }
 }

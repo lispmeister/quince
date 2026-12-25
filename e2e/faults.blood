@@ -1,0 +1,143 @@
+namespace quince_e2e
+
+// Use the manual CLI for fault injection. Each endpoint here is exactly
+// one process with its own address, no supervisor or descendant workers.
+priv fn authorize_pair(lab: Lab, left: str, right: str) -> (str, str)
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let first = lab.cli(left, ["init"])?
+    let second = lab.cli(right, ["init"])?
+    let _ = lab.cli(left, ["allow", second.clone()])?
+    let _ = lab.cli(right, ["allow", first.clone()])?
+    (move first, move second)
+}
+
+priv fn fault_offer(lab: Lab, key: str, mib: u64) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    blocks("${lab.home}/seller/media/report.pdf", mib, true)?
+    let job = lab.cli("seller", ["enqueue", key.clone(), "Fault", "Check report", "--file", "report.pdf"])?
+    require(job.starts_with("queued ") && job.len() == 39, "fault mail queue")?
+    flush(lab, "seller", "buyer", key)?
+    let row = lab.cli("buyer", ["transfers"])?
+    require(field(row, "message")? == job[7..] && number(row, "total")? == mib * MIB, "fault mail offer")?
+    (job[7..].clone(), field(row, "id")?)
+}
+
+priv fn fault_fetch(lab: Lab, id: str, expected: u8)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let server = lab.start("seller", ["receive", HOST, "0"])?
+    defer stop(move server)
+    let port = ready(mut server, "")?
+    let _ = lab.expect("buyer", ["fetch", id.clone(), HOST, port], expected)?
+    let status = server.wait_within(35 * SECOND)?
+    require(status == .Some(.Code { code: expected }), "file server exit")?
+}
+
+priv fn finish_fetch(lab: Lab, id: str, mib: u64)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError }
+{
+    // A slow filesystem may require multiple successful time slices.
+    let until = std.sys.Clock.now() + 300 * SECOND
+    loop {
+        require(std.sys.Clock.now() < until, "file fetch recovery deadline")?
+        fault_fetch(lab, id, 0)?
+        if lab.cli("buyer", ["transfers", "--all"])?.contains("\"receipt\":true") { break }
+    }
+    for account in ["buyer", "seller"] {
+        let row = lab.cli(account, ["transfers", "--all"])?
+        require(field(row, "id")? == id && field(row, "state")? == "complete" &&
+            number(row, "verified")? == mib * MIB && row.contains("\"receipt\":true"), "durable $account receipt")?
+        for suffix in ["part", "hashes"] {
+            require(!std.sys.Fs.exists("${lab.home}/$account/transfers/$id.$suffix")?, "$account $suffix retained")?
+        }
+    }
+}
+
+priv fn crash_both(lab: Lab, id: str) -> u64
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let server = lab.start("seller", ["receive", HOST, "0"])?
+    defer stop(move server)
+    let port = ready(mut server, "")?
+    let pull = lab.start("buyer", ["fetch", id.clone(), HOST, port])?
+    defer stop(move pull)
+    let row = progress(lab, MIB, false)?
+    require(field(row, "state")? == "active", "live pull before crash")?
+    // Both process handles are unreaped, so their PIDs cannot be reused.
+    require((try std.sys.Process.kill(pull.pid().to_u64(), 9)).is_ok(), "kill puller")?
+    require((try std.sys.Process.kill(server.pid().to_u64(), 9)).is_ok(), "kill source")?
+    require(pull.wait_within(5 * SECOND)? == .Some(.Signal { number: 9 }) &&
+            server.wait_within(5 * SECOND)? == .Some(.Signal { number: 9 }), "unexpected process exit")?
+    let saved = lab.cli("buyer", ["transfers", "--all"])?
+    require(field(saved, "state")? == "interrupted" && field(saved, "path")?.is_empty(), "crash left private partial")?
+    number(saved, "verified")?
+}
+
+// Model an unobserved mail completion by restoring just the sender's pending
+// job. Redelivery must preserve the original inbox generation and progress.
+priv fn replay_mail(lab: Lab, key: str, message: str, verified: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    let record = "${lab.home}/buyer/inbox/$message.msg"
+    let bytes = std.sys.Fs.read(record)?
+    let before = std.sys.Fs.stat(record)?
+    let source = "${lab.home}/seller"
+    std.sys.Fs.rename("$source/sent/$message.msg", "$source/queue/$message.msg")?
+    flush(lab, "seller", "buyer", key)?
+    require(lab.cli("buyer", ["inbox"])? == message && std.sys.Fs.stat(record)? == before &&
+        std.sys.Fs.read(record)?.view_of() == bytes.view_of(),
+        "mail replay changed the original inbox entry")?
+    let after = lab.cli("buyer", ["transfers", "--all"])?
+    require(number(after, "verified")? == verified && field(after, "message")? == message, "mail replay lost progress")?
+}
+
+priv fn crash_recovery(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let (source, sink) = authorize_pair(lab, "seller", "buyer")?
+    let mib: u64 = 64
+    let (message, id) = fault_offer(lab, sink, mib)?
+    let path = "${lab.home}/buyer/transfers/$id"
+    let hashes = std.sys.Fs.read("$path.hashes")?
+    let verified = crash_both(lab, id)?
+    let folder = "${lab.home}/buyer/media/$source"
+    require(verified >= MIB && verified < mib * MIB && !std.sys.Fs.exists("$folder/report.pdf")?, "crash checkpoint")?
+    replay_mail(lab, sink, message, verified)?
+    // The fixture starts with zero. Damage the first verified chunk while
+    // both endpoints are dead. All other checkpointed data remains in place.
+    {
+        let .Ok(fd) = try std.os.open("$path.part", std.os.O_RDWR | std.os.O_CLOEXEC, 0) else {
+            fail std.sys.io(.Invalid, "private partial")
+        }
+        defer std.os.close_quiet(move fd)
+        require((try fd.pwrite([255u8], 0)) == .Ok(1) && (try std.os.sync(fd)).is_ok(), "damage verified chunk")?
+    }
+    finish_fetch(lab, id, mib)?
+    blocks("$folder/report.pdf", mib, false)?
+    std.sys.Stdio.write_out("PASS sender and receiver SIGKILL after $verified bytes, duplicate mail and damaged chunk recovery\n")?
+
+    // Reconstruct the receiver's durable state when the sender has consumed
+    // the receipt but the return ACK never reached the receiver.
+    let published = std.sys.Fs.stat("$folder/report.pdf")?
+    let maybe: Option<str> = try std.sys.Fs.read_text("$path.meta")
+    let .Some(meta) = maybe else { fail std.sys.io(.Invalid, "receipt checkpoint") }
+    let pending = meta.replace("\"receipt\":true", "\"receipt\":false")
+    require(pending != meta, "reopen receipt")?
+    std.sys.Fs.write("$path.hashes", hashes)?
+    std.sys.Fs.write("$path.meta", std.bytes.of_str(pending))?
+    require(lab.cli("buyer", ["transfers", "--all"])?.contains("\"receipt\":false"), "lost receipt ACK fixture")?
+    finish_fetch(lab, id, mib)?
+    require(std.sys.Fs.list(folder)?.len() == 1 && lab.cli("buyer", ["inbox"])? == message &&
+        std.sys.Fs.stat("$folder/report.pdf")? == published, "duplicate publication")?
+    blocks("$folder/report.pdf", mib, false)?
+    std.sys.Stdio.write_out("PASS replayed file receipt after sender cleanup with one unchanged publication\n")?
+}
+
+priv fn faults(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    crash_recovery(lab)?
+    concurrent(lab)?
+}

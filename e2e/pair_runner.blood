@@ -1,0 +1,66 @@
+namespace quince_e2e
+
+// The coordinating process exchanges only disposable public keys. The
+// applications still have to discover each other and deliver every byte.
+priv fn local_pair(lab: Lab, mib: u64)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let .Some(raw) = std.os.argv0_bytes() else { fail std.sys.io(.Invalid, "driver path") }
+    let .Ok(program) = try raw.to_str() else { fail std.sys.io(.Invalid, "driver path") }
+    let key = lab.cli("cara", ["init"])?
+    let _ = lab.cli("seed", ["allow", key.clone()])?
+    let seed = lab.start("seed", ["bootstrap", HOST, "0"])?
+    defer stop(move seed)
+    let port = ready(mut seed, "bootstrap ")?
+    lab.route("cara", port)?
+    let cmd = std.sys.command(program)
+    let other = std.sys.Env.var("QUINCE_TEST_OTHER") ?? lab.bin.clone()
+    cmd.args = [other, "--pair-files", "$mib"]
+    cmd.env = .Some(["HOME=${lab.home}", "TMPDIR=${lab.home}", "PATH=", "QUINCE_TEST_SEED_PORT=$port"])
+    coordinate(lab, key, mib, move cmd, true)?
+}
+
+priv fn ssh_pair(lab: Lab, host: str, mib: u64)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError }
+{
+    require(!host.is_empty() && !host.starts_with("-") && host.len() <= 255, "expected SSH hostname")?
+    for c in std.bytes.of_str(host) {
+        require((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 46 || c == 95, "expected SSH hostname or alias")?
+    }
+    require(std.sys.Env.var("QUINCE_TEST_SEED_PORT").is_none() && std.sys.Env.var("QUINCE_TEST_RELAY").is_none(),
+        "use --pair-files to set up a pinned relay or seed")?
+    let key = lab.cli("cara", ["init"])?
+    wan_config(lab)?
+    let cmd = std.sys.command("ssh")
+    cmd.args = ["-T", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", "--", host.clone(),
+        "cd quince-test && unset QUINCE_TEST_SEED_PORT QUINCE_TEST_RELAY && exec ./quince-e2e ./quince --pair-files $mib"]
+    coordinate(lab, key, mib, move cmd, false)?
+}
+
+priv fn coordinate(lab: Lab, key: str, mib: u64, move cmd: std.sys.Command, private_seed: bool)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    cmd.timeout_ns = 0
+    let other = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+    defer stop(move other)
+    let peer = ready(mut other, "Disposable public key ")?
+    let bytes = [0u8; 32]
+    require(peer != key && peer.len() == 64 && (try std.enc.hex_decode(peer, mut bytes)) is .Ok(32) &&
+        std.enc.hex_str(bytes) == peer, "other disposable public key")?
+    if private_seed {
+        let _ = lab.cli("seed", ["allow", peer.clone()])?
+        std.sys.Clock.sleep(std.time.millis(350))
+    }
+    other.write_all("$key\n")?
+    other.close_stdin()
+    wan_run(lab, key, peer, mib)?
+    require(other.wait_within(120 * SECOND)? == .Some(.Code { code: 0 }), "other test driver exit")?
+    let report = std.bytes.Bytes.new()
+    while other.read_stdout_some(mut report)? > 0 {}
+    let .Ok(log) = try report.to_str() else { fail std.sys.io(.Invalid, "other driver output") }
+    require(log.contains("PASS $mib MiB pair"), "other driver confirmation")?
+    std.sys.Stdio.write_out("Other peer\n$log")?
+}

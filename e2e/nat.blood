@@ -17,7 +17,7 @@ priv fn namespace_holder() -> std.sys.IoChild
 {
     let base = std.sys.Fs.read_link("/proc/self/ns/net")?
     let cmd = std.sys.command("unshare")
-    cmd.args = ["--net", "sleep", "420"]
+    cmd.args = ["--net", "sleep", "1800"]
     let keeper = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true
     })?
@@ -53,10 +53,14 @@ priv fn attach_router(side: u64, gateway: u32, peer: u32) needs { std.sys.Proces
 priv fn network_policy(home: str, side: u64, gateway: u32, scenario: str)
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
 {
-    let outside = "192.0.2.${side + 1}"
+    let outside = if scenario == "moved" { "192.0.2.4" } else { "192.0.2.${side + 1}" }
     let inside = "10.71.$side.2"
     let destination = if scenario == "blocked" { "192.0.2.1" } else { "192.0.2.0/24" }
     let rules = "delete table ip lab\ntable ip lab {\n"
+    if scenario == "moved" {
+        // Fresh conntrack zone models another router with no old bindings.
+        rules.push("chain zonechange { type filter hook prerouting priority raw; policy accept; ct zone set 2; }\n")
+    }
     rules.push("chain ingress { type filter hook input priority filter; policy drop; }\n")
     rules.push("chain transit { type filter hook forward priority filter; policy drop;\n")
     if side == 1 && scenario == "one-way" { rules.push("iifname wan0 ip saddr 192.0.2.3 drop\n") }
@@ -73,7 +77,7 @@ priv fn network_policy(home: str, side: u64, gateway: u32, scenario: str)
     let _ = tool(gateway, "nft", ["-f", file])?
 }
 
-priv fn nat(lab: Lab)
+priv fn nat(lab: Lab, mode: str, mib: u64)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
 {
     require(std.sys.Process.pid() == 1, "start the NAT lab in fresh Linux namespaces")?
@@ -95,17 +99,26 @@ priv fn nat(lab: Lab)
     defer right.abort()
     attach_router(1, router1.pid(), left.pid())?
     attach_router(2, router2.pid(), right.pid())?
-    for path in ["stable", "one-way", "random", "blocked"] {
+    // The address change intentionally leaves the first gateway on .4. Run it last.
+    let scenarios: Vec<str> = if mode == "bench" { ["local", "delay", "loss", "relay"] }
+        else if mode == "outages" { ["restart-relay", "change-ip"] }
+        else { ["stable", "one-way", "random", "blocked"] }
+    for path in scenarios {
         let home = "${lab.home}/$path"
         std.sys.Fs.create_dir_mode(home, 448)?
-        network_policy(home, 1, router1.pid(), path)?
-        network_policy(home, 2, router2.pid(), path)?
+        let policy = if path == "relay" || path == "restart-relay" { "blocked" } else { path }
+        network_policy(home, 1, router1.pid(), policy)?
+        network_policy(home, 2, router2.pid(), policy)?
+        if mode == "bench" && path != "local" {
+            shape(router1.pid(), path, "411")?
+            shape(router2.pid(), path, "412")?
+        }
         let here = Lab { bin: lab.bin.clone(), home, left: left.pid(), right: right.pid() }
-        nat_mail(here, path, router1.pid(), router2.pid())?
+        nat_mail(here, path, router1.pid(), router2.pid(), mib)?
     }
 }
 
-priv fn nat_mail(lab: Lab, scenario: str, left: u32, right: u32)
+priv fn nat_mail(lab: Lab, scenario: str, left: u32, right: u32, mib: u64)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
 {
     let host = "192.0.2.1"
@@ -124,13 +137,18 @@ priv fn nat_mail(lab: Lab, scenario: str, left: u32, right: u32)
     defer stop(move seed2)
     let _ = ready(mut seed, "bootstrap ")?
     let _ = ready(mut seed2, "bootstrap ")?
-    let relay = lab.start("relay", ["relay-serve", host.clone(), "0", "0"])?
+    let pool = scenario == "blocked"
+    let relay_args: Vec<str> = if pool { ["relay-serve", host.clone(), "41501", "41502", "2"] }
+        else { ["relay-serve", host.clone(), "0", "0"] }
+    let relay = lab.start("relay", relay_args)?
     defer stop(move relay)
     let pair = ready(mut relay, "")?.split(" ")
-    require(pair.len() == 2, "relay ports")?
-    let spec = "{\"publicKey\":\"$key\",\"host\":\"$host\",\"port\":${pair[0]},\"ownerPort\":${pair[1]}}"
+    if pool { require(pair.len() == 3 && pair[2] == "2", "relay pool ports")? }
+    else { require(pair.len() == 2, "relay ports")? }
+    let slots = if pool { ",\"slots\":2" } else { "" }
+    let spec = "{\"publicKey\":\"$key\",\"host\":\"$host\",\"port\":${pair[0]},\"ownerPort\":${pair[1]}$slots}"
     let seeds = "[{\"host\":\"$host\",\"port\":41101},{\"host\":\"$host\",\"port\":41102}]"
-    let config = "{\"httpPort\":0,\"smtpPort\":0,\"pop3Port\":0,\"allowedHosts\":[\"192.0.2.2\",\"192.0.2.3\"],\"bootstrap\":$seeds,\"relay\":$spec}"
+    let config = "{\"httpPort\":0,\"smtpPort\":0,\"pop3Port\":0,\"allowedHosts\":[\"192.0.2.2\",\"192.0.2.3\",\"192.0.2.4\"],\"bootstrap\":$seeds,\"relay\":$spec}"
     let file = "${lab.home}/network.json"
     std.sys.Fs.write(file, std.bytes.of_str(config))?
     for name in ["seller", "buyer"] { let _ = lab.cli(name, ["configure", file.clone()])? }
@@ -140,6 +158,14 @@ priv fn nat_mail(lab: Lab, scenario: str, left: u32, right: u32)
     defer stop(move b)
     let _ = ready(mut a, "registered ")?
     let _ = ready(mut b, "registered ")?
+    if mib > 0 {
+        measure(lab, mut b, scenario, mib, seller, buyer)?
+        return
+    }
+    if scenario == "change-ip" || scenario == "restart-relay" {
+        outage(lab, seller, buyer, mut b, mut relay, pair, left, scenario == "change-ip")?
+        return
+    }
     let expected = if scenario == "stable" { "direct" } else { "relay" }
     let sent = lab.cli("seller", ["enqueue", buyer.clone(), scenario.clone(), "Native NAT message"])?
     let _ = lab.wait_for("seller", ["queue", "status", sent[7..].clone()], "\"sent\"")?

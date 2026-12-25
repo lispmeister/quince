@@ -96,7 +96,7 @@ priv fn fallback(
         }
         let _ = std.slice.copy_bytes(mut token, remote.token)
     }
-    let port = if owner && spec.ownerPort != 0 { spec.ownerPort } else { spec.port }
+    let port = relay_port(spec, token, owner)
     let peer = dht_rpc.Peer { host: spec.host.clone(), port }
     let deadline = std.sys.Clock.now() + NEGOTIATION_NS
     let (control, id) = blind_relay.negotiate(seed, public, peer, token, owner, h.local_id, deadline)?

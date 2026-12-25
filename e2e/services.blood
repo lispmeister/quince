@@ -62,13 +62,18 @@ priv fn contention(lab: Lab)
         std.sys.Clock.sleep(std.time.millis(20))
     }
     require(std.sys.Fs.exists("${lab.home}/sender/delivery.lock")?, "manual worker readiness")?
-    {
+    let status = {
         let w = hold("${lab.home}/sender")?
         defer std.os.close_quiet(move w)
         let d = hold("${lab.home}/directory")?
         defer std.os.close_quiet(move d)
+        let waiting = lab.start("sender", ["transfers", "--all"])?
         std.sys.Clock.sleep(std.time.millis(4200))
+        move waiting
     }
+    defer stop(move status)
+    require(status.wait_within(8 * SECOND)? == .Some(.Code { code: 0 }), "read status after account lock release")?
+    require(lab.cli("sender", ["init"])? == sender, "same identity after account contention")?
     require(worker.try_wait()?.is_none() && directory.try_wait()?.is_none(), "services survived lock contention")?
     require(lab.cli("reader", ["directory", "lookup", "john"])?.contains(reader), "lookup after lock release")?
     let _ = lab.cli("reader", ["directory", "withdraw", "john"])?

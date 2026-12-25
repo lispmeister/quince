@@ -1,0 +1,60 @@
+namespace quince_e2e
+
+// Start with an active session, then remove its path. No new grants,
+// manual retries, restarts or configuration changes on the two clients.
+priv fn outage(lab: Lab, seller: str, buyer: str, mut b: std.sys.IoChild,
+    mut relay: std.sys.IoChild, ports: [str], gateway: u32, direct: bool)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let route = if direct { "direct" } else { "relay" }
+    let size = 96u64
+    blocks("${lab.home}/seller/media/report.pdf", size, true)?
+    let offer = lab.cli("seller", ["enqueue", buyer.clone(), "Outage", "File", "--file", "report.pdf"])?
+    require(ready(mut b, "route ")? == route, "original $route connection")?
+    let first = progress(lab, MIB, false)?
+    let id = field(first, "id")?
+    let mime = lab.cli("buyer", ["read", offer[7..].clone()])?
+    if direct {
+        let _ = tool(gateway, "ip", ["link", "set", "wan0", "down"])?
+    } else {
+        require((try std.sys.Process.kill(relay.pid().to_u64(), 9)).is_ok(), "terminate isolated relay")?
+        require(relay.wait_within(5 * SECOND)?.is_some(), "relay stopped")?
+    }
+    std.sys.Clock.sleep(std.time.millis(1200))
+    let snapshot = number(progress(lab, 1, false)?, "verified")?
+    let note = lab.cli("seller", ["enqueue", buyer.clone(), "Offline", "Queued during an outage"])?
+    std.sys.Clock.sleep(std.time.millis(6100))
+    require(snapshot >= MIB && snapshot < size * MIB && number(progress(lab, 1, false)?, "verified")? == snapshot,
+        "partial checkpoint during outage")?
+    require(!lab.cli("buyer", ["inbox"])?.contains(note[7..]), "unexpected route while offline")?
+    require(!std.sys.Fs.exists("${lab.home}/buyer/media/$seller/report.pdf")?, "premature publication during outage")?
+    std.sys.Stdio.write_out("Restoring $route after interruption at $snapshot bytes\n")?
+    if direct {
+        let _ = tool(gateway, "ip", ["address", "del", "192.0.2.2/24", "dev", "wan0"])?
+        let _ = tool(gateway, "ip", ["address", "add", "192.0.2.4/24", "dev", "wan0"])?
+        network_policy(lab.home, 1, gateway, "moved")?
+        let _ = tool(gateway, "ip", ["link", "set", "wan0", "up"])?
+        recovered(lab, seller, id, mut b, route, size, snapshot)?
+    } else {
+        let again = lab.start("relay", ["relay-serve", "192.0.2.1", ports[0].clone(), ports[1].clone()])?
+        defer stop(move again)
+        require(ready(mut again, "")? == "${ports[0]} ${ports[1]}", "same relay ports")?
+        recovered(lab, seller, id, mut b, route, size, snapshot)?
+        let _ = lab.wait_for("buyer", ["inbox"], note[7..])?
+    }
+    let inbox = lab.wait_for("buyer", ["inbox"], note[7..])?
+    require(inbox.lines().len() == 2 && lab.cli("buyer", ["read", offer[7..].clone()])? == mime, "single original message")?
+    let _ = lab.wait_for("seller", ["queue", "status", note[7..].clone()], "\"sent\"")?
+    std.sys.Stdio.write_out("PASS $route automatic file and mail recovery after outage\n")?
+}
+
+priv fn recovered(lab: Lab, seller: str, id: str, mut b: std.sys.IoChild, route: str, size: u64, snapshot: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+{
+    let next = progress(lab, snapshot + 1, false)?
+    require(field(next, "id")? == id && ready(mut b, "route ")? == route, "resumed original route and ID")?
+    let final = progress(lab, size * MIB, true)?
+    require(field(final, "id")? == id && field(final, "state")? == "complete", "same ID through receipt")?
+    require(!std.sys.Fs.exists("${lab.home}/seller/transfers/$id.part")?, "snapshot cleanup")?
+    blocks("${lab.home}/buyer/media/$seller/report.pdf", size, false)?
+}

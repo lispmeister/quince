@@ -1,0 +1,108 @@
+namespace quince_e2e
+
+priv struct SoakPeer {
+    name: str
+    key: str
+}
+
+priv fn soak_receipt(lab: Lab, account: str, message: str) -> str
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError }
+{
+    let until = std.sys.Clock.now() + 60 * SECOND
+    while std.sys.Clock.now() < until {
+        let rows = lab.cli(account, ["transfers", "--all"])?
+        for row in rows.lines() {
+            if field(row, "message")? != message || !row.contains("\"receipt\":true") { continue }
+            require(field(row, "state")? == "complete" && number(row, "verified")? == MIB + 13, "soak receipt")?
+            let id = field(row, "id")?
+            for suffix in ["part", "hashes"] {
+                require(!std.sys.Fs.exists("${lab.home}/$account/transfers/$id.$suffix")?, "soak residue")?
+            }
+            return move id
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fail std.sys.io(.TimedOut, "$account file receipt for $message")
+}
+
+// The round number and direction distinguish each payload. Remove verified
+// test data so a long run exercises reservation release as well as delivery.
+priv fn soak_mail(lab: Lab, from: SoakPeer, to: SoakPeer, round: u64)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError }
+{
+    let attach = round % 10 == 0
+    let name = "test-$round.bin"
+    let path = "${lab.home}/${from.name}/media/$name"
+    let body = "Pulse $round from ${from.name}"
+    let args: Vec<str> = ["enqueue", to.key.clone(), "Soak", body.clone()]
+    if attach {
+        let content = std.Vec.filled(MIB + 13, (round % 256).to_u8())
+        content[0] = (round / 256).to_u8()
+        content[MIB + 12] = if from.name == "east" { 1u8 } else { 2u8 }
+        std.sys.Fs.write(path, content)?
+        args.push("--file")
+        args.push(name.clone())
+    }
+    let job = lab.cli(from.name, args)?
+    require(job.starts_with("queued ") && job.len() == 39, "soak queue")?
+    let id = job[7..].clone()
+    let _ = lab.wait_for(from.name, ["queue", "status", id.clone()], "\"sent\"")?
+    require(lab.wait_for(to.name, ["inbox"], id)? == id, "single delivery of $body")?
+    let mail = lab.cli(to.name, ["read", id.clone()])?
+    require(mail.contains("X-Quince-Signature: ") && mail.contains(body), "signed $body")?
+    if attach {
+        require(mail.contains("quince:/media/$name") && mail.len() < MIB, "out-of-band $body")?
+        let received = soak_receipt(lab, to.name, id)?
+        require(soak_receipt(lab, from.name, id)? == received, "receipt pair for $body")?
+        let folder = "${lab.home}/${to.name}/media/${from.key}"
+        let target = "$folder/$name"
+        require(std.sys.Fs.list(folder)?.len() == 1 && std.sys.Fs.read(target)?.view_of() == std.sys.Fs.read(path)?.view_of(),
+            "published bytes for $body")?
+        std.sys.Fs.remove(target)?
+        std.sys.Fs.remove(path)?
+    }
+    let _ = lab.cli(to.name, ["remove", id])?
+    require(lab.cli(to.name, ["inbox"])?.is_empty() && lab.cli(from.name, ["queue"])?.is_empty(), "clean after $body")?
+}
+
+priv fn soak(lab: Lab, seconds: u64)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    require(seconds > 0 && seconds <= 259200, "choose a soak duration of 1 to 259200 seconds")?
+    let (a, b) = authorize_pair(lab, "east", "west")?
+    let east = SoakPeer { name: "east", key: move a }
+    let west = SoakPeer { name: "west", key: move b }
+    for key in [east.key.clone(), west.key.clone()] { let _ = lab.cli("seed", ["allow", key.clone()])? }
+    let seed = lab.start("seed", ["bootstrap", HOST, "0"])?
+    defer stop(move seed)
+    let port = ready(mut seed, "bootstrap ")?
+    lab.route(east.name, port)?
+    lab.route(west.name, port)?
+    let left = lab.start(east.name, ["run"])?
+    defer stop(move left)
+    let right = lab.start(west.name, ["run"])?
+    defer stop(move right)
+    let _ = ready(mut left, "registered ")?
+    let _ = ready(mut right, "registered ")?
+    let start = std.sys.Clock.now()
+    let until = start + seconds * SECOND
+    let cadence = if seconds < 600 { 2 * SECOND } else { 60 * SECOND }
+    let next = start
+    let round: u64 = 0
+    loop {
+        // Drain output and notice an early supervisor exit even between probes.
+        require(seed.wait_within(1000000)?.is_none() && left.wait_within(1000000)?.is_none() &&
+            right.wait_within(1000000)?.is_none(), "soak process exited after $round rounds")?
+        let now = std.sys.Clock.now()
+        if now >= until && round > 0 { break }
+        if now < next { std.sys.Clock.sleep(std.time.millis(250)); continue }
+        soak_mail(lab, east, west, round)?
+        soak_mail(lab, west, east, round)?
+        round += 1
+        if round == 1 || round % 10 == 0 {
+            std.sys.Stdio.write_out("Soak rounds completed $round in ${(std.sys.Clock.now() - start) / SECOND} seconds\n")?
+        }
+        next = now + cadence
+    }
+    std.sys.Stdio.write_out("PASS $seconds second soak, ${round * 2} messages and ${((round + 9) / 10) * 2} files\n")?
+}

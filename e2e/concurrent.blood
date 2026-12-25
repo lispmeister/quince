@@ -1,0 +1,87 @@
+namespace quince_e2e
+
+// Every node is both a source and a destination. All three send the same
+// basename with different bytes, concurrently under independent supervisors.
+priv fn concurrent(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let names = ["red", "green", "blue"]
+    let keys: Vec<str> = []
+    let ids: Vec<str> = []
+    for name in names {
+        let key = lab.cli(name, ["init"])?
+        let _ = lab.cli("ring", ["allow", key.clone()])?
+        keys.push(move key)
+    }
+    let seed = lab.start("ring", ["bootstrap", HOST, "0"])?
+    defer stop(move seed)
+    let port = ready(mut seed, "bootstrap ")?
+    let size = 24 * MIB
+    for i in 0..3 {
+        let from = names[i]
+        let to = names[(i + 1) % 3]
+        let key = keys[(i + 1) % 3]
+        lab.route(from, port)?
+        let _ = lab.cli(from, ["allow", key.clone()])?
+        let _ = lab.cli(to, ["allow", keys[i].clone()])?
+        std.sys.Fs.write("${lab.home}/$from/media/ring.bin", std.Vec.filled(size, (i + 1).to_u8()))?
+        let job = lab.cli(from, ["enqueue", key.clone(), "Ring", "From $from", "--file", "ring.bin"])?
+        require(job.starts_with("queued ") && job.len() == 39, "ring mail")?
+        ids.push(job[7..].clone())
+        flush(lab, from, to, key)?
+    }
+    let red = lab.start(names[0], ["run"])?
+    defer stop(move red)
+    let green = lab.start(names[1], ["run"])?
+    defer stop(move green)
+    let blue = lab.start(names[2], ["run"])?
+    defer stop(move blue)
+    let _ = ready(mut red, "registered ")?
+    let _ = ready(mut green, "registered ")?
+    let _ = ready(mut blue, "registered ")?
+    let until = std.sys.Clock.now() + 180 * SECOND
+    let peak: u64 = 0
+    let previous = [false, false, false]
+    loop {
+        require(std.sys.Clock.now() < until, "concurrent transfers deadline")?
+        let active: u64 = 0
+        let complete: u64 = 0
+        for i in 0..3 {
+            let from = names[i]
+            let rows = lab.cli(from, ["transfers", "--all"])?
+            require(rows.lines().len() == 2, "one incoming and one outgoing transfer at $from")?
+            for row in rows.lines() {
+                let outgoing = row.contains("\"outgoing\":true")
+                let source = if outgoing { i } else { (i + 2) % 3 }
+                require(field(row, "message")? == ids[source] && field(row, "sender")? == keys[source] &&
+                    field(row, "recipient")? == keys[(source + 1) % 3] && number(row, "total")? == size, "ring addresses")?
+                let verified = number(row, "verified")?
+                if !outgoing {
+                    // Require active partials across two consecutive sweeps.
+                    let pulling = verified > 0 && verified < size && field(row, "state")? == "active"
+                    if previous[i] && pulling { active += 1 }
+                    previous[i] = pulling
+                }
+                if !row.contains("\"receipt\":true") { continue }
+                require(verified == size && field(row, "state")? == "complete", "ring receipt")?
+                let id = field(row, "id")?
+                for suffix in ["part", "hashes"] {
+                    require(!std.sys.Fs.exists("${lab.home}/$from/transfers/$id.$suffix")?, "ring residue")?
+                }
+                complete += 1
+            }
+        }
+        if active > peak { peak = active }
+        if complete == 6 { break }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    require(peak >= 2, "transfers did not overlap")?
+    for i in 0..3 {
+        let to = names[(i + 1) % 3]
+        let dir = "${lab.home}/$to/media/${keys[i]}"
+        require(lab.cli(to, ["inbox"])? == ids[i] && std.sys.Fs.list(dir)?.len() == 1, "ring publication at $to")?
+        let expected = std.Vec.filled(size, (i + 1).to_u8())
+        require(std.sys.Fs.read("$dir/ring.bin")?.view_of() == expected.view_of(), "ring bytes at $to")?
+    }
+    std.sys.Stdio.write_out("PASS three supervisors trading distinct 24 MiB files, $peak concurrent pulls, six receipts\n")?
+}

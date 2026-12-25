@@ -1,0 +1,25 @@
+[Unit]
+Description=Quince blind relay for two concurrent pairs
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/quince-relay/id
+ConditionPathExists=/var/lib/quince-relay/id_pub
+
+[Service]
+Type=exec
+User=quince-relay
+Group=quince-relay
+StateDirectory=quince-relay
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/quince /var/lib/quince-relay relay-serve 0.0.0.0 41501 41502 2
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

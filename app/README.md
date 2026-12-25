@@ -190,11 +190,16 @@ A native relay uses two ports. Set `relay` to an object containing `publicKey`,
 `host`, `port` and `ownerPort`. Authorize both endpoints
 in its account, then run `./quince ./.quince/relay relay-serve 192.0.2.1 41501 41502`.
 Use `port` 41501 and `ownerPort` 41502. The mail receiver supplies the
-pairing token and connects to the owner port. The relay handles one pair
-at a time. Between pairs it reloads contacts, resets the session and
+pairing token and connects to the owner port. By default a relay handles
+one pair at a time. Between pairs it reloads contacts, resets the session and
 reopens the same two ports. The first accepted connection starts a fresh
 60-second session budget. For a single pair, use `relay-live` with
 the same arguments.
+
+For several pairs, use `relay-serve IP PORT OWNER_PORT SLOTS` and set
+`relay.slots` on both clients. Choose 1 to 16 slots and allow two UDP
+ports per slot. The [relay pilot guide](../docs/relay-pilot.md) covers
+port selection, collisions, grants and monitoring.
 
 The peers authenticate through Noise, exchange a fresh pairing credential
 inside that session and try the observed mapping. When endpoint-dependent

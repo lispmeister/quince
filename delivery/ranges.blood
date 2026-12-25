@@ -1,0 +1,48 @@
+namespace quince_delivery
+
+// QFILE-RANGE/4 is an optional extension to QFILE/1. The low 16 bits
+// select the first missing chunk. Bits 16..17 encode the number of
+// additional contiguous chunks. All other bits are reserved for controls.
+// No length comes from the stream. The signed offer determines every byte.
+priv const RANGE_STEP: u64 = 65536
+priv const RANGE_LIMIT: u64 = 4
+
+@derive(Copy)
+priv struct FileRange {
+    first: u64
+    count: u64
+    bytes: u64
+}
+
+priv fn file_range(size: u64, op: u64) -> Option<FileRange> {
+    if op >= RANGE_STEP * RANGE_LIMIT { return .None }
+    let first = op % RANGE_STEP
+    let extra = op / RANGE_STEP
+    let .Some(end) = chunk_bytes(size, first + extra) else { return .None }
+    .Some(FileRange { first, count: extra + 1, bytes: extra * quince_mail.FILE_CHUNK + end })
+}
+
+priv fn range_request(missing: [u64], at: u64, ranges: bool) -> u64 {
+    let count: u64 = 1
+    while ranges && count < RANGE_LIMIT && at + count < missing.len() &&
+          missing[at + count] == missing[at] + count {
+        count += 1
+    }
+    missing[at] + (count - 1) * RANGE_STEP
+}
+
+test "QFILE: ranges are bounded by signed size and never span a verified hole" {
+    let chunk = quince_mail.FILE_CHUNK
+    let indices = [2u64, 3, 4, 5, 6, 8, 9]
+    assert range_request(indices, 0, false) == 2
+    assert range_request(indices, 0, true) == 2 + 3 * RANGE_STEP
+    assert range_request(indices, 3, true) == 5 + RANGE_STEP
+    assert range_request(indices, 4, true) == 6
+    let last = file_range(9 * chunk + 13, range_request(indices, 5, true)).get()?
+    assert last.first == 8 && last.count == 2 && last.bytes == chunk + 13
+    assert file_range(2 * chunk, 1 + RANGE_STEP).is_none()
+    for op in [FILE_PREPARE, FILE_RECEIPT, FILE_CANCEL, 16384, 4 * RANGE_STEP, std.u64.MAX] {
+        assert file_range(quince_mail.MAX_FILE_BYTES, op).is_none()
+    }
+    assert file_range(4 * chunk, 3 * RANGE_STEP).get()?.bytes == 4 * chunk
+}

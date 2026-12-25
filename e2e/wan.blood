@@ -1,0 +1,318 @@
+namespace quince_e2e
+
+// Each driver owns only its local disposable account. The two processes
+// exchange public keys through the operator. Every other message and all
+// attachment bytes must arrive through Quince.
+priv struct FilePair {
+    key: str
+    remote: str
+    mib: u64
+    until: u64
+}
+
+@derive(std.Json)
+priv struct FileRecord {
+    id: str
+    message: str
+    sender: str
+    recipient: str
+    name: str
+    total: u64
+    verified: u64
+    state: str
+    path: str
+    outgoing: bool
+    receipt: bool
+}
+
+priv const OUTWARD: str = "outward.bin"
+priv const RETURNED: str = "returned.bin"
+
+priv fn wan_config(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let relay = std.sys.Env.var("QUINCE_TEST_RELAY")
+    if std.sys.Env.var("QUINCE_TEST_SEED_PORT") is .Some(port) {
+        let n = std.num.parse_u64(port) ?? 0
+        require(relay.is_none() && n > 0 && n <= 65535, "expected only a loopback seed port")?
+        lab.route("cara", "$n")?
+        std.sys.Stdio.write_out("Using a private loopback seed\n")?
+        return
+    }
+    let file = "${lab.home}/wan.json"
+    let config = r#"{"username":"cara","httpPort":0,"smtpPort":0,"pop3Port":0,"publicDht":true"#
+    if relay is .Some(spec) {
+        let .Ok(doc) = try std.json.Doc.parse(spec) else { fail std.sys.io(.Invalid, "relay JSON") }
+        require(doc.root().is_object(), "expected a relay object")?
+        config.push(",\"relay\":$spec")
+    }
+    config.push("}")
+    std.sys.Fs.write(file, std.bytes.of_str(config))?
+    let _ = lab.cli("cara", ["configure", file])?
+    std.sys.Stdio.write_out("Using public HyperDHT with disposable identities\n")?
+}
+
+// The local agent and the DHT listener start independently. They can
+// announce readiness in either order or in a single pipe read.
+priv fn wan_ready(mut service: std.sys.IoChild) -> Ports needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + 40 * SECOND
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 65536 && std.sys.Clock.now() < until {
+        if service.read_stdout_within(mut bytes, 20 * SECOND)? == 0 { break }
+        let .Ok(log) = try bytes.to_str() else { break }
+        if !log.contains("registered ") || !log.ends_with("\n") { continue }
+        for line in log.lines() {
+            if !line.starts_with("{") { continue }
+            let .Ok(bound) = try std.json.decode<Ports>(line) else { continue }
+            std.sys.Stdio.write_out("Registered and ready for mail\n")?
+            return bound
+        }
+    }
+    fail std.sys.io(.TimedOut, "client ports and DHT registration")
+}
+
+priv fn wan_finish(mut service: std.sys.IoChild, first: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError }
+{
+    require(service.try_wait()?.is_none(), "pair service exited early")?
+    require((try std.sys.Process.kill(service.pid().to_u64(), 15)).is_ok(), "terminate pair supervisor")?
+    require(service.wait_within(55 * SECOND)? == .Some(.Code { code: 0 }), "pair service shutdown")?
+    let bytes = std.bytes.Bytes.new()
+    while service.read_stdout_some(mut bytes)? > 0 {}
+    let .Ok(log) = try bytes.to_str() else { fail std.sys.io(.Invalid, "pair routes") }
+    let direct: u64 = if first == "direct" { 1 } else { 0 }
+    let relay: u64 = if first == "relay" { 1 } else { 0 }
+    for line in log.lines() {
+        if line == "route direct" { direct += 1 }
+        if line == "route relay" { relay += 1 }
+    }
+    std.sys.Stdio.write_out("Outbound sessions direct $direct, relay $relay\n")?
+}
+
+priv fn wan_submit(lab: Lab, pair: FilePair, port: u16, name: str) -> str
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let grant = lab.cli("cara", ["stage", pair.remote.clone(), name.clone()])?
+    require(grant.len() == 32, "SMTP stage grant")?
+    let token = lab.cli("cara", ["token"])?
+    let fd = submit_data(port, token, pair.remote)?
+    defer std.sys.Net.close_quiet(move fd)
+    let header = "Subject: Cross-network file\r\nX-Quince-Stage: $grant\r\nContent-Type: text/plain\r\n"
+    let data = "$header\r\nquince:/media/$name\r\n."
+    let response = exchange(fd, data, "250 Queued as ")?
+    require(response == "250 Queued as $grant", "SMTP queue ID differs from grant")?
+    let _ = exchange(fd, "QUIT", "221")?
+    std.sys.Stdio.write_out("Staged SMTP offer $name (${pair.mib} MiB)\n")?
+    move grant
+}
+
+priv fn wan_pop(lab: Lab, port: u16, id: str, raw: str)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let token = lab.cli("cara", ["token"])?
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = exchange(fd, "", "+OK")?
+    let _ = exchange(fd, "USER cara", "+OK")?
+    let _ = exchange(fd, "PASS $token", "+OK")?
+    std.sys.Net.send(fd, "UIDL\r\n")?
+    let ids = receive(fd, "\r\n.\r\n")?
+    let slot: u64 = if ids.contains("\r\n1 $id\r\n") { 1 } else { 2 }
+    require(ids.contains("\r\n$slot $id\r\n"), "POP3 offer UIDL")?
+    std.sys.Net.send(fd, "RETR $slot\r\n")?
+    let response = receive(fd, "\r\n.\r\n")?
+    require(response.starts_with("+OK ") && response.contains(raw), "POP3 signed offer")?
+    let _ = exchange(fd, "QUIT", "+OK")?
+}
+
+priv fn wan_record(lab: Lab, pair: FilePair, outbound: bool) -> Option<FileRecord>
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let rows = lab.cli("cara", ["transfers", "--all"])?
+    let selected: Option<FileRecord> = .None
+    let sender = if outbound { pair.key.clone() } else { pair.remote.clone() }
+    let receiver = if outbound { pair.remote.clone() } else { pair.key.clone() }
+    let name = if sender < receiver { OUTWARD } else { RETURNED }
+    for row in rows.lines() {
+        if row.is_empty() { continue }
+        let .Ok(item) = try std.json.decode<FileRecord>(row) else { fail std.sys.io(.Invalid, "transfer JSON") }
+        if item.outgoing != outbound { continue }
+        require(selected.is_none(), "duplicate transfer")?
+        require(item.id.len() == 32 && item.message.len() == 32, "transfer IDs")?
+        require(item.total == pair.mib * MIB && item.verified <= item.total, "matching transfer size on both hosts")?
+        require(item.name == name && item.sender == sender && item.recipient == receiver, "file routing")?
+        require(item.state != "failed" && item.state != "cancelled", "unexpected transfer state ${item.state}")?
+        selected = .Some(move item)
+    }
+    move selected
+}
+
+priv fn wan_wait(lab: Lab, pair: FilePair, outbound: bool, minimum: u64) -> FileRecord
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let report = std.sys.Clock.now() + 15 * SECOND
+    let prior: u64 = 0
+    while std.sys.Clock.now() < pair.until {
+        if wan_record(lab, pair, outbound)? is .Some(row) {
+            require(row.verified >= prior, "lost verified progress")?
+            prior = row.verified
+            if row.verified >= minimum && (minimum < row.total || row.receipt) { return move row }
+            if std.sys.Clock.now() >= report {
+                std.sys.Stdio.write_out("${row.name} verified ${row.verified} of ${row.total}\n")?
+                report = std.sys.Clock.now() + 15 * SECOND
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(if minimum < pair.mib * MIB { 20 } else { 200 }))
+    }
+    fail std.sys.io(.TimedOut, "pair checkpoint $minimum, last verified $prior")
+}
+
+// Revoke before stopping so any already-open pull must also check policy.
+// No new authorization is possible until the driver restarts the service.
+priv fn wan_pause(lab: Lab, pair: FilePair) -> (FileRecord, str)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let service = lab.start("cara", ["run"])?
+    defer stop(move service)
+    let clients = wan_ready(mut service)?
+    let offer = wan_wait(lab, pair, false, 0)?
+    let mime = lab.cli("cara", ["read", offer.message.clone()])?
+    require(mime.contains("X-Quince-Signature: ") && mime.contains("quince:/media/$OUTWARD"), "signed file reference")?
+    wan_pop(lab, clients.pop_port, offer.message, mime)?
+    let active = wan_wait(lab, pair, false, MIB)?
+    require(active.verified < active.total, "choose a larger test file for interruption")?
+    let _ = lab.cli("cara", ["disallow", pair.remote.clone()])?
+    let paused = wan_wait(lab, pair, false, active.verified)?
+    require(paused.id == offer.id && paused.state == "blocked" && paused.verified < paused.total, "revocation")?
+    let _ = lab.expect("cara", ["transfers", "resume", paused.id.clone()], 1)?
+    let _ = lab.expect("cara", ["enqueue", pair.remote.clone(), "Blocked", "Denied"], 1)?
+    wan_finish(mut service, "")?
+    std.sys.Stdio.write_out("Stopped on revocation at ${paused.verified} bytes\n")?
+    (move paused, move mime)
+}
+
+priv fn wan_sent(lab: Lab, id: str)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let until = std.sys.Clock.now() + 150 * SECOND
+    let reason = ""
+    while std.sys.Clock.now() < until {
+        let row = lab.cli("cara", ["queue", "status", id.clone()])?
+        if field(row, "state")? == "sent" { return }
+        reason = field(row, "reason")?
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    fail std.sys.io(.TimedOut, "paired message delivery $reason")
+}
+
+priv fn wan_received(lab: Lab, pair: FilePair, client: Ports, row: FileRecord) -> str
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let mime = lab.cli("cara", ["read", row.message.clone()])?
+    require(mime.len() < MIB && mime.contains("X-Quince-Signature: ") &&
+        !mime.contains("X-Quince-Stage:") && mime.contains("application/vnd.quince.files+json") &&
+        mime.contains("quince:/media/${row.name}"), "signed out-of-band manifest")?
+    wan_pop(lab, client.pop_port, row.message, mime)?
+    require(row.state == "complete" && row.receipt && row.path == "media/${pair.remote}/${row.name}", "published file")?
+    blocks("${lab.home}/cara/${row.path}", pair.mib, false)?
+    std.sys.Stdio.write_out("Verified ${row.total} bytes and ${mime.len()}-byte signed POP3 message\n")?
+    move mime
+}
+
+priv fn wan_source(lab: Lab, pair: FilePair, id: str, started: u64)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let done = wan_wait(lab, pair, true, pair.mib * MIB)?
+    require(done.message == id && done.state == "complete" && done.receipt, "outgoing receipt")?
+    let prefix = "${lab.home}/cara/transfers/${done.id}"
+    require(!std.sys.Fs.exists("$prefix.part")? && !std.sys.Fs.exists("$prefix.hashes")?, "source cleanup")?
+    let ms = (std.sys.Clock.now() - started) / 1000000
+    std.sys.Stdio.write_out("${done.name} received confirmation for ${done.total} bytes in $ms ms\n")?
+}
+
+priv fn wan_first(lab: Lab, pair: FilePair)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    blocks("${lab.home}/cara/media/$OUTWARD", pair.mib, true)?
+    let service = lab.start("cara", ["run"])?
+    defer stop(move service)
+    let clients = wan_ready(mut service)?
+    let start = std.sys.Clock.now()
+    let id = wan_submit(lab, pair, clients.smtp_port, OUTWARD)?
+    wan_sent(lab, id)?
+    let messages = ""
+    let until = std.sys.Clock.now() + 240 * SECOND
+    while std.sys.Clock.now() < until {
+        messages = lab.cli("cara", ["inbox"])?
+        if !messages.is_empty() { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    require(messages.len() == 32, "concurrent mail delivery")?
+    let note = lab.cli("cara", ["read", messages])?
+    require(note.contains("X-Quince-Signature: ") && note.ends_with("Delivery during file transfer"), "signed concurrent mail")?
+    let at = wan_wait(lab, pair, true, 0)?
+    require(at.verified < at.total, "mail delayed until after file transfer")?
+    std.sys.Stdio.write_out("Concurrent mail arrived at ${at.verified} of ${at.total} bytes\n")?
+    wan_source(lab, pair, id, start)?
+    let returned = wan_wait(lab, pair, false, pair.mib * MIB)?
+    let _ = wan_received(lab, pair, clients, returned)?
+    require(lab.cli("cara", ["inbox"])?.lines().len() == 2, "one note and one return offer")?
+    wan_finish(mut service, "")?
+}
+
+priv fn wan_second(lab: Lab, pair: FilePair)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let (checkpoint, signed) = wan_pause(lab, pair)?
+    let service = lab.start("cara", ["run"])?
+    defer stop(move service)
+    let clients = wan_ready(mut service)?
+    let path = "${lab.home}/cara/media/${pair.remote}/$OUTWARD"
+    let restored = wan_wait(lab, pair, false, 0)?
+    require(restored.state == "blocked" && restored.verified == checkpoint.verified && restored.id == checkpoint.id &&
+        !std.sys.Fs.exists(path)?, "stable unpublished checkpoint")?
+    let _ = lab.cli("cara", ["allow", pair.remote.clone()])?
+    let _ = lab.cli("cara", ["transfers", "resume", checkpoint.id.clone()])?
+    let queued = lab.cli("cara", ["enqueue", pair.remote.clone(), "Concurrent", "Delivery during file transfer"])?
+    require(queued.starts_with("queued ") && queued.len() == 39, "concurrent queue ID")?
+    wan_sent(lab, queued[7..].clone())?
+    let done = wan_wait(lab, pair, false, pair.mib * MIB)?
+    require(done.id == checkpoint.id && done.message == checkpoint.message &&
+        lab.cli("cara", ["inbox"])? == done.message, "single original offer after restart")?
+    require(wan_received(lab, pair, clients, done)? == signed, "signed message unchanged")?
+    require(std.sys.Fs.copy_file(path, "${lab.home}/cara/media/$RETURNED")? == done.total, "return copy")?
+    let start = std.sys.Clock.now()
+    let id = wan_submit(lab, pair, clients.smtp_port, RETURNED)?
+    wan_sent(lab, id)?
+    wan_source(lab, pair, id, start)?
+    wan_finish(mut service, "")?
+}
+
+priv fn pair_files(lab: Lab, mib: u64)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError }
+{
+    require(mib >= 4 && mib <= 256, "pair file size must be 4 to 256 MiB")?
+    let key = lab.cli("cara", ["init"])?
+    std.sys.Stdio.write_out("Disposable public key $key\nEnter the other test key\n")?
+    let input = std.bytes.Bytes.new()
+    while input.len() < 65 {
+        if std.sys.Stdio.read_in(mut input)? == 0 { break }
+        if std.bytes.find(input, 0, input.len(), "\n") < input.len() { break }
+    }
+    let .Ok(raw) = try input.to_str() else { fail std.sys.io(.Invalid, "key") }
+    let peer = raw.trim()
+    require(peer.len() == 64 && peer != key && peer == std.text.ascii_lower_str(peer), "other disposable lowercase key")?
+    wan_config(lab)?
+    wan_run(lab, key, peer, mib)?
+}
+
+priv fn wan_run(lab: Lab, key: str, peer: str, mib: u64)
+    needs { std.sys.Process, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let _ = lab.cli("cara", ["allow", peer.clone()])?
+    let first = key < peer
+    let pair = FilePair { key: key.clone(), remote: peer.clone(), mib, until: std.sys.Clock.now() + (300 + 40 * mib) * SECOND }
+    if first { wan_first(lab, pair)? }
+    else { wan_second(lab, pair)? }
+    std.sys.Stdio.write_out("PASS $mib MiB pair via SMTP, POP3, QFILE, revocation, restart and receipts\n")?
+}

@@ -54,11 +54,11 @@ priv fn exchange(fd: std.os.Fd, command: str, reply: str) -> str
     text.trim()
 }
 
-priv fn submit(port: u16, token: str, recipient: str) -> str
+priv fn submit_data(port: u16, token: str, recipient: str) -> std.os.Fd
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
 {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
     let _ = exchange(fd, "", "220")?
     std.sys.Net.send(fd, "EHLO localhost\r\n")?
     let _ = receive(fd, "250 AUTH PLAIN LOGIN\r\n")?
@@ -67,6 +67,14 @@ priv fn submit(port: u16, token: str, recipient: str) -> str
     let _ = exchange(fd, "MAIL FROM:<cara@local.test>", "250")?
     let _ = exchange(fd, "RCPT TO:<user@$recipient.quincemail.com>", "250")?
     let _ = exchange(fd, "DATA", "354")?
+    move fd
+}
+
+priv fn submit(port: u16, token: str, recipient: str) -> str
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    let fd = submit_data(port, token, recipient)?
+    defer std.sys.Net.close_quiet(move fd)
     let headers = "Subject: Reply\r\nIn-Reply-To: <first@a> (parent)\r\n <second@b>\r\n"
     let sent = exchange(fd, "${headers}\r\n..hello\r\n.", "250 Queued as ")?
     let _ = exchange(fd, "QUIT", "221")?

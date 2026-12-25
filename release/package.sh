@@ -44,6 +44,8 @@ cp release/USAGE.md "$tree/README.md"
 cp config.example.json "$tree/"
 mkdir "$tree/docs"
 cp docs/native-files.md docs/native-peers.md "$tree/docs/"
+sed -E "s@]\\(\\.\\./e2e/@]($source_url/e2e/@g" docs/relay-pilot.md > "$tree/docs/relay-pilot.md"
+cp docs/quince-relay.service "$tree/docs/"
 
 while read -r _ path; do
   mkdir -p "$tree/licenses/$path"

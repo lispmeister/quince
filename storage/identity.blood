@@ -40,8 +40,22 @@ priv fn create_identity(dir: std.os.DirFd, mut seed: [u8; 32]) -> bool needs { s
 /// Only a completely absent pair may create a new identity. Callers must
 /// wipe seed after use. A failed load always leaves the output zeroed.
 pub fn identity(root: str, mut seed: [u8; 32]) -> bool needs { std.os.Libc, std.sys.Random } {
+    load_identity(root, mut seed, 1000) ?? false
+}
+
+/// A new CLI process can wait through several consecutive checkpoint
+/// writes. Keep the shorter lock budget of the running service unchanged.
+pub fn startup_identity(root: str, mut seed: [u8; 32]) -> bool
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno }
+{
+    load_identity(root, mut seed, 5000)?
+}
+
+priv fn load_identity(root: str, mut seed: [u8; 32], attempts: u64) -> bool
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno }
+{
     std.mem.volatile_zero(mut seed)
-    let .Ok(dir) = try locked(root) else { return false }
+    let dir = locked_for(root, attempts)?
     defer std.os.DirFd.close_quiet(move dir)
     let .Ok(media) = try folder(dir, "media") else { return false }
     std.os.DirFd.close_quiet(move media)

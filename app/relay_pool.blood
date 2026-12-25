@@ -1,0 +1,110 @@
+namespace quince
+
+// A native relay binds one UDP port for each role in a pair. Bound both
+// the number of workers and the entire set of operator-authorized ports.
+priv const MAX_RELAY_SLOTS: u64 = 16
+
+priv fn relay_range(port: u16, owner: u16, slots: u64) -> bool {
+    if slots == 1 { return true }
+    if slots == 0 || slots > MAX_RELAY_SLOTS || port == 0 || owner == 0 { return false }
+    let lower = std.num.min(port, owner).to_u64()
+    let upper = std.num.max(port, owner).to_u64()
+    let offset = 2 * (slots - 1)
+    if upper + offset > 65535 { return false }
+    // Same-parity ranges may not overlap, even in different roles.
+    (upper - lower) % 2 == 1 || lower + offset < upper
+}
+
+priv fn relay_count(args: [str]) -> u64 {
+    if args.len() == 4 { return 1 }
+    if args.len() != 5 || args[0] != "relay-serve" { return 0 }
+    let slots = std.num.parse_u64(args[4]) ?? 0
+    let .Some(a) = port(args[2]) else { return 0 }
+    let .Some(b) = port(args[3]) else { return 0 }
+    if relay_range(a, b, slots) { slots } else { 0 }
+}
+
+// Both peers learn the same fresh token inside the authenticated handshake.
+// Derive the selector without putting token bytes on the network. A busy
+// slot causes a normal queue retry with a fresh token and no changed pin.
+priv fn relay_port(spec: RelaySettings, token: [u8; 32], owner: bool) -> u16 {
+    let base = if owner && spec.ownerPort != 0 { spec.ownerPort } else { spec.port }
+    if spec.slots == 1 { return base }
+    let hashed = std.crypto.sha256(token)
+    let slot = std.bytes.load_u32_le(hashed, 0).to_u64() % spec.slots
+    (base.to_u64() + 2 * slot).to_u16()
+}
+
+priv struct RelayPool {
+    total: u64
+    bound: std.sync.Atomic<u64>
+    failed: std.sync.Atomic<bool>
+}
+
+// Announce only when every pair is bound. Fail startup if one listener
+// cannot bind or if the host cannot schedule all requested workers.
+priv fn start_slot(pool: RelayPool, args: [str], first: u16, second: u16)
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError }
+{
+    if pool.total == 1 {
+        std.sys.Stdio.write_out("$first $second\n")?
+        return
+    }
+    let until = std.sys.Clock.now() + 5000000000
+    if pool.bound.fetch_add(1, .AcqRel) + 1 == pool.total {
+        std.sys.Stdio.write_out("${args[2]} ${args[3]} ${pool.total}\n")?
+    }
+    while pool.bound.load(.Acquire) < pool.total {
+        if pool.failed.load(.Acquire) || std.sys.Clock.now() >= until {
+            fail std.sys.io(.Invalid, "relay pool startup")
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+priv fn relay(root: str, seed: [u8; 32], args: [str]) -> u8
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let count = relay_count(args)
+    if count == 0 { return 2 }
+    let pool = RelayPool { total: count, bound: std.sync.Atomic.new(0u64), failed: std.sync.Atomic.new(false) }
+    if count == 1 { return serve_slot(root, seed, args, pool, 0)? }
+    let _ = std.tasks.for_n_bounded(count, count) { i =>
+        let status = serve_slot(root, seed, args, pool, i) ?? 1
+        pool.failed.store(true, .Release)
+        status
+    }
+    // Persistent workers only return on fatal errors.
+    1
+}
+
+test "relay pools reject overlapping, absent and overflowing UDP ranges" {
+    assert relay_range(41501, 41502, 16)
+    assert relay_range(41502, 41501, 16)
+    assert relay_range(100, 104, 2)
+    assert relay_range(65533, 65532, 2)
+    assert !relay_range(65534, 65532, 2)
+    assert !relay_range(65534, 65533, 2)
+    assert !relay_range(100, 102, 2)
+    assert !relay_range(100, 100, 3)
+    assert !relay_range(0, 100, 2)
+    assert !relay_range(100, 0, 2)
+    assert !relay_range(100, 101, 0)
+    assert !relay_range(100, 101, 17)
+    assert relay_count(["relay", "127.0.0.1", "0", "0", "2"]) == 0
+    assert relay_count(["relay-serve", "127.0.0.1", "5000", "5001", "2"]) == 2
+}
+
+test "relay peers choose corresponding pinned ports for each pairing" {
+    let spec = RelaySettings { publicKey: "", host: "127.0.0.1", port: 4000, ownerPort: 4001, slots: 4 }
+    let used = Set.new<u16>()
+    for i in 0..64 {
+        let token = [i.to_u8(); 32]
+        let client = relay_port(spec, token, false)
+        assert client >= 4000 && client <= 4006 && client % 2 == 0
+        assert relay_port(spec, token, true) == client + 1
+        let _ = used.insert(client)
+    }
+    assert used.len() == 4
+}

@@ -135,7 +135,14 @@ verification.
 QFILE/1 uses 256 KiB chunks and BLAKE2b-256 digests. Up to 32 attachments
 can share a message. The out-of-band files can total up to 4 GiB. Only
 the signed manifest and MIME content count toward the 10 MiB mail limit.
-The data stream uses 16 KiB records. A six-second idle timer advances
+The data stream uses 16 KiB records. Peers that advertise `QFILE-RANGE/4`
+can serve up to four contiguous missing chunks per request. Other native
+QFILE/1 peers continue with single chunks. Each complete chunk is checked
+and saved independently, including when a later chunk in the range is
+interrupted. Revoking a grant stops further requests. Data already queued
+on the connection may still arrive.
+
+A six-second idle timer advances
 with the transfer, within each bounded connection. A link too slow to
 finish even one 256 KiB chunk within the session budget cannot progress.
 Retry on a faster route. Allow room for a private copy on each side. The account budget is 16 GiB

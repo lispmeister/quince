@@ -58,3 +58,10 @@ test "QFILE: exact data echo, bounded records, and no bytes after completion" {
     let huge = std.Vec.filled(RECORD_BYTES + 1, 0u8)
     assert !append_file_reply(mut reply, command, quince_mail.FILE_CHUNK, huge)
 }
+
+test "QFILE: range support is explicit and independent of file support" {
+    assert advertised("220 QFILE/1 QFILE-RANGE/4\r\n", "QFILE-RANGE/4")
+    assert !advertised("220 QFILE/1 QFILE-RANGE/40\r\n", "QFILE-RANGE/4")
+    assert !advertised("220 QFILE/1\r\n", "QFILE-RANGE/4")
+    assert !file_greeting("220 QFILE-RANGE/4\r\n")
+}

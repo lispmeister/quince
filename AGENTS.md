@@ -50,6 +50,11 @@ Follow the [tested commands](README.md#test-features-on-exedev) and the
   Run `--pair` on both hosts to verify direct mail and a reply. Exchange
   only the printed public keys. Record both exit statuses in the ticket.
   The single-host `--public-delivery` test can fall back to a blind relay.
+- For attachments, use the [two-host Blood driver](e2e/WAN.md). After
+  verifying both binaries in the VM's `~/quince-test`, run
+  `./quince-e2e ./quince --pair-ssh "$host" 20` locally. Require both
+  confirmations and record the interruption point and reported routes.
+  Keep public tests opt-in. Use `--pair-local 20` for offline checks.
 - Let the drivers exit so they can request withdrawal. On success or
   failure, delete only the VM created for this test and verify its absence
   with `ssh exe.dev ls --json "$vm"`. Record cleanup in the ticket.

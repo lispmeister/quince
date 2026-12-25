@@ -146,18 +146,44 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.
     fails { std.sys.IoError }
 {
     let args = std.os.args()
-    if args.len() < 1 || args.len() > 2 {
-        std.sys.Stdio.write_err_bytes("usage: quince-e2e PATH_TO_QUINCE [MiB|--nat|--public|--public-delivery|--pair]\n")?
+    let mode = if args.len() < 2 { "" } else { args[1].clone() }
+    let valid = if mode == "--pair-ssh" { args.len() == 3 || args.len() == 4 }
+        else if mode == "--soak" { args.len() == 3 }
+        else if mode == "--bench" || mode == "--pair-files" || mode == "--pair-local" { args.len() <= 3 }
+        else { args.len() == 1 || args.len() == 2 }
+    if !valid {
+        std.sys.Stdio.write_err_bytes("usage: quince-e2e PATH_TO_QUINCE [MiB|--nat|--outages|--bench [MiB]|--faults|--disk-full|--soak SECONDS|--relay-pool|--public|--public-delivery|--pair|--pair-files [MiB]|--pair-local [MiB]|--pair-ssh HOST [MiB]]\n")?
         return 2
     }
     let dir = std.r#test.TempDir.with_prefix("quince-e2e-")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let lab = Lab { bin: args[0].clone(), home: dir.path().clone() }
     try {
-        if args.len() == 2 && args[1] == "--public" { public_network(lab)? }
-        else if args.len() == 2 && args[1] == "--public-delivery" { public_delivery(lab)? }
-        else if args.len() == 2 && args[1] == "--pair" { public_pair(lab)? }
-        else if args.len() == 2 && args[1] == "--nat" { nat(lab)? }
+        if mode == "--public" { public_network(lab)? }
+        else if mode == "--public-delivery" { public_delivery(lab)? }
+        else if mode == "--pair" { public_pair(lab)? }
+        else if mode == "--pair-files" || mode == "--pair-local" || mode == "--pair-ssh" {
+            let at: u64 = if mode == "--pair-ssh" { 3 } else { 2 }
+            let size = if args.len() > at { std.num.parse_u64(args[at]) ?? 0 } else { 20 }
+            require(size >= 4 && size <= 256, "pair file size must be 4 to 256 MiB")?
+            if mode == "--pair-files" { pair_files(lab, size)? }
+            else if mode == "--pair-ssh" { ssh_pair(lab, args[2], size)? }
+            else { local_pair(lab, size)? }
+        }
+        else if mode == "--faults" { faults(lab)? }
+        else if mode == "--disk-full" { disk_full(lab)? }
+        else if mode == "--soak" { soak(lab, std.num.parse_u64(args[2]) ?? 0)? }
+        else if mode == "--relay-pool" {
+            provide { std.tasks.PoolTasks } { relay_pool(lab)? }
+        }
+        else if mode == "--nat" { nat(lab, "nat", 0)? }
+        else if mode == "--outages" { nat(lab, "outages", 0)? }
+        else if mode == "--bench" {
+            let size = if args.len() == 3 { std.num.parse_u64(args[2]) ?? 0 } else { 8 }
+            require(size >= 4 && size <= 64, "benchmark accepts 4 to 64 MiB")?
+            nat(lab, "bench", size)?
+            sync_cost(lab)?
+        }
         else {
             let mib = if args.len() == 1 { 256 } else { std.num.parse_u64(args[1]) ?? 0 }
             require(mib >= 64 && mib <= 4096, "choose a transfer size of 64 to 4096 MiB")?

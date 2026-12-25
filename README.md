@@ -92,8 +92,9 @@ Search each inbox with `thread` set to the URL-encoded original Message-ID. Each
 ## Administration and development
 
 - [Account configuration, backups and routing](app/README.md) and [persistent storage](storage/README.md)
+- [Optional blind relay pilot](docs/relay-pilot.md) for networks where direct UDP fails. Public HyperDHT discovery still works without a Quince-operated node.
 - [Peer grants, revocation, presence, introductions and optional directory](docs/native-peers.md)
-- [Plan 002](QUINCE-BLOOD-PLAN-002.md), [acceptance report and checksums](docs/native-acceptance.md), [verification workflow](.github/workflows/blood.yml), [release checks](release/README.md) and [porting defects](BUGS-FOUND-DURING-PORTING.log)
+- [Plan 002](QUINCE-BLOOD-PLAN-002.md), [acceptance report and checksums](docs/native-acceptance.md), [integration results](docs/integration-results.md), [verification workflow](.github/workflows/blood.yml), [release checks](release/README.md) and [porting defects](BUGS-FOUND-DURING-PORTING.log)
 - [MIT license](LICENSE)
 
 ## Development
@@ -116,6 +117,12 @@ ssh "$host" 'cd quince-test && ./quince-e2e ./quince 64'
 ```
 
 The last command runs the isolated suite with a 64 MiB attachment. For [direct public delivery](e2e/README.md#optional-public-hyperdht-checks), run `ssh "$host" 'cd quince-test && ./quince-e2e ./quince --pair'` and start `./quince-e2e ./quince --pair` in a second local terminal. Paste each disposable **public** key into the opposite prompt. Both sides should report `PASS` after exchanging signed test mail without a fallback relay. Public nodes can observe the test keys and UDP mappings.
+
+For [resumable file delivery](e2e/WAN.md), run the following locally after copying and verifying the binaries. The driver exchanges disposable public keys over SSH and transfers 20 MiB in each direction through Quince. It checks SMTP staging, POP3 retrieval, an interruption, a restart and both receipts. Expect two `PASS` lines. Use exe.dev as a test peer. Hosting a public relay requires fixed inbound UDP ports.
+
+```sh
+./quince-e2e ./quince --pair-ssh "$host" 20
+```
 
 Even if a test fails, remove the VM you created and confirm the list is empty for that name.
 

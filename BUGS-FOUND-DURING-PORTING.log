@@ -1189,3 +1189,40 @@ both supervisors exited 0 on SIGTERM. The local listener reported an
 unconfirmed withdrawal. Its disposable registration may remain cached until
 expiry. No file error was observed. Both receipts and the byte comparison
 passed. This is a documented shutdown outcome, with no confirmed defect.
+
+2026-12-25 | qui-zb6o | e2e/nat.blood | isolated outage fixture, fixed
+The initial --outages run changed the first router's address and then
+reused the old address for the relay scenario. The second fixture failed
+at nsenter. The address-change scenario now runs last. Repeated isolated
+runs verified both 96 MiB transfers, receipts and the mail queued offline.
+
+2026-12-25 | qui-dxd8 | e2e/bench.blood, e2e/wan.blood | measurement, fixed
+The first route line had already been consumed before session counting.
+An unshaped transfer could report zero sessions. Include that first route
+in the shutdown tally. The repeat run recorded one local session and
+two sessions on each of the delayed routes.
+
+2026-12-25 | qui-sxlp | storage/identity.blood, app/main.blood | fixed
+During a repeated --bench 8 loss run with Blood 0.0.22, a transfers
+query reported invalid identity permissions on a live account. Holding
+the account lock for 4.2 seconds reproduced the same error on an
+otherwise healthy account. The startup identity check conflated lock
+exhaustion with invalid keys. CLI startup now waits up to 5,000 attempts
+at 2 ms intervals and distinguishes an account still busy. Key checks
+and running worker budgets are unchanged. The new held-lock test failed
+before the fix and passed afterward with the same public identity.
+All four benchmark paths then passed.
+
+2026-12-25 | qui-nojo | tools and pinned sources | compatibility observation
+An isolated compatibility build with Blood 0.0.19 rejected existing match
+syntax in agent/search.blood, app/main.blood and the pinned HyperDHT
+sources. No fallback syntax or dependency changes were made. A checksum-
+verified 0.0.21 build of the same workspace exchanged 20 MiB in each
+direction with the current 0.0.22 build over a private bootstrap.
+
+2026-12-25 | qui-0tgr | app/rendezvous.blood | follow-up to qui-whfk
+Direct public tests with disposable identities reported an unconfirmed
+withdrawal on one x86-64 restart and one ARM64 shutdown. The drivers
+completed with matching bytes, unchanged signed mail and both receipts.
+The records may persist until expiry. The test VM was deleted and its
+absence verified.

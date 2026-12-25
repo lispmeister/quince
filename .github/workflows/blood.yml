@@ -24,7 +24,7 @@ jobs:
             # Syncing 64 MiB of checkpoints takes about 2.5 minutes here.
             transfer_mib: 64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -78,6 +78,26 @@ jobs:
           blood build quince_e2e.main -o "$RUNNER_TEMP/quince-e2e"
           "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" ${{ matrix.transfer_mib }}
 
+      - name: Check relay isolation, staged mail and resumable files without public traffic
+        run: |
+          driver=("$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince")
+          "${driver[@]}" --relay-pool
+          "${driver[@]}" --pair-local 20
+          "${driver[@]}" --soak 15
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            "${driver[@]}" --faults
+          fi
+
+      - name: Test full-disk handling in a disposable Linux mount namespace
+        if: runner.os == 'Linux'
+        run: |
+          isolate=(unshare --user --map-root-user --mount --pid --fork --mount-proc --kill-child)
+          if "${isolate[@]}" true; then
+            timeout --kill-after=5s 120s "${isolate[@]}" "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" --disk-full
+          else
+            echo "::warning::Mount namespace unavailable on this runner"
+          fi
+
       - name: Exercise direct and relayed routes in isolated Linux namespaces
         if: runner.os == 'Linux'
         run: |
@@ -85,6 +105,7 @@ jobs:
           if command -v ip >/dev/null && command -v nft >/dev/null &&
              command -v nsenter >/dev/null && command -v sysctl >/dev/null && "${isolate[@]}" true; then
             timeout --kill-after=5s 375s "${isolate[@]}" "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" --nat
+            timeout --kill-after=5s 800s "${isolate[@]}" "$RUNNER_TEMP/quince-e2e" "$RUNNER_TEMP/quince" --outages
           else
             echo "::warning::NAT lab unavailable on this runner"
           fi

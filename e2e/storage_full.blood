@@ -1,0 +1,61 @@
+namespace quince_e2e
+
+priv fn disk_full(lab: Lab)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError }
+{
+    require(std.sys.Process.pid() == 1, "start disk test in fresh Linux namespaces")?
+    let maybe: Option<str> = try std.sys.Fs.read_text("/proc/self/uid_map")
+    let .Some(map) = maybe else { fail std.sys.io(.Invalid, "user namespace") }
+    let fields = map.trim().split(" ").filter { item => !item.is_empty() }
+    require(fields.len() == 3 && fields[0] == "0" && fields[2] == "1", "isolated UID mapping")?
+    let root = "${lab.home}/buyer"
+    std.sys.Fs.create_dir_mode(root, 448)?
+    let _ = tool(0, "mount", ["-t", "tmpfs", "-o", "mode=0700,size=4m,nodev,nosuid,noexec", "tmpfs", root.clone()])?
+    errdefer { if (try tool(0, "umount", [root.clone()])).is_err() { } }
+    let (source, sink) = authorize_pair(lab, "seller", "buyer")?
+    let media = "$root/media/full.bin"
+    blocks(media, 2, true)?
+    let _ = lab.expect("buyer", ["enqueue", source.clone(), "Full", "Source", "--file", "full.bin"], 1)?
+    require(lab.cli("buyer", ["transfers", "--all"])?.is_empty() && lab.cli("buyer", ["queue"])?.is_empty() &&
+        !std.sys.Fs.exists("$root/transfers/snapshot")?, "outbound disk failure leaked a reservation")?
+    let (message, id) = fault_offer(lab, sink, 3)?
+    std.sys.Stdio.write_out("Expecting one refused transfer on a full tmpfs\n")?
+    fault_fetch(lab, id, 1)?
+    let row = lab.cli("buyer", ["transfers", "--all"])?
+    let verified = number(row, "verified")?
+    require(verified > 0 && verified < 3 * MIB && field(row, "path")?.is_empty() &&
+        !row.contains("\"receipt\":true"), "full filesystem published an incomplete file")?
+    prove_full(root)?
+    std.sys.Fs.remove(media)?
+    let _ = lab.cli("buyer", ["transfers", "resume", id.clone()])?
+    finish_fetch(lab, id, 3)?
+    blocks("$root/media/$source/report.pdf", 3, false)?
+    require(lab.cli("buyer", ["inbox"])? == message, "one mail after disk recovery")?
+    std.sys.Fs.remove("$root/media/$source/report.pdf")?
+    blocks(media, 1, true)?
+    let job = lab.cli("buyer", ["enqueue", source.clone(), "Retry", "Source", "--file", "full.bin"])?
+    require(job.starts_with("queued ") && job.len() == 39, "outbound retry on recovered disk")?
+    let _ = lab.cli("buyer", ["queue", "cancel", job[7..].clone()])?
+    require(lab.cli("buyer", ["queue"])?.is_empty(), "clean queue after retry")?
+    for entry in std.sys.Fs.list("$root/transfers")? {
+        require(!entry.name.ends_with(".part") && !entry.name.ends_with(".hashes") && entry.name != "snapshot",
+            "retained data after retry")?
+    }
+    let _ = tool(0, "umount", [root.clone()])?
+    std.sys.Stdio.write_out("PASS isolated 4 MiB tmpfs, outbound rollback and resumed pull from $verified bytes\n")?
+}
+
+// Observe the exact OS failure on the same tmpfs. The CLI intentionally
+// does not expose errno over the transport.
+priv fn prove_full(root: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/probe"
+    let .Ok(fd) = try std.os.open(path, std.os.O_CREAT | std.os.O_WRONLY | std.os.O_CLOEXEC, 384) else {
+        fail std.sys.io(.Invalid, "create space probe")
+    }
+    defer std.os.close_quiet(move fd)
+    let .Err(err) = try std.os.write_all(fd, std.Vec.filled(MIB, 0u8)) else {
+        fail std.sys.io(.Invalid, "unexpected space left")
+    }
+    require(err.code == std.os.ENOSPC, "expected ENOSPC")?
+    std.sys.Fs.remove(path)?
+}

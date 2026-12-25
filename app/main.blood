@@ -27,7 +27,7 @@ priv fn help_text() -> str {
     text.push("  punch-receive KEY IP PORT | relay-receive KEY | fetch ID IP PORT\n")
     text.push("  send KEY IP PORT SUBJECT BODY [OPTIONS] | flush KEY IP PORT | worker KEY IP PORT\n")
     text.push("  relay IP RESPONDER_PORT INITIATOR_PORT | relay-live IP PORT OWNER_PORT\n")
-    text.push("  relay-serve IP PORT OWNER_PORT\n")
+    text.push("  relay-serve IP PORT OWNER_PORT [SLOTS]\n")
     move text
 }
 
@@ -69,7 +69,7 @@ priv fn valid_args(args: [str]) -> bool {
         "agent" => n == 3 && port(args[1]).is_some() && port(args[2]).is_some(),
         "receive" | "serve" => n == 3 && endpoint(args[1], args[2], true).is_some() &&
             (args[0] != "serve" || port(args[2]) != .Some(0)),
-        "relay" | "relay-live" | "relay-serve" => n == 4 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
+        "relay" | "relay-live" | "relay-serve" => relay_count(args) != 0 && endpoint(args[1], args[2], true).is_some() && port(args[3]).is_some(),
         "announced" => n == 5 && endpoint(args[1], args[2], true).is_some() &&
             endpoint(args[3], args[4], false).is_some(),
         "fetch" => n == 4 && args[1].len() == 32 && endpoint(args[2], args[3], false).is_some(),
@@ -223,7 +223,14 @@ pub fn main() -> u8
     if args.len() < 2 || !valid_args(args[1..]) { return usage()? }
     let seed: [u8; 32] = [0; 32]
     defer std.mem.volatile_zero(mut seed)
-    if !quince_store.identity(args[0], mut seed) {
+    let opened = try quince_store.startup_identity(args[0], mut seed)
+    if opened is .Err(err) {
+        if err.code == std.os.EAGAIN {
+            std.sys.Stdio.write_err_bytes("Quince account busy. Retry after the current operation finishes.\n")?
+            return 1
+        }
+    }
+    if !(opened is .Ok(true)) {
         std.sys.Stdio.write_err_bytes("Cannot open private Quince identity. Check the directory mode (0700) and key files (0600).\n")?
         return 1
     }

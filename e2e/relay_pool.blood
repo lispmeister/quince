@@ -1,0 +1,144 @@
+namespace quince_e2e
+
+// Loopback only. These public, deterministic fixtures never contact the DHT.
+priv fn actor(i: u64) -> [u8; 32] { [1 + i.to_u8(); 32] }
+
+priv fn free_ports() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let a = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    defer std.sys.Net.close_quiet(move a)
+    let port = std.sys.Net.local_port(a)?
+    require(port <= 65532, "UDP range")?
+    let b = std.sys.bind_udp(std.sys.SocketAddr.localhost(port + 1))?
+    defer std.sys.Net.close_quiet(move b)
+    let c = std.sys.bind_udp(std.sys.SocketAddr.localhost(port + 2))?
+    defer std.sys.Net.close_quiet(move c)
+    let d = std.sys.bind_udp(std.sys.SocketAddr.localhost(port + 3))?
+    defer std.sys.Net.close_quiet(move d)
+    port
+}
+
+priv fn check_busy(lab: Lab, port: u16) needs { std.sys.Process, std.sys.Net } fails { std.sys.IoError } {
+    let held = std.sys.bind_udp(std.sys.SocketAddr.localhost(port + 3))?
+    defer std.sys.Net.close_quiet(move held)
+    let out = lab.expect("pool", ["relay-serve", HOST, "$port", "${port + 1}", "2"], 1)?
+    require(out.is_empty(), "pool announced while a port was busy")?
+}
+
+priv fn pool_payload(i: u64) -> Vec<u8> {
+    Vec.from_fn(32769) { j => ((i * 43 + j * 7) & 255).to_u8() }
+}
+
+// Only the encrypted Noise handshake travels in memory. All four control
+// connections and end-to-end streams travel through the live UDP service.
+priv fn pool_peer(i: u64, base: u16, relay: [u8; 32], token: [u8; 32],
+    flights: std.sync.Mutex<Vec<Vec<u8>>>, gate: std.sync.Atomic<u64>, deadline: u64) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let initiator = i % 2 == 0
+    let other = i ^ 1
+    let remote = std.crypto.ed25519_public(actor(other))
+    let session = hyperdht.Noise.start(actor(i), if initiator { .Some(remote) } else { .None })?
+    defer hyperdht.Noise.wipe(move session)
+    for step in 0..2 {
+        if (step == 0) == initiator {
+            let .Some(wire) = session.send(hyperdht.NoisePayload.new(0, 2)) else { return false }
+            flights.with { mut slots => slots[i] = std.slice.to_vec(wire) }
+        } else {
+            loop {
+                let wire = flights.with { mut slots => slots[other].clone() }
+                if !wire.is_empty() {
+                    let .Some(msg) = session.recv(wire) else { return false }
+                    if msg.error != 0 || session.peer() != .Some(remote) { return false }
+                    break
+                }
+                if std.sys.Clock.now() >= deadline { return false }
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+        }
+    }
+    let address = dht_rpc.Peer { host: HOST, port: base + i.to_u16() }
+    let local_id = 4000 + i.to_u32()
+    let (control, id) = blind_relay.negotiate(actor(i), relay, address, token, !initiator, local_id, deadline)?
+    let client = hyperdht.relay_open(move control, id, mut session, initiator, local_id, deadline)?
+    defer hyperdht.direct_close(move client)
+    if client.remote_key != remote { return false }
+
+    // No application record can flow until BOTH pairs are ready together.
+    let _ = gate.fetch_add(1, .AcqRel)
+    while gate.load(.Acquire) < 4 {
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    if !hyperdht.direct_write(mut client, pool_payload(i)) || !hyperdht.direct_end(mut client) { return false }
+    let records: Vec<Vec<u8>> = []
+    loop {
+        match hyperdht.direct_pump(mut client, mut records, deadline)? {
+            .Idle => std.sys.Clock.sleep(std.time.millis(1)),
+            .Progress => {},
+            .Closed => break
+        }
+    }
+    records.len() == 1 && records[0] == pool_payload(other)
+}
+
+priv fn overlap(base: u16, relay: [u8; 32]) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Ok(one) = try blind_relay.token() else { fail std.sys.io(.Invalid, "relay token") }
+    let .Ok(two) = try blind_relay.token() else { fail std.sys.io(.Invalid, "relay token") }
+    let slots: Vec<Vec<u8>> = [[], [], [], []]
+    let flights = std.sync.Mutex.new(move slots)
+    defer { let _ = std.sync.Mutex.into_inner(move flights) }
+    let gate = std.sync.Atomic.new(0u64)
+    let deadline = std.sys.Clock.now() + 10 * SECOND
+    let ok = std.tasks.for_n_bounded(4, 4) { i =>
+        let token = if i < 2 { one } else { two }
+        pool_peer(i, base, relay, token, flights, gate, deadline) ?? false
+    }
+    require(gate.load(.Acquire) == 4, "four simultaneous relay streams")?
+    for i in 0..4 { require(ok[i], "relay stream $i isolation and close")? }
+}
+
+priv fn relay_pool(lab: Lab)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let key = lab.cli("pool", ["init"])?
+    let relay = [0u8; 32]
+    require((try std.enc.hex_decode(key, mut relay)) is .Ok(32), "relay identity")?
+    for i in 0..4 {
+        let _ = lab.cli("pool", ["allow", std.enc.hex_str(std.crypto.ed25519_public(actor(i)))])?
+    }
+    let base: u16 = 0
+    for _ in 0..16 {
+        base = free_ports() ?? 0
+        if base != 0 { break }
+    }
+    require(base != 0, "four free UDP ports")?
+    check_busy(lab, base)?
+    let child = lab.start("pool", ["relay-serve", HOST, "$base", "${base + 1}", "2"])?
+    defer stop(move child)
+    require(ready(mut child, "")? == "$base ${base + 1} 2", "relay pool readiness")?
+    overlap(base, relay)?
+    std.sys.Clock.sleep(std.time.millis(350))
+    let peer = std.enc.hex_str(std.crypto.ed25519_public(actor(3)))
+    let _ = lab.cli("pool", ["disallow", peer.clone()])?
+    require(rejected(base, relay) ?? false, "revoked peer denied on first relay")?
+    require(rejected(base + 3, relay) ?? false, "revoked peer denied on second relay")?
+    let _ = lab.cli("pool", ["allow", peer])?
+    std.sys.Clock.sleep(std.time.millis(50))
+    overlap(base, relay)?
+    require(child.try_wait()?.is_none(), "persistent relay")?
+    std.sys.Stdio.write_out("PASS simultaneous relay pairs, isolated encrypted streams, revocation and port reuse\n")?
+}
+
+priv fn rejected(port: u16, relay: [u8; 32]) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random }
+    fails { hyperdht.DirectError, std.sys.IoError, std.os.Errno, std.crypto.Blake2bError }
+{
+    let address = dht_rpc.Peer { host: HOST, port }
+    try {
+        let control = hyperdht.direct_connect(actor(3), relay, address, std.sys.Clock.now() + 2 * SECOND)?
+        hyperdht.direct_close(move control)
+        false
+    } catch { hyperdht.DirectError.Rejected => true, _ => ? }
+}
