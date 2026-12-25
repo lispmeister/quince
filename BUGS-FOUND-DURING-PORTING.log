@@ -1182,3 +1182,10 @@ Both --pair processes registered, exchanged synthetic signed mail directly
 and exited successfully. No private bootstrap or fallback relay was configured.
 This confirms delivery across separate networks. The earlier timeout
 between hosts sharing a public IP remains a separate limitation.
+
+2026-12-25 | qui-whfk | 4b07d0b app/rendezvous.blood | public network observation
+After a successful direct MP4 transfer and return over public HyperDHT,
+both supervisors exited 0 on SIGTERM. The local listener reported an
+unconfirmed withdrawal. Its disposable registration may remain cached until
+expiry. No file error was observed. Both receipts and the byte comparison
+passed. This is a documented shutdown outcome, with no confirmed defect.
